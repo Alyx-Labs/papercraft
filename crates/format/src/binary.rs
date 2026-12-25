@@ -12,7 +12,8 @@ use papercraft_doc::{
     MAX_TEXT_SIZE, MAX_TEXT_SPANS, MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage,
     PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point,
     PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode,
-    StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan, sanitize_folder_path,
+    StickyNoteStyle, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan,
+    PageSpaceBand, normalize_page_spaces, sanitize_folder_path,
     sanitize_notebook_id, sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
 };
 
@@ -364,6 +365,8 @@ const EXT_TAG_ELEMENT_GROUPS: u8 = 10;
 const EXT_TAG_IMAGE_SVGS: u8 = 11;
 const EXT_TAG_IMAGE_MATH: u8 = 12;
 const EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER: u8 = 13;
+const EXT_TAG_TEXT_STICKY_NOTES: u8 = 14;
+const EXT_TAG_PAGE_SPACES: u8 = 15;
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -725,6 +728,113 @@ fn write_page_extensions(
     write_element_z_order_extension(out, pages);
     write_element_groups_extension(out, pages);
     write_cover_page_and_custom_cover_extension(out, doc, pages)?;
+    write_text_sticky_notes_extension(out, pages);
+    write_page_spaces_extension(out, pages);
+    Ok(())
+}
+
+fn write_page_spaces_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
+    let any_spaces = pages.iter().any(|page| !page.page_spaces.is_empty());
+    if !any_spaces {
+        return;
+    }
+    out.push(EXT_TAG_PAGE_SPACES);
+    for page in pages.iter() {
+        let clean = normalize_page_spaces(&page.page_spaces, page.height);
+        write_varint(out, clean.len() as u64);
+        for band in clean {
+            write_f64(out, band.y);
+            write_f64(out, band.height);
+            write_color_rgba(out, band.color);
+        }
+    }
+}
+
+fn read_page_spaces_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages.iter_mut() {
+        let count = r.read_varint_usize(papercraft_doc::MAX_PAGE_SPACES_PER_PAGE, "page space")?;
+        let mut spaces = Vec::with_capacity(count);
+        for _ in 0..count {
+            let y = r.read_f64()?;
+            let height = r.read_f64()?;
+            let color = read_color_rgba(r)?;
+            spaces.push(PageSpaceBand { y, height, color });
+        }
+        page.page_spaces = normalize_page_spaces(&spaces, page.height);
+    }
+    Ok(())
+}
+
+fn write_text_sticky_notes_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
+    let has_sticky = pages.iter().any(|page| {
+        page.texts
+            .iter()
+            .take(MAX_PAGE_TEXT_ITEMS)
+            .any(|item| item.sticky_note.is_some())
+    });
+    if !has_sticky {
+        return;
+    }
+    out.push(EXT_TAG_TEXT_STICKY_NOTES);
+    for page in pages.iter() {
+        let entries: Vec<(usize, StickyNoteStyle)> = page
+            .texts
+            .iter()
+            .take(MAX_PAGE_TEXT_ITEMS)
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                item.sticky_note
+                    .as_ref()
+                    .map(|style| (idx, style.sanitized()))
+            })
+            .collect();
+        write_varint(out, entries.len() as u64);
+        for (idx, style) in entries {
+            write_varint(out, idx as u64);
+            write_color_rgba(out, style.color);
+            write_f32(out, style.min_height);
+            out.push(u8::from(style.folded_corner));
+        }
+    }
+}
+
+fn read_text_sticky_notes_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages.iter_mut() {
+        let count = r.read_varint_usize(page.texts.len(), "sticky note")?;
+        for _ in 0..count {
+            let idx =
+                r.read_varint_usize(page.texts.len().saturating_sub(1), "sticky note index")?;
+            let color = read_color_rgba(r)?;
+            let min_height = r.read_f32()?;
+            let folded_raw = r.read_u8()?;
+            if folded_raw > 1 {
+                return Err(FormatError::BinaryCorrupt(format!(
+                    "invalid sticky note folded flag {folded_raw}"
+                )));
+            }
+            let Some(slot) = page.texts.get_mut(idx) else {
+                return Err(FormatError::BinaryCorrupt(format!(
+                    "sticky note index {idx} out of bounds"
+                )));
+            };
+            let mut item = slot.as_ref().clone();
+            item.sticky_note = Some(
+                StickyNoteStyle {
+                    color,
+                    min_height,
+                    folded_corner: folded_raw != 0,
+                }
+                .sanitized(),
+            );
+            *slot = Arc::new(item.sanitized());
+        }
+    }
     Ok(())
 }
 
@@ -1428,6 +1538,8 @@ fn read_page_extensions(
     let mut seen_image_svgs = false;
     let mut seen_image_math = false;
     let mut seen_cover_ext = false;
+    let mut seen_text_sticky_notes = false;
+    let mut seen_page_spaces = false;
     while r.has_remaining() {
         let tag = r.read_u8()?;
         match tag {
@@ -1482,6 +1594,14 @@ fn read_page_extensions(
             EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER if !seen_cover_ext => {
                 seen_cover_ext = true;
                 read_cover_page_and_custom_cover_extension(r, pages, &mut ext)?;
+            }
+            EXT_TAG_TEXT_STICKY_NOTES if seen_objects && !seen_text_sticky_notes => {
+                seen_text_sticky_notes = true;
+                read_text_sticky_notes_extension(r, pages)?;
+            }
+            EXT_TAG_PAGE_SPACES if !seen_page_spaces => {
+                seen_page_spaces = true;
+                read_page_spaces_extension(r, pages)?;
             }
             _ => {
                 return Err(FormatError::BinaryCorrupt(format!(
@@ -2731,5 +2851,104 @@ mod tests {
         let plain_bin = encode_binary_v2(&plain_doc).expect("plain SVG encodes");
         let plain_dec = decode_binary_v2(&plain_bin).expect("plain SVG decodes");
         assert!(plain_dec.pages[0].images[0].math.is_none());
+    }
+
+    #[test]
+    fn binary_v2_and_json_roundtrip_sticky_notes_and_omit_tag_when_absent() {
+        let mut doc = Document::default();
+        let mint = Color::from_hex("#B7F5A6").expect("mint hex");
+        let navy = Color::from_hex("#1B2845").expect("navy hex");
+        doc.pages[0].texts.push(Arc::new(TextItem {
+            text: String::new(),
+            x: 48.0,
+            y: 64.0,
+            size: 18.0,
+            angle_degrees: 12.0,
+            color: StickyNoteStyle::ideal_ink_color(mint),
+            max_width: Some(220.0),
+            sticky_note: Some(StickyNoteStyle {
+                color: mint,
+                min_height: 220.0,
+                folded_corner: true,
+            }),
+            ..TextItem::default()
+        }));
+        doc.pages[0].texts.push(Arc::new(TextItem {
+            text: "Exam checklist".to_string(),
+            x: 300.0,
+            y: 120.0,
+            size: 16.0,
+            color: StickyNoteStyle::ideal_ink_color(navy),
+            max_width: Some(180.0),
+            sticky_note: Some(StickyNoteStyle {
+                color: navy,
+                min_height: 160.0,
+                folded_corner: false,
+            }),
+            ..TextItem::default()
+        }));
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).expect("v2 binary encodes sticky notes");
+        let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes sticky notes");
+        let json_str = crate::save_document(&doc).expect("v1 JSON serializes sticky notes");
+        let json_decoded = crate::load_document(&json_str).expect("v1 JSON deserializes sticky notes");
+
+        for round in [&decoded, &json_decoded] {
+            assert_eq!(round.pages[0].texts.len(), 2);
+            let blank = &round.pages[0].texts[0];
+            assert!(blank.text.is_empty());
+            let s0 = blank.sticky_note.as_ref().expect("blank sticky note preserved");
+            assert_eq!(s0.color.to_rgba8(), mint.to_rgba8());
+            assert_eq!(s0.min_height, 220.0);
+            assert!(s0.folded_corner);
+            assert!((blank.angle_degrees - 12.0).abs() < 1e-6);
+
+            let dark = &round.pages[0].texts[1];
+            assert_eq!(dark.text, "Exam checklist");
+            let s1 = dark.sticky_note.as_ref().expect("dark sticky note preserved");
+            assert_eq!(s1.color.to_rgba8(), navy.to_rgba8());
+            assert_eq!(s1.min_height, 160.0);
+            assert!(!s1.folded_corner);
+        }
+
+        // Plain text documents without sticky notes omit EXT_TAG_TEXT_STICKY_NOTES.
+        let mut plain_doc = Document::default();
+        plain_doc.pages[0].texts.push(Arc::new(TextItem {
+            text: "Plain text only".to_string(),
+            x: 20.0,
+            y: 30.0,
+            ..TextItem::default()
+        }));
+        plain_doc.load_active_from_pages();
+        let plain_bin = encode_binary_v2(&plain_doc).expect("plain text encodes");
+        let plain_dec = decode_binary_v2(&plain_bin).expect("plain text decodes");
+        assert!(plain_dec.pages[0].texts[0].sticky_note.is_none());
+    }
+
+    #[test]
+    fn binary_v2_and_json_roundtrip_page_spaces() {
+        let mut doc = Document::default();
+        let cream = Color::from_hex("#FDF6E7").expect("cream");
+        doc.pages[0].height = 1160;
+        doc.pages[0].page_spaces.push(PageSpaceBand {
+            y: 320.0,
+            height: 160.0,
+            color: cream,
+        });
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).expect("v2 binary encodes page spaces");
+        let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes page spaces");
+        let json_str = crate::save_document(&doc).expect("v1 JSON serializes page spaces");
+        let json_decoded = crate::load_document(&json_str).expect("v1 JSON deserializes page spaces");
+
+        for round in [&decoded, &json_decoded] {
+            assert_eq!(round.pages[0].page_spaces.len(), 1);
+            let band = &round.pages[0].page_spaces[0];
+            assert!((band.y - 320.0).abs() < 1e-6);
+            assert!((band.height - 160.0).abs() < 1e-6);
+            assert_eq!(band.color.to_rgba8(), cream.to_rgba8());
+        }
     }
 }

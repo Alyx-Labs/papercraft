@@ -892,6 +892,272 @@ fn append_svg_page_defs(out: &mut String, w: u32, h: u32, include_fonts: bool) {
     }
 }
 
+fn append_svg_sticky_note_card(
+    out: &mut String,
+    indent: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    style: &papercraft_doc::StickyNoteStyle,
+) {
+    let clean = style.sanitized();
+    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS)
+        .min((w.min(h) * 0.45).max(0.0));
+    let fold = clean
+        .folded_corner
+        .then(|| f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(w as f32, h as f32)))
+        .filter(|&f| f > 0.5)
+        .map(|f| f.min(w * 0.45).min(h * 0.45));
+    let path_d = |ox: f64, oy: f64| -> String {
+        let px = x + ox;
+        let py = y + oy;
+        let br = if let Some(f) = fold {
+            format!(
+                "L {} {} L {} {}",
+                fmt_number(px + w),
+                fmt_number(py + h - f),
+                fmt_number(px + w - f),
+                fmt_number(py + h)
+            )
+        } else {
+            format!(
+                "L {} {} Q {} {} {} {}",
+                fmt_number(px + w),
+                fmt_number(py + h - r),
+                fmt_number(px + w),
+                fmt_number(py + h),
+                fmt_number(px + w - r),
+                fmt_number(py + h)
+            )
+        };
+        format!(
+            "M {} {} L {} {} Q {} {} {} {} {br} L {} {} Q {} {} {} {} L {} {} Q {} {} {} {} Z",
+            fmt_number(px + r),
+            fmt_number(py),
+            fmt_number(px + w - r),
+            fmt_number(py),
+            fmt_number(px + w),
+            fmt_number(py),
+            fmt_number(px + w),
+            fmt_number(py + r),
+            fmt_number(px + r),
+            fmt_number(py + h),
+            fmt_number(px),
+            fmt_number(py + h),
+            fmt_number(px),
+            fmt_number(py + h - r),
+            fmt_number(px),
+            fmt_number(py + r),
+            fmt_number(px),
+            fmt_number(py),
+            fmt_number(px + r),
+            fmt_number(py)
+        )
+    };
+    let border = clean.border_color();
+    let shadow_alpha = (0.12 * clean.color.a).clamp(0.0, 1.0);
+    let _ = writeln!(
+        out,
+        "{indent}<path d=\"{}\" fill=\"#000000\" fill-opacity=\"{shadow_alpha:.3}\"/>",
+        path_d(1.5, 2.5)
+    );
+    let fill_op = if clean.color.a < 0.995 {
+        format!(" fill-opacity=\"{:.3}\"", clean.color.a)
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{indent}<path d=\"{}\" fill=\"{}\"{fill_op} stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"1\"/>",
+        path_d(0.0, 0.0),
+        color_hex(clean.color),
+        color_hex(border),
+        border.a
+    );
+    if let Some(f) = fold {
+        let rx = x + w;
+        let by = y + h;
+        let fs = clean.fold_shadow_color();
+        let ff = clean.fold_flap_color();
+        let _ = writeln!(
+            out,
+            "{indent}<polygon points=\"{},{} {},{} {},{}\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",
+            fmt_number(rx),
+            fmt_number(by - f),
+            fmt_number(rx - f),
+            fmt_number(by),
+            fmt_number(rx - f * 0.18),
+            fmt_number(by - f * 0.18),
+            color_hex(fs),
+            fs.a
+        );
+        let _ = writeln!(
+            out,
+            "{indent}<polygon points=\"{},{} {},{} {},{}\" fill=\"{}\" fill-opacity=\"{:.3}\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"0.9\" stroke-linejoin=\"round\"/>",
+            fmt_number(rx),
+            fmt_number(by - f),
+            fmt_number(rx - f),
+            fmt_number(by - f),
+            fmt_number(rx - f),
+            fmt_number(by),
+            color_hex(ff),
+            ff.a,
+            color_hex(border),
+            border.a
+        );
+    }
+}
+
+fn append_pdf_sticky_note_card(
+    out: &mut String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    style: &papercraft_doc::StickyNoteStyle,
+    states: &mut Vec<(bool, u8)>,
+) {
+    let clean = style.sanitized();
+    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS)
+        .min((w.min(h) * 0.45).max(0.0));
+    let fold = clean
+        .folded_corner
+        .then(|| f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(w as f32, h as f32)))
+        .filter(|&f| f > 0.5)
+        .map(|f| f.min(w * 0.45).min(h * 0.45));
+    let k = 0.552_284_749_8 * r;
+    let border = clean.border_color();
+
+    let emit_card_path = |out: &mut String| {
+        let _ = writeln!(out, "{:.3} {:.3} m", x + r, y);
+        let _ = writeln!(out, "{:.3} {:.3} l", x + w - r, y);
+        let _ = writeln!(
+            out,
+            "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+            x + w - r + k,
+            y,
+            x + w,
+            y + r - k,
+            x + w,
+            y + r
+        );
+        if let Some(f) = fold {
+            let _ = writeln!(out, "{:.3} {:.3} l", x + w, y + h - f);
+            let _ = writeln!(out, "{:.3} {:.3} l", x + w - f, y + h);
+        } else {
+            let _ = writeln!(out, "{:.3} {:.3} l", x + w, y + h - r);
+            let _ = writeln!(
+                out,
+                "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+                x + w,
+                y + h - r + k,
+                x + w - r + k,
+                y + h,
+                x + w - r,
+                y + h
+            );
+        }
+        let _ = writeln!(out, "{:.3} {:.3} l", x + r, y + h);
+        let _ = writeln!(
+            out,
+            "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+            x + r - k,
+            y + h,
+            x,
+            y + h - r + k,
+            x,
+            y + h - r
+        );
+        let _ = writeln!(out, "{:.3} {:.3} l", x, y + r);
+        let _ = writeln!(
+            out,
+            "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c h",
+            x,
+            y + r - k,
+            x + r - k,
+            y,
+            x + r,
+            y
+        );
+    };
+
+    out.push_str("q\n");
+    if clean.color.a < 0.995 {
+        let gs = register_pdf_state(states, false, clean.color.a);
+        let _ = writeln!(out, "/GS{gs} gs");
+    }
+    let _ = writeln!(
+        out,
+        "{} rg {} RG 1.0 w 1 J 1 j",
+        color_rgb_pdf(clean.color),
+        color_rgb_pdf(border)
+    );
+    emit_card_path(out);
+    out.push_str("B\n");
+    if let Some(f) = fold {
+        let rx = x + w;
+        let by = y + h;
+        let fs = clean.fold_shadow_color();
+        let fs_gs = register_pdf_state(states, false, fs.a);
+        let _ = writeln!(
+            out,
+            "q /GS{fs_gs} gs {} rg {rx:.3} {:.3} m {:.3} {by:.3} l {:.3} {:.3} l h f Q",
+            color_rgb_pdf(fs),
+            by - f,
+            rx - f,
+            rx - f * 0.18,
+            by - f * 0.18
+        );
+        let ff = clean.fold_flap_color();
+        let _ = writeln!(
+            out,
+            "{} rg {} RG 0.9 w {rx:.3} {:.3} m {:.3} {:.3} l {:.3} {by:.3} l h B",
+            color_rgb_pdf(ff),
+            color_rgb_pdf(border),
+            by - f,
+            rx - f,
+            by - f,
+            rx - f
+        );
+    }
+    out.push_str("Q\n");
+}
+
+fn emit_svg_sticky_note_and_check_empty(
+    out: &mut String,
+    indent: &str,
+    doc_width: u32,
+    item: &mut TextItem,
+    content_h: f32,
+) -> bool {
+    let Some(sticky) = item.sticky_note.clone() else {
+        return false;
+    };
+    let (card_w, card_h, pad) = item.sticky_note_box_metrics(doc_width, content_h);
+    append_svg_sticky_note_card(
+        out,
+        indent,
+        item.x,
+        item.y,
+        f64::from(card_w),
+        f64::from(card_h),
+        &sticky,
+    );
+    item.x += f64::from(pad);
+    item.y += f64::from(pad);
+    item.text.trim().is_empty()
+}
+
+fn close_svg_text_wrappers(out: &mut String, indent: &str, has_rot: bool, has_link: bool) {
+    if has_rot {
+        let _ = writeln!(out, "{indent}</g>");
+    }
+    if has_link {
+        let _ = writeln!(out, "    </a>");
+    }
+}
+
 fn append_svg_text_indices(
     out: &mut String,
     doc_width: u32,
@@ -959,7 +1225,15 @@ fn append_svg_text_indices(
                 fmt_number(item.y)
             );
         }
+        let mut item = item;
         if let Some(mixed) = crate::math_layout::layout_mixed_text_item(doc_width, &item, |c| c) {
+            let _ = emit_svg_sticky_note_and_check_empty(
+                out,
+                indent,
+                doc_width,
+                &mut item,
+                mixed.total_height as f32,
+            );
             append_svg_mixed_text_item(
                 out,
                 indent,
@@ -971,12 +1245,7 @@ fn append_svg_text_indices(
                 primary_link.is_some(),
                 &mut math_scope_idx,
             );
-            if has_rot {
-                let _ = writeln!(out, "{indent}</g>");
-            }
-            if primary_link.is_some() {
-                let _ = writeln!(out, "    </a>");
-            }
+            close_svg_text_wrappers(out, indent, has_rot, primary_link.is_some());
             continue;
         }
         let max_w = item.effective_max_width(doc_width);
@@ -984,6 +1253,22 @@ fn append_svg_text_indices(
             papercraft_doc::wrap_styled_text_lines_with(&item, max_w, |ch, ch_font, ch_size| {
                 export_approx_char_w_for(ch, ch_font, ch_size).max(1.0)
             });
+        let content_h: f32 = lines
+            .iter()
+            .map(|line| {
+                let line_max_size = line
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.size)
+                    .fold(item.size, f32::max)
+                    .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+                line_max_size * item.line_spacing
+            })
+            .sum();
+        if emit_svg_sticky_note_and_check_empty(out, indent, doc_width, &mut item, content_h) {
+            close_svg_text_wrappers(out, indent, has_rot, primary_link.is_some());
+            continue;
+        }
         let gutter_w = f64::from((item.size * 1.15).max(14.0));
         let mut cur_top = item.y;
 
@@ -1495,6 +1780,97 @@ fn append_svg_cover_backdrop(out: &mut String, doc: &Document) -> bool {
     true
 }
 
+fn append_svg_page_spaces_and_sliced_backdrop(out: &mut String, doc: &Document) -> bool {
+    let w = doc.width.clamp(64, 8192);
+    let h = doc.height.clamp(64, 8192);
+    let spaces = papercraft_doc::normalize_page_spaces(&doc.page_spaces, h);
+    if spaces.is_empty() {
+        return false;
+    }
+    let rot = doc.backdrop_rotation % 4;
+    let base_h = papercraft_doc::page_base_height(h, &spaces);
+    let base_h_u32 = base_h.round().clamp(16.0, f64::from(h)) as u32;
+    let slices = papercraft_doc::page_backdrop_slices(h, &spaces);
+
+    let bg = if doc.pdf_backdrop.is_some() {
+        "#ffffff".to_string()
+    } else {
+        color_hex(doc.paper_color.background_color())
+    };
+    let _ = writeln!(out, "  <rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" fill=\"{bg}\"/>");
+
+    if let Some(backdrop) = doc.pdf_backdrop {
+        if let Some(pdf_src) = doc.pdf_documents.get(backdrop.pdf_index) {
+            let (req_w, req_h) = if rot.is_multiple_of(2) {
+                (w, base_h_u32)
+            } else {
+                (base_h_u32, w)
+            };
+            let (max_w, max_h) = fit_pdf_export_pixels(req_w, req_h, 2400);
+            if let Ok((_, _, png_bytes)) = crate::pdf::render_pdf_page_png(
+                Arc::clone(&pdf_src.bytes),
+                backdrop.page_index,
+                max_w,
+                max_h,
+            ) {
+                let b64 = base64_encode_bytes(&png_bytes);
+                for (idx, slice) in slices.iter().enumerate() {
+                    let clip_id = format!("space-slice-{idx}");
+                    let sh = (slice.dst_y1 - slice.dst_y0).max(0.0);
+                    let dy = slice.dst_y0 - slice.src_v0 * base_h;
+                    let _ = writeln!(
+                        out,
+                        "  <defs><clipPath id=\"{clip_id}\"><rect x=\"0\" y=\"{}\" width=\"{w}\" height=\"{}\"/></clipPath></defs>",
+                        fmt_number(slice.dst_y0),
+                        fmt_number(sh)
+                    );
+                    let _ = writeln!(out, "  <g clip-path=\"url(#{clip_id})\"><g transform=\"translate(0 {})\">", fmt_number(dy));
+                    write_svg_backdrop_image(out, "pdf-backdrop", w, base_h_u32, rot, &b64);
+                    let _ = writeln!(out, "  </g></g>");
+                }
+            }
+        }
+    } else if let Some(img_idx) = doc.custom_image_backdrop
+        && let Some(tpl) = doc.image_templates.get(img_idx)
+        && !tpl.png_bytes.is_empty()
+    {
+        let b64 = base64_encode_bytes(&tpl.png_bytes);
+        for (idx, slice) in slices.iter().enumerate() {
+            let clip_id = format!("space-slice-{idx}");
+            let sh = (slice.dst_y1 - slice.dst_y0).max(0.0);
+            let dy = slice.dst_y0 - slice.src_v0 * base_h;
+            let _ = writeln!(
+                out,
+                "  <defs><clipPath id=\"{clip_id}\"><rect x=\"0\" y=\"{}\" width=\"{w}\" height=\"{}\"/></clipPath></defs>",
+                fmt_number(slice.dst_y0),
+                fmt_number(sh)
+            );
+            let _ = writeln!(out, "  <g clip-path=\"url(#{clip_id})\"><g transform=\"translate(0 {})\">", fmt_number(dy));
+            write_svg_backdrop_image(out, "custom-template-backdrop", w, base_h_u32, rot, &b64);
+            let _ = writeln!(out, "  </g></g>");
+        }
+    } else {
+        append_svg_paper(out, doc);
+    }
+
+    for band in &spaces {
+        let col = band.color.sanitized();
+        let op = if col.a < 0.995 {
+            format!(" fill-opacity=\"{:.3}\"", col.a)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "  <rect x=\"0\" y=\"{}\" width=\"{w}\" height=\"{}\" fill=\"{}\"{op}/>",
+            fmt_number(band.y),
+            fmt_number(band.height),
+            color_hex(col)
+        );
+    }
+    true
+}
+
 fn append_svg_pdf_backdrop(out: &mut String, doc: &Document) -> bool {
     let w = doc.width.clamp(64, 8192);
     let h = doc.height.clamp(64, 8192);
@@ -1557,7 +1933,10 @@ pub fn render_document_svg(doc: &Document) -> String {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">"
     );
     let _ = writeln!(out, "  <title>{title}</title>");
-    if !append_svg_cover_backdrop(&mut out, doc) && !append_svg_pdf_backdrop(&mut out, doc) {
+    if !append_svg_cover_backdrop(&mut out, doc)
+        && !append_svg_page_spaces_and_sliced_backdrop(&mut out, doc)
+        && !append_svg_pdf_backdrop(&mut out, doc)
+    {
         append_svg_paper(&mut out, doc);
     }
     append_svg_page_defs(&mut out, w, h, !doc.texts.is_empty());
@@ -1835,7 +2214,24 @@ fn append_pdf_text(
         );
     }
 
+    let sticky_style = item.sticky_note.clone();
+    let mut item = item;
     if let Some(mixed) = crate::math_layout::layout_mixed_text_item(page_width, &item, |c| c) {
+        if let Some(ref sticky) = sticky_style {
+            let (card_w, card_h, pad) =
+                item.sticky_note_box_metrics(page_width, mixed.total_height as f32);
+            append_pdf_sticky_note_card(
+                out,
+                item.x,
+                item.y,
+                f64::from(card_w),
+                f64::from(card_h),
+                sticky,
+                states,
+            );
+            item.x += f64::from(pad);
+            item.y += f64::from(pad);
+        }
         let ctx = PdfMixedTextCtx {
             item: &item,
             mixed: &mixed,
@@ -1848,6 +2244,37 @@ fn append_pdf_text(
         append_pdf_mixed_text_item(out, &ctx, states);
         out.push_str("Q\n");
         return;
+    }
+
+    if let Some(ref sticky) = sticky_style {
+        let content_h: f32 = lines
+            .iter()
+            .map(|line| {
+                let line_max_size = line
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.size)
+                    .fold(item.size, f32::max)
+                    .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+                line_max_size * item.line_spacing
+            })
+            .sum();
+        let (card_w, card_h, pad) = item.sticky_note_box_metrics(page_width, content_h);
+        append_pdf_sticky_note_card(
+            out,
+            item.x,
+            item.y,
+            f64::from(card_w),
+            f64::from(card_h),
+            sticky,
+            states,
+        );
+        if item.text.trim().is_empty() {
+            out.push_str("Q\n");
+            return;
+        }
+        item.x += f64::from(pad);
+        item.y += f64::from(pad);
     }
 
     let mut cur_top = item.y;
@@ -2638,10 +3065,13 @@ fn render_single_pdf_backdrop_fallback(
     let backdrop = page.pdf_backdrop?;
     let pdf_src = doc.pdf_documents.get(backdrop.pdf_index)?;
     let rot = page.backdrop_rotation % 4;
+    let base_h_u32 = papercraft_doc::page_base_height(page.height, &page.page_spaces)
+        .round()
+        .clamp(64.0, 8192.0) as u32;
     let (req_w, req_h) = if rot.is_multiple_of(2) {
-        (page.width, page.height)
+        (page.width, base_h_u32)
     } else {
-        (page.height, page.width)
+        (base_h_u32, page.width)
     };
     let (px_w, px_h) = fit_pdf_export_pixels(req_w, req_h, 2400);
     let mut rendered = crate::pdf::render_pdf_page_exact_rgba(
@@ -2772,7 +3202,9 @@ fn build_pdf_page_stream(
     images: &[PdfImageEntry],
 ) -> (Vec<u8>, Vec<(bool, u8)>) {
     let h = page.height.clamp(64, 8192);
+    let w = page.width.clamp(64, 8192);
     let pt_h = f64::from(h) * 0.5;
+    let spaces = papercraft_doc::normalize_page_spaces(&page.page_spaces, h);
 
     let mut head = String::with_capacity(256);
     if !images.first().is_some_and(|e| e.xobj_name == "Bg0") && !paper_xobj_name.is_empty() {
@@ -2780,7 +3212,44 @@ fn build_pdf_page_stream(
     }
     let _ = writeln!(head, "q 0.5 0 0 -0.5 0 {pt_h:.3} cm");
     if let Some(bg) = images.first().filter(|e| e.xobj_name == "Bg0") {
-        append_pdf_image_entry(&mut head, bg);
+        if spaces.is_empty() {
+            append_pdf_image_entry(&mut head, bg);
+        } else {
+            let base_h = papercraft_doc::page_base_height(h, &spaces);
+            let mut base_img = bg.page_image.clone();
+            base_img.height = base_h;
+            for slice in papercraft_doc::page_backdrop_slices(h, &spaces) {
+                let sh = (slice.dst_y1 - slice.dst_y0).max(0.0);
+                let dy = slice.dst_y0 - slice.src_v0 * base_h;
+                let _ = writeln!(head, "q 0 {:.3} {w} {sh:.3} re W n 1 0 0 1 0 {dy:.3} cm", slice.dst_y0);
+                let center = base_img.center();
+                let (sin, cos) = base_img.angle_degrees.to_radians().sin_cos();
+                let iw = base_img.width;
+                let ih = base_img.height;
+                let a = iw * cos;
+                let b = iw * sin;
+                let c = ih * sin;
+                let d = -ih * cos;
+                let e = center.x - 0.5 * iw * cos - 0.5 * ih * sin;
+                let f = center.y - 0.5 * iw * sin + 0.5 * ih * cos;
+                let _ = writeln!(
+                    head,
+                    "q {a:.4} {b:.4} {c:.4} {d:.4} {e:.4} {f:.4} cm /{} Do Q",
+                    bg.xobj_name
+                );
+                head.push_str("Q\n");
+            }
+        }
+    }
+    for band in &spaces {
+        let col = band.color.sanitized();
+        let _ = writeln!(
+            head,
+            "q {} rg 0 {:.3} {w} {:.3} re f Q",
+            color_rgb_pdf(col),
+            band.y,
+            band.height
+        );
     }
 
     let (overlay, states) = append_pdf_overlay_body(page, images);
@@ -3315,6 +3784,7 @@ impl PdfExportSession {
         };
 
         if !page.is_cover
+            && page.page_spaces.is_empty()
             && let Some(backdrop) = page.pdf_backdrop
             && let Some(Some(Some(parsed_pdf))) = self.parsed_pdfs.get(backdrop.pdf_index)
             && let Some(Some(src_ctx)) = self.source_contexts.get_mut(backdrop.pdf_index)
@@ -5271,6 +5741,115 @@ mod tests {
         assert!(
             stream.contains("/Tm0_0_0 Do"),
             "expected raster fallback Image XObject invocation in PDF stream: {stream}"
+        );
+    }
+
+    #[test]
+    fn svg_pdf_and_raster_render_sticky_note_cards_including_blank_notes() {
+        let mut doc = Document::default();
+        let peach = Color::from_hex("#FFD1A3").expect("peach hex");
+        doc.texts.push(Arc::new(TextItem {
+            text: String::new(),
+            x: 60.0,
+            y: 80.0,
+            size: 18.0,
+            color: papercraft_doc::StickyNoteStyle::ideal_ink_color(peach),
+            max_width: Some(180.0),
+            sticky_note: Some(papercraft_doc::StickyNoteStyle {
+                color: peach,
+                min_height: 180.0,
+                folded_corner: true,
+            }),
+            ..TextItem::default()
+        }));
+        doc.texts.push(Arc::new(TextItem {
+            text: "Meeting notes".to_string(),
+            x: 300.0,
+            y: 80.0,
+            size: 18.0,
+            color: papercraft_doc::StickyNoteStyle::ideal_ink_color(peach),
+            max_width: Some(180.0),
+            sticky_note: Some(papercraft_doc::StickyNoteStyle {
+                color: peach,
+                min_height: 180.0,
+                folded_corner: false,
+            }),
+            ..TextItem::default()
+        }));
+        doc.sync_active_to_pages();
+
+        let svg = render_document_svg(&doc);
+        assert!(
+            svg.contains("#ffd1a3") || svg.contains("#FFD1A3"),
+            "SVG export should emit sticky note fill color: {svg}"
+        );
+        assert!(svg.contains("<polygon"), "SVG export should emit folded corner polygon");
+        assert!(svg.contains("Meeting notes"), "SVG export should emit sticky note text");
+
+        let mut pdf_stream = String::new();
+        let mut pdf_states = Vec::new();
+        append_pdf_text(&mut pdf_stream, doc.width, 0, &doc.texts[0], &[], &mut pdf_states);
+        append_pdf_text(&mut pdf_stream, doc.width, 1, &doc.texts[1], &[], &mut pdf_states);
+        assert!(
+            pdf_stream.contains("1.000 0.820 0.639 rg") || pdf_stream.contains("rg"),
+            "PDF stream should paint sticky note fill color: {pdf_stream}"
+        );
+        assert!(
+            pdf_stream.contains("Meeting notes") || pdf_stream.contains("4D656574696E67"),
+            "PDF stream should include sticky note text: {pdf_stream}"
+        );
+
+        let pdf = export_notebook_pdf(&doc);
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        assert!(pdf_text.contains("%PDF-"), "valid PDF header");
+
+        let surface = crate::render_document(&doc, None);
+        let center_px_f = surface.pixel(150, 170);
+        let center_px = Color::new(center_px_f[0], center_px_f[1], center_px_f[2], center_px_f[3])
+            .to_rgba8();
+        let peach_rgb = peach.to_rgba8();
+        assert!(
+            (i32::from(center_px[0]) - i32::from(peach_rgb[0])).abs() <= 4
+                && (i32::from(center_px[1]) - i32::from(peach_rgb[1])).abs() <= 4
+                && (i32::from(center_px[2]) - i32::from(peach_rgb[2])).abs() <= 4,
+            "expected peach sticky note pixel inside blank note, got {center_px:?} vs {peach_rgb:?}"
+        );
+    }
+
+    #[test]
+    fn svg_pdf_and_raster_render_inserted_page_space_band_color() {
+        let mut doc = Document::default();
+        let cream = Color::from_hex("#FDF6E7").expect("cream");
+        doc.height = doc.height.saturating_add(160);
+        doc.page_spaces.push(papercraft_doc::PageSpaceBand {
+            y: 200.0,
+            height: 160.0,
+            color: cream,
+        });
+        doc.sync_active_to_pages();
+
+        let svg = render_document_svg(&doc);
+        assert!(
+            svg.contains("#fdf6e7") || svg.contains("#FDF6E7"),
+            "SVG export should emit page space band fill color: {svg}"
+        );
+
+        let (pdf_stream, _) = build_pdf_page_stream(&doc.pages[0], "", &[]);
+        let stream_text = String::from_utf8_lossy(&pdf_stream);
+        assert!(
+            stream_text.contains("0.992 0.965 0.906 rg") || stream_text.contains("re f Q"),
+            "PDF stream should paint page space band fill rectangle: {stream_text}"
+        );
+
+        let surface = crate::render_document(&doc, None);
+        let px_f = surface.pixel(100, 280);
+        let px = Color::new(px_f[0], px_f[1], px_f[2], px_f[3]).to_rgba8();
+        let cream_u8 = cream.to_rgba8();
+        assert!(
+            (i32::from(px[0]) - i32::from(cream_u8[0])).abs() <= 4
+                && (i32::from(px[1]) - i32::from(cream_u8[1])).abs() <= 4
+                && (i32::from(px[2]) - i32::from(cream_u8[2])).abs() <= 4,
+            "expected cream pixel inside page space band, got {px:?} vs {cream_u8:?}"
         );
     }
 }

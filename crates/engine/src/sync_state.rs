@@ -4594,6 +4594,7 @@ pub(crate) fn merge_studio_prefs(
         target.toolbar_position_customized = incoming_explicit_toolbar;
         target.toolbar_auto_hide = incoming.toolbar_auto_hide;
         target.dock_presets_pinned = incoming.dock_presets_pinned;
+        target.hidden_toolbar_tools = incoming.hidden_toolbar_tools;
         target.show_sticker_names = incoming.show_sticker_names;
         target.pen_sizes = incoming.pen_sizes;
         target.pen_smoothings = incoming.pen_smoothings;
@@ -6354,15 +6355,27 @@ mod tests {
             papercraft_doc::ToolbarPosition::Top
         );
         incoming.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
+        incoming.hidden_toolbar_tools = vec![
+            papercraft_doc::ToolbarTool::Eraser,
+            papercraft_doc::ToolbarTool::Ruler,
+        ];
         super::merge_studio_prefs(&mut target, incoming.clone(), false);
         assert_eq!(
             target.canvas_page_mode,
             papercraft_doc::CanvasPageMode::InfiniteFlow
         );
+        assert!(target.hidden_toolbar_tools.is_empty());
         super::merge_studio_prefs(&mut target, incoming, true);
         assert_eq!(
             target.canvas_page_mode,
             papercraft_doc::CanvasPageMode::Blueprint
+        );
+        assert_eq!(
+            target.hidden_toolbar_tools,
+            vec![
+                papercraft_doc::ToolbarTool::Eraser,
+                papercraft_doc::ToolbarTool::Ruler,
+            ]
         );
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].preset(),

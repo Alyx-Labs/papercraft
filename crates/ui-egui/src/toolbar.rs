@@ -10,8 +10,9 @@ use papercraft_doc::{
     CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS,
     MAX_ELEMENT_NAME_LEN, MAX_SAVED_ELEMENTS, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PaletteTarget, PenKind,
     SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, TextAlignment,
-    TextFont, TextItem, TextStyleAttr, ToolbarPosition, find_text_url_spans, folder_path_suffix,
-    parse_list_line_prefix, sanitize_folder_path, sanitize_link_url,
+    TextFont, TextItem, TextStyleAttr, ToolbarPosition, ToolbarTool, UserStudioConfig,
+    find_text_url_spans, folder_path_suffix, parse_list_line_prefix, sanitize_folder_path,
+    sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::Point;
@@ -41,6 +42,8 @@ const CONTEXT_TRAY_CORNER_RADIUS: u8 = 16;
 const ZONE_ITEM_SPACING: f32 = 3.0;
 const EDGE_TAB_NEIGHBOR_GAP: f32 = 6.0;
 const DIVIDER_WIDTH: f32 = 8.0;
+const OVERFLOW_BUTTON_WIDTH: f32 = 22.0;
+const OVERFLOW_BUTTON_VERT_HEIGHT: f32 = 24.0;
 const PRIMARY_TOOL_DIVIDERS: &[usize] = &[0, 7];
 const VERTICAL_TOOLBAR_SINGLE_WIDTH: f32 = 52.0;
 const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
@@ -109,6 +112,9 @@ pub(crate) enum ContextTrayMode {
     SelectEmpty,
     ShapeInsert(PenKind),
     TextInsert,
+    StickyNoteInsert,
+    InsertSpace,
+    SpaceSelection,
     Ruler { tool: ToolKind },
     Pen(PenKind),
     Eraser,
@@ -129,12 +135,26 @@ struct ShapeChannelInfo {
     fill: ChannelPreview,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StickyNoteChannelInfo {
+    active_target: crate::StickyNoteColorTarget,
+    note: ChannelPreview,
+    text: ChannelPreview,
+}
+
 #[derive(Clone, Debug)]
 enum ColorDockMode {
     Pen(PenKind),
     ShapeInsert {
         border: ChannelPreview,
         fill: ChannelPreview,
+    },
+    StickyNote {
+        note: ChannelPreview,
+        text: ChannelPreview,
+    },
+    PageSpace {
+        color: ChannelPreview,
     },
     Selection {
         color: Option<Color>,
@@ -307,20 +327,84 @@ fn measure_left_zone(ui: &egui::Ui) -> f32 {
     notebook_w + EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT * 2.0 + ZONE_ITEM_SPACING
 }
 
-fn measure_primary_tool_switch_width(ui: &egui::Ui) -> f32 {
-    let dummy_options = [SwitchOption::new(Some(Icon::Select), None, "", true); 10];
-    segmented_switch_width_with_dividers(
-        ui,
-        &dummy_options,
-        SwitchLayout::Toolbar,
-        PRIMARY_TOOL_DIVIDERS,
-    )
+fn primary_tool_idx(tool: ToolbarTool) -> Option<usize> {
+    match tool {
+        ToolbarTool::Select => Some(0),
+        ToolbarTool::FountainPen => Some(1),
+        ToolbarTool::BallPen => Some(2),
+        ToolbarTool::BrushPen => Some(3),
+        ToolbarTool::Pencil => Some(4),
+        ToolbarTool::Highlighter => Some(5),
+        ToolbarTool::Eraser => Some(6),
+        ToolbarTool::LaserPointer => Some(7),
+        ToolbarTool::Text => Some(8),
+        ToolbarTool::Shapes => Some(9),
+        ToolbarTool::StickyNote
+        | ToolbarTool::InsertSpace
+        | ToolbarTool::Ruler
+        | ToolbarTool::Image
+        | ToolbarTool::Stickers => None,
+    }
 }
 
-fn measure_center_zone(ui: &egui::Ui) -> f32 {
-    let tools_w = measure_primary_tool_switch_width(ui);
-    let addons_w = DIVIDER_WIDTH + 3.0 * TOOLBAR_ROW_HEIGHT + 4.0 * ZONE_ITEM_SPACING;
-    tools_w + addons_w
+fn visible_primary_tools(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
+    let hidden = prefs.hidden_toolbar_tools_clean();
+    ToolbarTool::PRIMARY_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| tool.is_locked() || !hidden.contains(tool))
+        .collect()
+}
+
+fn visible_accessories(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
+    let hidden = prefs.hidden_toolbar_tools_clean();
+    ToolbarTool::ACCESSORIES
+        .iter()
+        .copied()
+        .filter(|tool| !hidden.contains(tool))
+        .collect()
+}
+
+fn primary_dividers_for(visible_primary: &[ToolbarTool]) -> Vec<usize> {
+    let mut dividers = Vec::with_capacity(PRIMARY_TOOL_DIVIDERS.len());
+    if visible_primary.len() <= 1 {
+        return dividers;
+    }
+    // Group 0 is always Select (locked at index 0).
+    dividers.push(0);
+    // Insert a divider before Text/Shapes only when both Groups 1 and 2 are non-empty.
+    let group2_start = visible_primary
+        .iter()
+        .position(|t| matches!(t, ToolbarTool::Text | ToolbarTool::Shapes));
+    if let Some(start) = group2_start
+        && start > 1
+    {
+        dividers.push(start - 1);
+    }
+    dividers
+}
+
+fn measure_primary_tool_switch_width(ui: &egui::Ui, prefs: &UserStudioConfig) -> f32 {
+    let visible = visible_primary_tools(prefs);
+    let dividers = primary_dividers_for(&visible);
+    let dummy_options: Vec<SwitchOption<'_>> = visible
+        .iter()
+        .map(|_| SwitchOption::new(Some(Icon::Select), None, "", true))
+        .collect();
+    segmented_switch_width_with_dividers(ui, &dummy_options, SwitchLayout::Toolbar, &dividers)
+}
+
+fn measure_center_zone(ui: &egui::Ui, prefs: &UserStudioConfig) -> f32 {
+    let tools_w = measure_primary_tool_switch_width(ui, prefs);
+    let acc_count = visible_accessories(prefs).len();
+    let addons_w = if acc_count > 0 {
+        DIVIDER_WIDTH
+            + acc_count as f32 * TOOLBAR_ROW_HEIGHT
+            + (acc_count as f32 + 1.0) * ZONE_ITEM_SPACING
+    } else {
+        0.0
+    };
+    tools_w + addons_w + ZONE_ITEM_SPACING + OVERFLOW_BUTTON_WIDTH
 }
 
 fn measure_right_edge_zone(ui: &egui::Ui) -> f32 {
@@ -1719,10 +1803,15 @@ fn draw_left_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
 fn clear_overlay_tools(app: &mut PaperCraftApp, close_color_picker: bool) {
     crate::canvas::commit_pending_text(app);
     app.view.text_insert_mode = false;
+    app.view.sticky_note_insert_mode = false;
+    app.view.insert_space_mode = false;
+    app.view.selected_space_index = None;
+    app.view.space_drag = None;
     app.view.clear_selection();
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1790,6 +1879,7 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
             .session
             .execute("tool.select", &json!({ "tool": "Select" }));
     } else {
+        crate::canvas::commit_pending_text(app);
         app.view.text_insert_mode = true;
         app.view.text_color_draft = app.session.active_pen().color;
         app.view.text_size_draft = 24.0;
@@ -1797,11 +1887,20 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
         app.view.text_line_spacing_draft = papercraft_doc::DEFAULT_TEXT_LINE_SPACING;
         app.view.text_letter_spacing_draft = papercraft_doc::DEFAULT_TEXT_LETTER_SPACING;
         app.view.text_max_width_draft = None;
+        app.view.text_sticky_note_draft = None;
     }
+    app.view.sticky_note_insert_mode = false;
+    app.view.insert_space_mode = false;
+    app.view.selected_space_index = None;
+    app.view.space_drag = None;
+    app.view.insert_space_mode = false;
+    app.view.selected_space_index = None;
+    app.view.space_drag = None;
     app.view.clear_selection();
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1821,12 +1920,81 @@ fn tool_tip_text(read_only: bool, normal: &str) -> String {
     }
 }
 
+fn toggle_sticky_note_tool(app: &mut PaperCraftApp) {
+    let active = app.view.sticky_note_insert_mode;
+    if active {
+        crate::canvas::commit_pending_text(app);
+        app.view.sticky_note_insert_mode = false;
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "Select" }));
+    } else {
+        crate::canvas::commit_pending_text(app);
+        app.view.text_insert_mode = false;
+        app.view.shape_insert_mode = false;
+        app.view.sticky_note_insert_mode = true;
+        app.view.insert_space_mode = false;
+        app.view.selected_space_index = None;
+        app.view.space_drag = None;
+        app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Note;
+        clear_ruler_drag(app);
+    }
+    app.view.clear_selection();
+    app.view.text_style_open = false;
+    app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
+    app.view.elements_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
+    app.view.text_link_editor_open = false;
+    app.view.text_link_draft = None;
+    app.view.text_link_input.clear();
+    app.view.shape_drag_start = None;
+    app.view.shape_drag_end = None;
+    app.view.shape_drag_touch_id = None;
+    app.view.color_picker.close();
+}
+
+fn toggle_insert_space_tool(app: &mut PaperCraftApp) {
+    let active = app.view.insert_space_mode;
+    if active {
+        app.view.insert_space_mode = false;
+        app.view.space_drag = None;
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "Select" }));
+    } else {
+        crate::canvas::commit_pending_text(app);
+        app.view.text_insert_mode = false;
+        app.view.sticky_note_insert_mode = false;
+        app.view.shape_insert_mode = false;
+        app.view.selected_space_index = None;
+        app.view.space_drag = None;
+        app.view.insert_space_mode = true;
+        clear_ruler_drag(app);
+    }
+    app.view.clear_selection();
+    app.view.text_style_open = false;
+    app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
+    app.view.elements_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
+    app.view.text_link_editor_open = false;
+    app.view.text_link_draft = None;
+    app.view.text_link_input.clear();
+    app.view.shape_drag_start = None;
+    app.view.shape_drag_end = None;
+    app.view.shape_drag_touch_id = None;
+    app.view.color_picker.close();
+}
+
 fn active_primary_tool_idx(app: &PaperCraftApp) -> Option<usize> {
     if app.session.is_read_only() {
         return (app.session.active_tool == ToolKind::LaserPointer).then_some(7);
     }
     let text_active = app.view.text_insert_mode || app.view.text_editing;
-    let overlay_tool = text_active || app.view.shape_insert_mode;
+    let sticky_active = app.view.sticky_note_insert_mode;
+    let overlay_tool =
+        text_active || sticky_active || app.view.insert_space_mode || app.view.shape_insert_mode;
     if app.view.shape_insert_mode {
         Some(9)
     } else if text_active {
@@ -1915,6 +2083,10 @@ fn apply_primary_tool_click(app: &mut PaperCraftApp, idx: usize) {
             crate::canvas::commit_pending_text(app);
             app.view.shape_insert_mode = !app.view.shape_insert_mode;
             app.view.text_insert_mode = false;
+            app.view.sticky_note_insert_mode = false;
+            app.view.insert_space_mode = false;
+            app.view.selected_space_index = None;
+            app.view.space_drag = None;
             app.view.clear_selection();
             app.view.text_style_open = false;
             app.view.text_link_editor_open = false;
@@ -1980,6 +2152,68 @@ fn primary_tool_dynamic_color(app: &PaperCraftApp, idx: usize) -> Option<Color32
     }
 }
 
+fn is_toolbar_tool_active(app: &PaperCraftApp, tool: ToolbarTool) -> bool {
+    match primary_tool_idx(tool) {
+        Some(idx) => active_primary_tool_idx(app) == Some(idx),
+        None => match tool {
+            ToolbarTool::StickyNote => {
+                !app.session.is_read_only() && app.view.sticky_note_insert_mode
+            }
+            ToolbarTool::InsertSpace => !app.session.is_read_only() && app.view.insert_space_mode,
+            ToolbarTool::Ruler => !app.session.is_read_only() && app.view.ruler_active,
+            ToolbarTool::Stickers => !app.session.is_read_only() && app.view.elements_popover_open,
+            _ => false,
+        },
+    }
+}
+
+fn hidden_tool_is_active(app: &PaperCraftApp) -> bool {
+    app.session
+        .prefs
+        .hidden_toolbar_tools_clean()
+        .into_iter()
+        .any(|tool| is_toolbar_tool_active(app, tool))
+}
+
+fn activate_toolbar_tool(app: &mut PaperCraftApp, tool: ToolbarTool) {
+    let read_only = app.session.is_read_only();
+    if read_only && tool != ToolbarTool::LaserPointer {
+        return;
+    }
+    if let Some(idx) = primary_tool_idx(tool) {
+        apply_primary_tool_click(app, idx);
+        return;
+    }
+    match tool {
+        ToolbarTool::StickyNote => toggle_sticky_note_tool(app),
+        ToolbarTool::InsertSpace => toggle_insert_space_tool(app),
+        ToolbarTool::Ruler => toggle_ruler_tool(app),
+        ToolbarTool::Image => {
+            crate::canvas::commit_pending_text(app);
+            let _ = crate::trigger_open_image_dialog(app);
+        }
+        ToolbarTool::Stickers => {
+            crate::canvas::commit_pending_text(app);
+            app.view.smoothing_popover_open = false;
+            app.view.snap_popover_open = false;
+            app.view.toolbar_overflow_popover_open = false;
+            app.view.elements_popover_open = !app.view.elements_popover_open;
+        }
+        _ => {}
+    }
+}
+
+fn primary_tool_switch_icon(app: &PaperCraftApp, tool: ToolbarTool) -> Icon {
+    match tool {
+        ToolbarTool::Select
+            if app.session.active_tool == ToolKind::Select && app.view.freeform_lasso_mode =>
+        {
+            Icon::Lasso
+        }
+        _ => crate::toolbar_customize_modal::tool_icon(tool),
+    }
+}
+
 fn draw_primary_tool_switch(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -1990,65 +2224,37 @@ fn draw_primary_tool_switch(
     let read_only = app.session.is_read_only();
     let active_idx = active_primary_tool_idx(app);
     let tips = primary_tool_tips(read_only);
-    let select_icon = if app.session.active_tool == ToolKind::Select && app.view.freeform_lasso_mode
-    {
-        Icon::Lasso
-    } else {
-        Icon::Select
-    };
+    let visible = visible_primary_tools(&app.session.prefs);
+    let dividers = primary_dividers_for(&visible);
     let tools_enabled = !read_only;
-    let options = [
-        SwitchOption::new(Some(select_icon), None, &tips[0], tools_enabled),
-        SwitchOption::new(
-            Some(pen_icon(PenKind::FountainPen)),
+
+    let mut options = Vec::with_capacity(visible.len());
+    let mut active_pos = None;
+    for (pos, &tool) in visible.iter().enumerate() {
+        let Some(full_idx) = primary_tool_idx(tool) else {
+            continue;
+        };
+        if active_idx == Some(full_idx) {
+            active_pos = Some(pos);
+        }
+        let enabled = tools_enabled || tool == ToolbarTool::LaserPointer;
+        let opt = SwitchOption::new(
+            Some(primary_tool_switch_icon(app, tool)),
             None,
-            &tips[1],
-            tools_enabled,
+            &tips[full_idx],
+            enabled,
         )
-        .with_dynamic_color(primary_tool_dynamic_color(app, 1)),
-        SwitchOption::new(
-            Some(pen_icon(PenKind::BallPen)),
-            None,
-            &tips[2],
-            tools_enabled,
-        )
-        .with_dynamic_color(primary_tool_dynamic_color(app, 2)),
-        SwitchOption::new(
-            Some(pen_icon(PenKind::BrushPen)),
-            None,
-            &tips[3],
-            tools_enabled,
-        )
-        .with_dynamic_color(primary_tool_dynamic_color(app, 3)),
-        SwitchOption::new(
-            Some(pen_icon(PenKind::Pencil)),
-            None,
-            &tips[4],
-            tools_enabled,
-        )
-        .with_dynamic_color(primary_tool_dynamic_color(app, 4)),
-        SwitchOption::new(
-            Some(pen_icon(PenKind::Highlighter)),
-            None,
-            &tips[5],
-            tools_enabled,
-        )
-        .with_dynamic_color(primary_tool_dynamic_color(app, 5)),
-        SwitchOption::new(Some(Icon::Eraser), None, &tips[6], tools_enabled),
-        SwitchOption::new(Some(Icon::LaserPointer), None, &tips[7], true)
-            .with_dynamic_color(primary_tool_dynamic_color(app, 7)),
-        SwitchOption::new(Some(Icon::Text), None, &tips[8], tools_enabled)
-            .with_dynamic_color(primary_tool_dynamic_color(app, 8)),
-        SwitchOption::new(Some(Icon::ShapeTool), None, &tips[9], tools_enabled)
-            .with_dynamic_color(primary_tool_dynamic_color(app, 9)),
-    ];
+        .with_dynamic_color(primary_tool_dynamic_color(app, full_idx));
+        options.push(opt);
+    }
+
     let clicked = match cols {
         Some(c) => {
             segmented_switch_grid(
                 ui,
                 id_salt,
                 &options,
-                active_idx,
+                active_pos,
                 c,
                 SwitchLayout::Toolbar,
                 t,
@@ -2060,18 +2266,20 @@ fn draw_primary_tool_switch(
                 ui,
                 id_salt,
                 &options,
-                active_idx,
+                active_pos,
                 SwitchLayout::Toolbar,
-                PRIMARY_TOOL_DIVIDERS,
+                &dividers,
                 t,
             )
             .0
         }
     };
-    if let Some(idx) = clicked
-        && (!read_only || idx == 7)
+    if let Some(pos) = clicked
+        && let Some(&tool) = visible.get(pos)
+        && let Some(full_idx) = primary_tool_idx(tool)
+        && (!read_only || tool == ToolbarTool::LaserPointer)
     {
-        apply_primary_tool_click(app, idx);
+        apply_primary_tool_click(app, full_idx);
     }
 }
 
@@ -2131,17 +2339,175 @@ fn draw_stickers_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         crate::canvas::commit_pending_text(app);
         app.view.smoothing_popover_open = false;
         app.view.snap_popover_open = false;
+        app.view.toolbar_overflow_popover_open = false;
         app.view.elements_popover_open = !app.view.elements_popover_open;
+    }
+}
+
+fn draw_sticky_note_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let read_only = app.session.is_read_only();
+    let tools_enabled = !read_only;
+    let active = !read_only && app.view.sticky_note_insert_mode;
+    if toolbar_icon_button(ui, Icon::StickyNote, None, active, tools_enabled, t)
+        .on_hover_text(tool_tip_text(
+            read_only,
+            "Sticky Note — pick a pastel color in the context tray and place a note card for typing or handwriting",
+        ))
+        .clicked()
+    {
+        toggle_sticky_note_tool(app);
+    }
+}
+
+fn draw_insert_space_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let read_only = app.session.is_read_only();
+    let tools_enabled = !read_only && !app.session.doc.is_cover;
+    let active = !read_only && app.view.insert_space_mode;
+    if toolbar_icon_button(ui, Icon::InsertSpace, None, active, tools_enabled, t)
+        .on_hover_text(tool_tip_text(
+            read_only,
+            "Insert Space — click anywhere on a page or PDF to insert colored blank space and drag up or down to resize",
+        ))
+        .clicked()
+    {
+        toggle_insert_space_tool(app);
+    }
+}
+
+fn draw_accessory_button(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    tool: ToolbarTool,
+    t: &Tokens,
+) {
+    match tool {
+        ToolbarTool::StickyNote => draw_sticky_note_button(app, ui, t),
+        ToolbarTool::InsertSpace => draw_insert_space_button(app, ui, t),
+        ToolbarTool::Ruler => draw_ruler_button(app, ui, t),
+        ToolbarTool::Image => draw_image_button(app, ui, t),
+        ToolbarTool::Stickers => draw_stickers_button(app, ui, t),
+        _ => {}
+    }
+}
+
+fn overflow_chevron_icon(pos: ToolbarPosition) -> Icon {
+    match pos {
+        ToolbarPosition::Top => Icon::ChevronDown,
+        ToolbarPosition::Bottom => Icon::ChevronUp,
+        ToolbarPosition::Left => Icon::NextPage,
+        ToolbarPosition::Right => Icon::PrevPage,
+    }
+}
+
+fn draw_toolbar_overflow_button(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    vertical: bool,
+    t: &Tokens,
+) {
+    let hidden = app.session.prefs.hidden_toolbar_tools_clean();
+    let hidden_count = hidden.len();
+    let menu_open = app.view.toolbar_overflow_popover_open && hidden_count > 0;
+    let active_inside = hidden_tool_is_active(app);
+    let size = if vertical {
+        Vec2::new(TOOLBAR_ROW_HEIGHT, OVERFLOW_BUTTON_VERT_HEIGHT)
+    } else {
+        Vec2::new(OVERFLOW_BUTTON_WIDTH, TOOLBAR_ROW_HEIGHT)
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    let highlight = menu_open || active_inside;
+    let hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("toolbar_overflow_arrow_btn", vertical)),
+        hovered,
+    );
+    let active_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("toolbar_overflow_arrow_active", vertical)),
+        highlight,
+    );
+    let bg = if active_t > 0.01 || hover_t > 0.01 {
+        let base = crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
+        crate::motion::lerp_color(base, t.header_active_bg, active_t)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let p = ui.painter();
+    if bg.a() > 0 {
+        paint_squircle_filled(p, rect, 9.0, bg);
+    }
+    if active_t > 0.01 {
+        let border_col = if t.is_dark {
+            t.accent
+        } else {
+            t.header_active_fg
+        }
+        .gamma_multiply(active_t * 0.65);
+        paint_squircle(
+            p,
+            rect,
+            9.0,
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, border_col),
+        );
+    }
+
+    let icon_fg = crate::motion::lerp_color(
+        crate::motion::lerp_color(t.header_fg_muted, t.header_fg, hover_t),
+        t.header_active_fg,
+        active_t,
+    );
+    let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(15.0));
+    paint_icon(
+        p,
+        icon_rect,
+        overflow_chevron_icon(app.session.prefs.toolbar_position),
+        icon_fg,
+    );
+    if active_inside {
+        let dot_center = egui::pos2(rect.right() - 5.0, rect.top() + 5.0);
+        paint_aa_disc(p, dot_center, 2.8, t.accent);
+    }
+
+    app.view.toolbar_overflow_popover_anchor = Some(rect);
+    let tip = if hidden_count == 0 {
+        "Customize Toolbar — choose which tools stay visible or move to the overflow menu"
+            .to_string()
+    } else if hidden_count == 1 {
+        "More Tools & Customize Toolbar (1 hidden tool)".to_string()
+    } else {
+        format!("More Tools & Customize Toolbar ({hidden_count} hidden tools)")
+    };
+    let clicked = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked();
+    if clicked {
+        crate::canvas::commit_pending_text(app);
+        app.view.smoothing_popover_open = false;
+        app.view.snap_popover_open = false;
+        app.view.elements_popover_open = false;
+        if hidden_count == 0 {
+            app.view.toolbar_overflow_popover_open = false;
+            crate::modal::open(app, crate::modal::ActiveModal::CustomizeToolbar);
+        } else {
+            app.view.toolbar_overflow_popover_open = !app.view.toolbar_overflow_popover_open;
+        }
     }
 }
 
 fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_primary_tool_switch(app, ui, None, "toolbar_primary_tool_switch", t);
-    hairline_divider(ui, t);
-    draw_ruler_button(app, ui, t);
-    draw_image_button(app, ui, t);
-    draw_stickers_button(app, ui, t);
+    let accessories = visible_accessories(&app.session.prefs);
+    if !accessories.is_empty() {
+        hairline_divider(ui, t);
+        for tool in accessories {
+            draw_accessory_button(app, ui, tool, t);
+        }
+    }
+    draw_toolbar_overflow_button(app, ui, false, t);
 }
 
 const CONTEXT_TRAY_OUTER_MARGIN: f32 = 12.0;
@@ -2793,8 +3159,192 @@ pub(crate) fn effective_shape_insert_fill(app: &PaperCraftApp) -> Option<Color> 
         .filter(|c| c.a > 0.0)
 }
 
+pub(crate) fn is_page_space_color_context(app: &PaperCraftApp) -> bool {
+    if app.view.insert_space_mode {
+        return true;
+    }
+    if app.session.active_tool != ToolKind::Select {
+        return false;
+    }
+    app.view
+        .selected_space_index
+        .is_some_and(|idx| idx < app.session.doc.page_spaces.len())
+}
+
+pub(crate) fn apply_page_space_color_from_dock_with_history(
+    app: &mut PaperCraftApp,
+    color: Color,
+    record_history: bool,
+) {
+    let clean = color.sanitized();
+    app.view.insert_space_color_draft = clean;
+    if app.view.insert_space_mode {
+        return;
+    }
+    if let Some(idx) = app.view.selected_space_index
+        && idx < app.session.doc.page_spaces.len()
+    {
+        let _ = app.session.execute(
+            "space.setColor",
+            &json!({
+                "index": idx,
+                "color": clean,
+                "record_history": record_history,
+            }),
+        );
+    }
+}
+
+pub(crate) fn is_sticky_note_color_context(app: &PaperCraftApp) -> bool {
+    if app.view.sticky_note_insert_mode {
+        return true;
+    }
+    if app.view.insert_space_mode {
+        return false;
+    }
+    if app.view.text_editing && app.view.text_sticky_note_draft.is_some() {
+        return true;
+    }
+    if app.view.text_insert_mode || app.view.text_editing || app.view.shape_insert_mode {
+        return false;
+    }
+    if app.session.active_tool != ToolKind::Select {
+        return false;
+    }
+    selected_sticky_note_indices(app).is_some()
+}
+
+fn selected_sticky_note_indices(app: &PaperCraftApp) -> Option<Vec<usize>> {
+    if app.session.active_tool != ToolKind::Select {
+        return None;
+    }
+    let selection: Vec<crate::SelectedObject> = if app.view.selected_objects.is_empty() {
+        app.view.selected_object.into_iter().collect()
+    } else {
+        app.view.selected_objects.clone()
+    };
+    if selection.is_empty() {
+        return None;
+    }
+    let mut indices = Vec::with_capacity(selection.len());
+    for obj in selection {
+        let crate::SelectedObject::Text(idx) = obj else {
+            return None;
+        };
+        if !app
+            .session
+            .doc
+            .texts
+            .get(idx)
+            .is_some_and(|item| item.is_sticky_note())
+        {
+            return None;
+        }
+        indices.push(idx);
+    }
+    Some(indices)
+}
+
+fn apply_sticky_note_bg_color(app: &mut PaperCraftApp, new_color: Color, record_history: bool) {
+    let clean_color = new_color.sanitized();
+    app.view.sticky_note_color_draft = clean_color;
+
+    if app.view.text_editing && app.view.text_sticky_note_draft.is_some() {
+        if let Some(ref mut style) = app.view.text_sticky_note_draft {
+            let old_auto_ink = papercraft_doc::StickyNoteStyle::ideal_ink_color(style.color);
+            style.color = clean_color;
+            if same_rgba(app.view.text_color_draft, old_auto_ink) {
+                app.view.text_color_draft =
+                    papercraft_doc::StickyNoteStyle::ideal_ink_color(style.color);
+            }
+            *style = style.sanitized();
+            if let Some(index) = app.view.text_edit_index {
+                let next_style = style.clone();
+                let next_text_color = app.view.text_color_draft;
+                let _ = app.session.execute(
+                    "text.update",
+                    &json!({
+                        "index": index,
+                        "sticky_note": next_style,
+                        "color": next_text_color,
+                        "record_history": record_history,
+                    }),
+                );
+            }
+        }
+        return;
+    }
+
+    if app.view.sticky_note_insert_mode {
+        return;
+    }
+
+    let Some(indices) = selected_sticky_note_indices(app) else {
+        return;
+    };
+    let mut rec = record_history;
+    for idx in indices {
+        let Some(current) = app.session.doc.texts.get(idx) else {
+            continue;
+        };
+        let Some(mut style) = current.sticky_note.clone() else {
+            continue;
+        };
+        let old_auto_ink = papercraft_doc::StickyNoteStyle::ideal_ink_color(style.color);
+        style.color = clean_color;
+        let next_color = same_rgba(current.color, old_auto_ink)
+            .then(|| papercraft_doc::StickyNoteStyle::ideal_ink_color(style.color));
+        style = style.sanitized();
+        let mut params = json!({
+            "index": idx,
+            "sticky_note": style,
+            "record_history": rec,
+        });
+        if let Some(tc) = next_color {
+            params["color"] = json!(tc);
+        }
+        let _ = app.session.execute("text.update", &params);
+        rec = false;
+    }
+}
+
+pub(crate) fn apply_sticky_note_color_from_dock_with_history(
+    app: &mut PaperCraftApp,
+    color: Color,
+    record_history: bool,
+) {
+    let clean = color.sanitized();
+    match app.view.sticky_note_color_target {
+        crate::StickyNoteColorTarget::Note => {
+            apply_sticky_note_bg_color(app, clean, record_history);
+        }
+        crate::StickyNoteColorTarget::Text => {
+            if app.view.text_editing && app.view.text_sticky_note_draft.is_some() {
+                apply_draft_text_color(app, clean);
+            } else if let Some(indices) = selected_sticky_note_indices(app) {
+                let mut rec = record_history;
+                for idx in indices {
+                    let _ = app.session.execute(
+                        "text.update",
+                        &json!({
+                            "index": idx,
+                            "color": clean,
+                            "record_history": rec,
+                        }),
+                    );
+                    rec = false;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn is_shape_color_context(app: &PaperCraftApp) -> bool {
-    if app.view.text_insert_mode || app.view.text_editing {
+    if app.view.text_insert_mode
+        || app.view.text_editing
+        || app.view.sticky_note_insert_mode
+        || app.view.insert_space_mode
+    {
         return false;
     }
     if app.view.shape_insert_mode {
@@ -2983,6 +3533,8 @@ fn drag_value_should_record_history(ctx: &egui::Context, resp: &egui::Response) 
 enum PaletteApplyAction {
     Pen(PenKind),
     Shape,
+    StickyNote,
+    PageSpace,
     Selection,
     TextDraft,
 }
@@ -2993,9 +3545,11 @@ struct PaletteDockSpec {
     target: PaletteTarget,
     picker_kind: PenKind,
     include_contrast_tip: bool,
+    apply_auto_contrast: bool,
     picker_tooltip: &'static str,
     action: PaletteApplyAction,
     shape_channels: Option<ShapeChannelInfo>,
+    sticky_channels: Option<StickyNoteChannelInfo>,
 }
 
 struct ColorDockLayout {
@@ -3013,6 +3567,7 @@ struct ColorDockLayoutArgs {
     has_wildcard: bool,
     has_palette_btn: bool,
     has_shape_channels: bool,
+    has_sticky_channels: bool,
     has_preset_toggle: bool,
     preset_ext_w: f32,
     max_frame_h: f32,
@@ -3020,7 +3575,8 @@ struct ColorDockLayoutArgs {
 }
 
 fn plan_color_dock_layout(args: ColorDockLayoutArgs) -> ColorDockLayout {
-    let shape_block_h = if args.has_shape_channels {
+    let has_channel_switch = args.has_shape_channels || args.has_sticky_channels;
+    let shape_block_h = if has_channel_switch {
         COLOR_DOCK_SHAPE_SWITCH_H + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_DIVIDER_H + COLOR_DOCK_ITEM_GAP
     } else {
         0.0
@@ -3097,9 +3653,10 @@ fn plan_color_dock_layout(args: ColorDockLayoutArgs) -> ColorDockLayout {
     } else {
         rows as f32 * cell_size.y + (rows - 1) as f32 * COLOR_DOCK_ITEM_GAP
     };
+    let has_channel_switch = args.has_shape_channels || args.has_sticky_channels;
     let color_inner_w = grid_w
         .max(COLOR_DOCK_GRIP_SIZE.x)
-        .max(if args.has_shape_channels {
+        .max(if has_channel_switch {
             COLOR_DOCK_SHAPE_SWITCH_W
         } else {
             0.0
@@ -3173,6 +3730,41 @@ fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
         return (app.session.active_tool == ToolKind::LaserPointer)
             .then_some(ColorDockMode::LaserPointer);
     }
+    if app.view.insert_space_mode {
+        return Some(ColorDockMode::PageSpace {
+            color: ChannelPreview::Color(app.view.insert_space_color_draft.sanitized()),
+        });
+    }
+    if app.session.active_tool == ToolKind::Select
+        && let Some(sel_idx) = app.view.selected_space_index
+        && let Some(band) = app.session.doc.page_spaces.get(sel_idx)
+    {
+        return Some(ColorDockMode::PageSpace {
+            color: ChannelPreview::Color(band.color.sanitized()),
+        });
+    }
+    if app.view.sticky_note_insert_mode {
+        let note = ChannelPreview::Color(app.view.sticky_note_color_draft.sanitized());
+        let text = ChannelPreview::Color(papercraft_doc::StickyNoteStyle::ideal_ink_color(
+            app.view.sticky_note_color_draft,
+        ));
+        return Some(ColorDockMode::StickyNote { note, text });
+    }
+    if app.view.text_editing
+        && let Some(ref sticky) = app.view.text_sticky_note_draft
+    {
+        let (_, range_start, range_end) = draft_text_range(app);
+        let snapshot = draft_text_snapshot(app);
+        let effective_text = snapshot.effective_color_across(range_start, range_end);
+        let text = match effective_text {
+            Some(c) => ChannelPreview::Color(c.sanitized()),
+            None => ChannelPreview::Mixed,
+        };
+        return Some(ColorDockMode::StickyNote {
+            note: ChannelPreview::Color(sticky.color.sanitized()),
+            text,
+        });
+    }
     if app.view.text_insert_mode || app.view.text_editing {
         return Some(ColorDockMode::TextInsert);
     }
@@ -3182,6 +3774,22 @@ fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
         let fill =
             effective_shape_insert_fill(app).map_or(ChannelPreview::None, ChannelPreview::Color);
         return Some(ColorDockMode::ShapeInsert { border, fill });
+    }
+    if let Some(indices) = selected_sticky_note_indices(app) {
+        let note = summarize_channel_preview(indices.iter().filter_map(|&idx| {
+            app.session
+                .doc
+                .texts
+                .get(idx)
+                .and_then(|item| item.sticky_note.as_ref().map(|s| Some(s.color)))
+        }));
+        let text = summarize_channel_preview(indices.iter().filter_map(|&idx| {
+            app.session.doc.texts.get(idx).map(|item| {
+                let clean = item.as_ref().sanitized();
+                clean.effective_color_across(0, clean.text.len())
+            })
+        }));
+        return Some(ColorDockMode::StickyNote { note, text });
     }
     if app.session.active_tool == ToolKind::Select
         && (!app.view.selected_objects.is_empty() || app.view.selected_object.is_some())
@@ -3362,9 +3970,11 @@ fn palette_dock_spec(app: &PaperCraftApp, mode: &ColorDockMode) -> Option<Palett
                 target: PaletteTarget::for_pen(*kind),
                 picker_kind: *kind,
                 include_contrast_tip: true,
+                apply_auto_contrast: true,
                 picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
                 action: PaletteApplyAction::Pen(*kind),
                 shape_channels: None,
+                sticky_channels: None,
             })
         }
         ColorDockMode::ShapeInsert { border, fill } => {
@@ -3380,9 +3990,59 @@ fn palette_dock_spec(app: &PaperCraftApp, mode: &ColorDockMode) -> Option<Palett
                 target: PaletteTarget::Ink,
                 picker_kind: PenKind::FountainPen,
                 include_contrast_tip: false,
+                apply_auto_contrast: true,
                 picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
                 action: PaletteApplyAction::Shape,
                 shape_channels: Some(info),
+                sticky_channels: None,
+            })
+        }
+        ColorDockMode::StickyNote { note, text } => {
+            let active_target = app.view.sticky_note_color_target;
+            let info = StickyNoteChannelInfo {
+                active_target,
+                note: *note,
+                text: *text,
+            };
+            let preview = match active_target {
+                crate::StickyNoteColorTarget::Note => *note,
+                crate::StickyNoteColorTarget::Text => *text,
+            };
+            let (color, color_is_common) = match preview {
+                ChannelPreview::Color(c) => (Some(c), true),
+                ChannelPreview::None => (None, true),
+                ChannelPreview::Mixed => (None, false),
+            };
+            Some(PaletteDockSpec {
+                color,
+                color_is_common,
+                target: PaletteTarget::Ink,
+                picker_kind: PenKind::FountainPen,
+                include_contrast_tip: false,
+                apply_auto_contrast: false,
+                picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
+                action: PaletteApplyAction::StickyNote,
+                shape_channels: None,
+                sticky_channels: Some(info),
+            })
+        }
+        ColorDockMode::PageSpace { color } => {
+            let (col, is_common) = match *color {
+                ChannelPreview::Color(c) => (Some(c), true),
+                ChannelPreview::None => (None, true),
+                ChannelPreview::Mixed => (None, false),
+            };
+            Some(PaletteDockSpec {
+                color: col,
+                color_is_common: is_common,
+                target: PaletteTarget::Ink,
+                picker_kind: PenKind::FountainPen,
+                include_contrast_tip: false,
+                apply_auto_contrast: false,
+                picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
+                action: PaletteApplyAction::PageSpace,
+                shape_channels: None,
+                sticky_channels: None,
             })
         }
         ColorDockMode::Selection {
@@ -3397,6 +4057,7 @@ fn palette_dock_spec(app: &PaperCraftApp, mode: &ColorDockMode) -> Option<Palett
             target: *target,
             picker_kind: *picker_kind,
             include_contrast_tip: false,
+            apply_auto_contrast: true,
             picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
             action: if shape_channels.is_some() {
                 PaletteApplyAction::Shape
@@ -3404,6 +4065,7 @@ fn palette_dock_spec(app: &PaperCraftApp, mode: &ColorDockMode) -> Option<Palett
                 PaletteApplyAction::Selection
             },
             shape_channels: *shape_channels,
+            sticky_channels: None,
         }),
         ColorDockMode::TextInsert => {
             let (_, range_start, range_end) = draft_text_range(app);
@@ -3415,9 +4077,11 @@ fn palette_dock_spec(app: &PaperCraftApp, mode: &ColorDockMode) -> Option<Palett
                 target: PaletteTarget::Ink,
                 picker_kind: PenKind::FountainPen,
                 include_contrast_tip: false,
+                apply_auto_contrast: true,
                 picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
                 action: PaletteApplyAction::TextDraft,
                 shape_channels: None,
+                sticky_channels: None,
             })
         }
         ColorDockMode::LaserPointer => None,
@@ -3432,6 +4096,21 @@ fn apply_palette_dock_color(
     match action {
         PaletteApplyAction::Shape => {
             apply_shape_color_from_dock(app, sw_color);
+        }
+        PaletteApplyAction::StickyNote => {
+            let Some(color) = sw_color else {
+                return;
+            };
+            apply_sticky_note_color_from_dock_with_history(app, color, true);
+            if app.view.text_editing {
+                app.view.text_editor_needs_focus = true;
+            }
+        }
+        PaletteApplyAction::PageSpace => {
+            let Some(color) = sw_color else {
+                return;
+            };
+            apply_page_space_color_from_dock_with_history(app, color, true);
         }
         PaletteApplyAction::Pen(kind) => {
             let Some(color) = sw_color else {
@@ -3636,15 +4315,37 @@ fn draw_channel_indicator_dot(
     }
 }
 
-fn draw_shape_channel_switch(
-    ui: &mut egui::Ui,
+struct DockChannelSegment {
+    icon: Icon,
+    label: &'static str,
+    preview: ChannelPreview,
+    tip: &'static str,
+}
+
+struct TwoChannelSwitchSpec {
+    id_salt: &'static str,
     inner_w: f32,
-    info: ShapeChannelInfo,
+    active_idx: usize,
+    segments: [DockChannelSegment; 2],
     paper_color: papercraft_doc::PaperColor,
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
+}
+
+fn draw_two_channel_switch(
+    ui: &mut egui::Ui,
+    spec: TwoChannelSwitchSpec,
     t: &Tokens,
-) -> Option<crate::ShapeColorTarget> {
+) -> Option<usize> {
+    let TwoChannelSwitchSpec {
+        id_salt,
+        inner_w,
+        active_idx,
+        segments,
+        paper_color,
+        theme,
+        auto_contrast,
+    } = spec;
     let track_w = inner_w.max(COLOR_DOCK_SHAPE_SWITCH_W);
     let track_h = COLOR_DOCK_SHAPE_SWITCH_H;
     let track_pad = 2.0_f32;
@@ -3652,7 +4353,7 @@ fn draw_shape_channel_switch(
     let seg_w = (track_w - track_pad * 2.0).max(20.0);
     let seg_h = ((track_h - track_pad * 2.0 - seg_gap) * 0.5).max(16.0);
 
-    let track_id = ui.make_persistent_id("color_dock_shape_channel_switch");
+    let track_id = ui.make_persistent_id(id_salt);
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(track_w, track_h), Sense::hover());
 
     let seg_x = track_rect.left() + track_pad;
@@ -3667,41 +4368,23 @@ fn draw_shape_channel_switch(
         ),
     ];
 
-    let segments = [
-        (
-            crate::ShapeColorTarget::Border,
-            Icon::RectangleShape,
-            "Border",
-            info.border,
-            "Border — edit shape outline color",
-        ),
-        (
-            crate::ShapeColorTarget::Fill,
-            Icon::FillBucket,
-            "Fill",
-            info.fill,
-            "Fill — edit shape interior fill color",
-        ),
-    ];
-
     let mut clicked = None;
     let mut hovered = [false; 2];
-    for (idx, (target, _, _, _, tip)) in segments.iter().enumerate() {
+    for (idx, seg) in segments.iter().enumerate() {
         let seg_id = track_id.with(("seg", idx));
         let resp = ui
             .interact(seg_rects[idx], seg_id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(*tip);
+            .on_hover_text(seg.tip);
         if resp.clicked() {
-            clicked = Some(*target);
+            clicked = Some(idx);
         }
         hovered[idx] = resp.hovered();
     }
     if clicked.is_some() {
         ui.ctx().request_repaint();
     }
-    let display_target = clicked.unwrap_or(info.active_target);
-    let active_idx = usize::from(display_target == crate::ShapeColorTarget::Fill);
+    let display_idx = clicked.unwrap_or(active_idx).min(1);
 
     if ui.is_rect_visible(track_rect) {
         let p = ui.painter();
@@ -3714,7 +4397,7 @@ fn draw_shape_channel_switch(
         );
 
         for idx in 0..2 {
-            let is_active = active_idx == idx;
+            let is_active = display_idx == idx;
             let hover_t = crate::motion::hover_factor(
                 ui.ctx(),
                 track_id.with(("hov", idx)),
@@ -3730,7 +4413,7 @@ fn draw_shape_channel_switch(
             }
         }
 
-        let target_r = seg_rects[active_idx];
+        let target_r = seg_rects[display_idx];
         let rel_y0 = target_r.top() - track_rect.top();
         let rel_y1 = target_r.bottom() - track_rect.top();
         let anim_y0 = track_rect.top()
@@ -3757,8 +4440,8 @@ fn draw_shape_channel_switch(
             Stroke::new(1.2, t.accent),
         );
 
-        for (idx, (_, icon, label, preview, _)) in segments.iter().enumerate() {
-            let is_active = active_idx == idx;
+        for (idx, seg) in segments.iter().enumerate() {
+            let is_active = display_idx == idx;
             let select_t =
                 crate::motion::hover_factor(ui.ctx(), track_id.with(("sel", idx)), is_active);
             let hover_t = crate::motion::hover_factor(
@@ -3772,7 +4455,7 @@ fn draw_shape_channel_switch(
 
             let seg_r = seg_rects[idx];
             let label_galley =
-                p.layout_no_wrap((*label).to_string(), FontId::proportional(9.5), fg);
+                p.layout_no_wrap(seg.label.to_string(), FontId::proportional(9.5), fg);
             let icon_dim = 12.0_f32;
             let dot_d = 9.0_f32;
             let h_gap = 4.0_f32;
@@ -3787,13 +4470,13 @@ fn draw_shape_channel_switch(
                 egui::pos2(top_x + icon_dim * 0.5, top_cy),
                 Vec2::splat(icon_dim),
             );
-            paint_icon_with_active(p, icon_rect, *icon, fg, is_active);
+            paint_icon_with_active(p, icon_rect, seg.icon, fg, is_active);
 
             let dot_center = egui::pos2(top_x + icon_dim + h_gap + dot_d * 0.5, top_cy);
             draw_channel_indicator_dot(
                 p,
                 dot_center,
-                *preview,
+                seg.preview,
                 paper_color,
                 theme,
                 auto_contrast,
@@ -3809,6 +4492,97 @@ fn draw_shape_channel_switch(
     }
 
     clicked
+}
+
+fn draw_shape_channel_switch(
+    ui: &mut egui::Ui,
+    inner_w: f32,
+    info: ShapeChannelInfo,
+    paper_color: papercraft_doc::PaperColor,
+    theme: papercraft_doc::UiTheme,
+    auto_contrast: bool,
+    t: &Tokens,
+) -> Option<crate::ShapeColorTarget> {
+    let active_idx = usize::from(info.active_target == crate::ShapeColorTarget::Fill);
+    let segments = [
+        DockChannelSegment {
+            icon: Icon::RectangleShape,
+            label: "Border",
+            preview: info.border,
+            tip: "Border — edit shape outline color",
+        },
+        DockChannelSegment {
+            icon: Icon::FillBucket,
+            label: "Fill",
+            preview: info.fill,
+            tip: "Fill — edit shape interior fill color",
+        },
+    ];
+    draw_two_channel_switch(
+        ui,
+        TwoChannelSwitchSpec {
+            id_salt: "color_dock_shape_channel_switch",
+            inner_w,
+            active_idx,
+            segments,
+            paper_color,
+            theme,
+            auto_contrast,
+        },
+        t,
+    )
+    .map(|idx| {
+        if idx == 1 {
+            crate::ShapeColorTarget::Fill
+        } else {
+            crate::ShapeColorTarget::Border
+        }
+    })
+}
+
+fn draw_sticky_note_channel_switch(
+    ui: &mut egui::Ui,
+    inner_w: f32,
+    info: StickyNoteChannelInfo,
+    paper_color: papercraft_doc::PaperColor,
+    theme: papercraft_doc::UiTheme,
+    t: &Tokens,
+) -> Option<crate::StickyNoteColorTarget> {
+    let active_idx = usize::from(info.active_target == crate::StickyNoteColorTarget::Text);
+    let segments = [
+        DockChannelSegment {
+            icon: Icon::StickyNote,
+            label: "Note",
+            preview: info.note,
+            tip: "Note — edit sticky note background color",
+        },
+        DockChannelSegment {
+            icon: Icon::Text,
+            label: "Text",
+            preview: info.text,
+            tip: "Text — edit text color inside the sticky note",
+        },
+    ];
+    draw_two_channel_switch(
+        ui,
+        TwoChannelSwitchSpec {
+            id_salt: "color_dock_sticky_note_channel_switch",
+            inner_w,
+            active_idx,
+            segments,
+            paper_color,
+            theme,
+            auto_contrast: false,
+        },
+        t,
+    )
+    .map(|idx| {
+        if idx == 1 {
+            crate::StickyNoteColorTarget::Text
+        } else {
+            crate::StickyNoteColorTarget::Note
+        }
+    })
 }
 
 fn draw_color_dock_preset_toggle_button(
@@ -3851,6 +4625,29 @@ fn draw_color_dock_preset_toggle_button(
     .on_hover_text(tip)
 }
 
+fn sync_dock_channel_switch_selection(
+    app: &mut PaperCraftApp,
+    target: PaletteTarget,
+    next_preview: ChannelPreview,
+    wildcard_color: Color,
+    swatches: &[Color],
+) {
+    let matches_wc =
+        matches!(next_preview, ChannelPreview::Color(c) if same_rgba(c, wildcard_color));
+    let matches_pal = matches!(
+        next_preview,
+        ChannelPreview::Color(c) if swatches.iter().any(|&s| same_rgba(c, s))
+    );
+    app.view.color_dock.selected_wildcard = (matches_wc && !matches_pal).then_some(target);
+    if app.view.color_picker.is_wildcard_mode() && app.view.color_picker.target == target {
+        let sync_col = match next_preview {
+            ChannelPreview::Color(c) => c,
+            ChannelPreview::None | ChannelPreview::Mixed => wildcard_color,
+        };
+        app.view.color_picker.sync_from_color(sync_col);
+    }
+}
+
 fn draw_palette_dock_controls(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -3871,8 +4668,32 @@ fn draw_palette_dock_controls(
     );
     let swatches = app.session.prefs.palette(spec.target).to_vec();
     let wildcard_color = app.session.prefs.wildcard_color(spec.target);
+    let dock_auto_contrast = auto_contrast && spec.apply_auto_contrast;
     let display_wildcard =
-        paper_color.resolve_ink_color(theme, auto_contrast, wildcard_color, is_highlighter);
+        paper_color.resolve_ink_color(theme, dock_auto_contrast, wildcard_color, is_highlighter);
+
+    if let Some(channels) = spec.sticky_channels {
+        if let Some(next_target) =
+            draw_sticky_note_channel_switch(ui, layout.color_inner_w, channels, paper_color, theme, t)
+        {
+            app.view.sticky_note_color_target = next_target;
+            let next_preview = match next_target {
+                crate::StickyNoteColorTarget::Note => channels.note,
+                crate::StickyNoteColorTarget::Text => channels.text,
+            };
+            sync_dock_channel_switch_selection(
+                app,
+                spec.target,
+                next_preview,
+                wildcard_color,
+                &swatches,
+            );
+            if app.view.text_editing {
+                app.view.text_editor_needs_focus = true;
+            }
+        }
+        draw_color_dock_divider(ui, layout.color_inner_w, t);
+    }
 
     if let Some(channels) = spec.shape_channels {
         if let Some(next_target) = draw_shape_channel_switch(
@@ -3889,23 +4710,13 @@ fn draw_palette_dock_controls(
                 crate::ShapeColorTarget::Border => channels.border,
                 crate::ShapeColorTarget::Fill => channels.fill,
             };
-            let matches_wc =
-                matches!(next_preview, ChannelPreview::Color(c) if same_rgba(c, wildcard_color));
-            let matches_pal = matches!(next_preview, ChannelPreview::Color(c) if swatches.iter().any(|&s| same_rgba(c, s)));
-            if matches_wc && !matches_pal {
-                app.view.color_dock.selected_wildcard = Some(spec.target);
-            } else {
-                app.view.color_dock.selected_wildcard = None;
-            }
-            if app.view.color_picker.is_wildcard_mode()
-                && app.view.color_picker.target == spec.target
-            {
-                let sync_col = match next_preview {
-                    ChannelPreview::Color(c) => c,
-                    ChannelPreview::None | ChannelPreview::Mixed => wildcard_color,
-                };
-                app.view.color_picker.sync_from_color(sync_col);
-            }
+            sync_dock_channel_switch_selection(
+                app,
+                spec.target,
+                next_preview,
+                wildcard_color,
+                &swatches,
+            );
         }
         draw_color_dock_divider(ui, layout.color_inner_w, t);
     }
@@ -4037,7 +4848,7 @@ fn draw_palette_dock_controls(
             && spec.color_is_common
             && spec.color.is_some_and(|c| same_rgba(c, sw_color));
         let display_sw =
-            paper_color.resolve_ink_color(theme, auto_contrast, sw_color, is_highlighter);
+            paper_color.resolve_ink_color(theme, dock_auto_contrast, sw_color, is_highlighter);
         let right_action = if active_is_builtin {
             "Right-click to manage or duplicate palette"
         } else {
@@ -4045,7 +4856,7 @@ fn draw_palette_dock_controls(
         };
         let sw_label = format_color_label(sw_color);
         let disp_label = format_color_label(display_sw);
-        let tip = if spec.include_contrast_tip && auto_contrast && !same_rgb(display_sw, sw_color) {
+        let tip = if spec.include_contrast_tip && dock_auto_contrast && !same_rgb(display_sw, sw_color) {
             format!(
                 "{sw_label} (shown as {disp_label} in {} theme) — Click to select · {right_action}",
                 theme.label()
@@ -6553,10 +7364,163 @@ fn push_text_insert_controls(
     }
 }
 
+fn sticky_note_swatch_button(
+    ui: &mut egui::Ui,
+    color: Color,
+    selected: bool,
+    tip: &str,
+    t: &Tokens,
+) -> egui::Response {
+    let tile_size = Vec2::splat(CONTEXT_TRAY_TILE_SIZE);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(CONTEXT_TRAY_TILE_SIZE, CONTEXT_TRAY_ROW_HEIGHT),
+        Sense::click(),
+    );
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    let square = egui::Rect::from_center_size(rect.center(), tile_size);
+    let hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("sticky_note_swatch_hov", tip)),
+        resp.hovered() && !selected,
+    );
+    let select_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("sticky_note_swatch_sel", tip)),
+        selected,
+    );
+    let p = ui.painter();
+    let pad = crate::motion::lerp_f32(3.5, 2.5, hover_t.max(select_t));
+    let chip = square.shrink(pad);
+    let radius = 6.0_f32;
+    let fill = to_color32(color.sanitized());
+    let border_col = to_color32(
+        papercraft_doc::StickyNoteStyle::with_color(color).border_color(),
+    );
+    if select_t > 0.02 {
+        crate::squircle::paint_squircle(
+            p,
+            square.shrink(0.5),
+            radius + 2.0,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0, t.accent.gamma_multiply(select_t)),
+        );
+    } else if hover_t > 0.02 {
+        crate::squircle::paint_squircle(
+            p,
+            square.shrink(1.0),
+            radius + 1.5,
+            Color32::TRANSPARENT,
+            Stroke::new(1.2, t.text_muted.gamma_multiply(0.45 * hover_t)),
+        );
+    }
+    crate::squircle::paint_squircle(p, chip, radius, fill, Stroke::new(1.0, border_col));
+    resp
+}
+
+fn push_sticky_note_controls(
+    app: &PaperCraftApp,
+    _ui: &egui::Ui,
+    flow: &mut DockFlow<'_>,
+    _t: &Tokens,
+) {
+    let active_color = app.view.sticky_note_color_draft.sanitized();
+    for (hex, label) in papercraft_doc::STICKY_NOTE_PRESET_COLORS {
+        let Some(sw_color) = Color::from_hex(hex) else {
+            continue;
+        };
+        let is_selected = same_rgb(active_color, sw_color);
+        let tip = format!(
+            "{label} ({hex}) — Click to use this color, then click the page to place a sticky note"
+        );
+        let draw_fn = move |app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens| {
+            if sticky_note_swatch_button(ui, sw_color, is_selected, &tip, t).clicked() {
+                let prev_target = app.view.sticky_note_color_target;
+                app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Note;
+                apply_sticky_note_bg_color(app, sw_color, true);
+                if app.view.color_picker.is_wildcard_mode()
+                    && prev_target == crate::StickyNoteColorTarget::Note
+                {
+                    app.view.color_picker.sync_from_color(sw_color);
+                }
+            }
+        };
+        flow.push_cohesive(CONTEXT_TRAY_TILE_SIZE, draw_fn);
+    }
+}
+
+fn push_page_space_controls(
+    app: &PaperCraftApp,
+    _ui: &egui::Ui,
+    flow: &mut DockFlow<'_>,
+    _t: &Tokens,
+    is_selection: bool,
+) {
+    let active_color = if !is_selection {
+        Some(app.view.insert_space_color_draft.sanitized())
+    } else {
+        app.view
+            .selected_space_index
+            .and_then(|idx| app.session.doc.page_spaces.get(idx))
+            .map(|b| b.color.sanitized())
+    };
+    for (hex, label) in papercraft_doc::PAGE_SPACE_PRESET_COLORS {
+        let Some(sw_color) = Color::from_hex(hex) else {
+            continue;
+        };
+        let is_selected = active_color.is_some_and(|c| same_rgb(c, sw_color));
+        let tip = if !is_selection {
+            format!("{label} ({hex}) — Background color for the next space band")
+        } else {
+            format!("{label} ({hex}) — Change selected space background color")
+        };
+        let draw_fn = move |app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens| {
+            if sticky_note_swatch_button(ui, sw_color, is_selected, &tip, t).clicked() {
+                apply_page_space_color_from_dock_with_history(app, sw_color, true);
+                if app.view.color_picker.is_wildcard_mode() {
+                    app.view.color_picker.sync_from_color(sw_color);
+                }
+            }
+        };
+        flow.push_cohesive(CONTEXT_TRAY_TILE_SIZE, draw_fn);
+    }
+
+    if is_selection {
+        flow.divider();
+        flow.push(CONTEXT_TRAY_ROW_HEIGHT, |app, ui, t| {
+            if tray_icon_button(ui, Icon::Trash, None, false, true, t)
+                .on_hover_text(
+                    "Remove space — delete this band and pull lower page content back up",
+                )
+                .clicked()
+                && let Some(idx) = app.view.selected_space_index
+            {
+                let _ = app.session.execute("space.remove", &json!({ "index": idx }));
+                app.view.selected_space_index = None;
+            }
+        });
+    }
+}
+
 fn context_tray_mode(app: &PaperCraftApp) -> Option<ContextTrayMode> {
     if app.session.is_read_only() {
         return (app.session.active_tool == ToolKind::LaserPointer)
             .then_some(ContextTrayMode::LaserPointer);
+    }
+    if app.view.insert_space_mode {
+        return Some(ContextTrayMode::InsertSpace);
+    }
+    if app.session.active_tool == ToolKind::Select
+        && app
+            .view
+            .selected_space_index
+            .is_some_and(|idx| idx < app.session.doc.page_spaces.len())
+    {
+        return Some(ContextTrayMode::SpaceSelection);
+    }
+    if app.view.sticky_note_insert_mode {
+        return Some(ContextTrayMode::StickyNoteInsert);
     }
     if app.view.text_insert_mode || app.view.text_editing {
         return Some(ContextTrayMode::TextInsert);
@@ -6746,6 +7710,15 @@ fn push_context_controls<'a>(
             push_snap_toggle_button(app, ui, flow);
         }
         ContextTrayMode::TextInsert => push_text_insert_controls(app, ui, flow, t),
+        ContextTrayMode::StickyNoteInsert => {
+            push_sticky_note_controls(app, ui, flow, t);
+        }
+        ContextTrayMode::InsertSpace => {
+            push_page_space_controls(app, ui, flow, t, false);
+        }
+        ContextTrayMode::SpaceSelection => {
+            push_page_space_controls(app, ui, flow, t, true);
+        }
         ContextTrayMode::Ruler { tool } => {
             push_ruler_angle_control(app, flow);
             flow.divider();
@@ -7863,15 +8836,17 @@ fn show_color_dock_in_rect(
 
     let palette_spec = palette_dock_spec(app, &display_mode);
     let preset_pen_kind = display_mode.preset_pen_kind();
-    let (swatch_count, has_wildcard, has_palette_btn, has_shape_channels) = match &palette_spec {
-        Some(spec) => (
-            app.session.prefs.palette(spec.target).len(),
-            true,
-            true,
-            spec.shape_channels.is_some(),
-        ),
-        None => (LASER_COLOR_COUNT, true, false, false),
-    };
+    let (swatch_count, has_wildcard, has_palette_btn, has_shape_channels, has_sticky_channels) =
+        match &palette_spec {
+            Some(spec) => (
+                app.session.prefs.palette(spec.target).len(),
+                true,
+                true,
+                spec.shape_channels.is_some(),
+                spec.sticky_channels.is_some(),
+            ),
+            None => (LASER_COLOR_COUNT, true, false, false, false),
+        };
 
     let t = Tokens::for_prefs(&app.session.prefs);
     let toolbar_pos = app.session.prefs.toolbar_position;
@@ -7907,6 +8882,7 @@ fn show_color_dock_in_rect(
         has_wildcard,
         has_palette_btn,
         has_shape_channels,
+        has_sticky_channels,
         has_preset_toggle,
         preset_ext_w: 0.0,
         max_frame_h,
@@ -7917,6 +8893,7 @@ fn show_color_dock_in_rect(
         has_wildcard,
         has_palette_btn,
         has_shape_channels,
+        has_sticky_channels,
         has_preset_toggle,
         preset_ext_w: ext_w,
         max_frame_h,
@@ -8346,15 +9323,20 @@ fn draw_horizontal_wrapped_toolbar_rows(
         .inner_margin(egui::Margin::symmetric(WRAP_MARGIN_X, 0))
         .show(ui, |ui| {
             let container_w = ui.available_width().max(1.0);
-            let switch_w = measure_primary_tool_switch_width(ui);
-            let compact_switch_grid = include_tools && container_w < switch_w;
+            let switch_w = measure_primary_tool_switch_width(ui, &app.session.prefs);
+            let vis_primary_count = visible_primary_tools(&app.session.prefs).len();
+            let vis_accessories = visible_accessories(&app.session.prefs);
+            let compact_switch_grid =
+                include_tools && container_w < switch_w && vis_primary_count > 0;
             if compact_switch_grid {
-                let grid_size = segmented_switch_grid_size(10, 5, SwitchLayout::Toolbar);
+                let grid_cols = vis_primary_count.min(5);
+                let grid_size =
+                    segmented_switch_grid_size(vis_primary_count, grid_cols, SwitchLayout::Toolbar);
                 draw_centered_row_box(ui, container_w, grid_size.x, grid_size.y, |row_ui| {
                     draw_primary_tool_switch(
                         app,
                         row_ui,
-                        Some(5),
+                        Some(grid_cols),
                         "toolbar_primary_tool_switch_compact_grid",
                         t,
                     );
@@ -8368,11 +9350,26 @@ fn draw_horizontal_wrapped_toolbar_rows(
                     flow.push(switch_w, |app, ui, t| {
                         draw_primary_tool_switch(app, ui, None, "toolbar_primary_tool_switch", t);
                     });
-                    flow.divider();
+                    if !vis_accessories.is_empty() {
+                        flow.divider();
+                    }
                 }
-                flow.push(TOOLBAR_ROW_HEIGHT, draw_ruler_button);
-                flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_image_button);
-                flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_stickers_button);
+                for (idx, tool) in vis_accessories.iter().copied().enumerate() {
+                    let draw_fn: fn(&mut PaperCraftApp, &mut egui::Ui, &Tokens) = match tool {
+                        ToolbarTool::Ruler => draw_ruler_button,
+                        ToolbarTool::Image => draw_image_button,
+                        ToolbarTool::Stickers => draw_stickers_button,
+                        _ => continue,
+                    };
+                    if idx == 0 {
+                        flow.push(TOOLBAR_ROW_HEIGHT, draw_fn);
+                    } else {
+                        flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_fn);
+                    }
+                }
+                flow.push_cohesive(OVERFLOW_BUTTON_WIDTH, |app, ui, t| {
+                    draw_toolbar_overflow_button(app, ui, false, t);
+                });
                 flow.divider();
             }
             push_right_utility_controls_to_flow(&mut flow);
@@ -8408,8 +9405,8 @@ pub(crate) fn is_compact_ime_single_bar_mode(app: &PaperCraftApp, ctx: &egui::Co
     safe_vp.height() < 420.0 && app.view.safe_insets.ime_bottom > 0.5 && app.view.text_editing
 }
 
-fn measure_mobile_tool_dock_width(ui: &egui::Ui) -> f32 {
-    measure_center_zone(ui)
+fn measure_mobile_tool_dock_width(ui: &egui::Ui, prefs: &UserStudioConfig) -> f32 {
+    measure_center_zone(ui, prefs)
 }
 
 fn toolbar_content_scope_id(pos: ToolbarPosition) -> egui::Id {
@@ -8432,7 +9429,7 @@ fn draw_mobile_tool_dock(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
         } else {
             0.0
         };
-        let content_w = measure_mobile_tool_dock_width(ui);
+        let content_w = measure_mobile_tool_dock_width(ui, &app.session.prefs);
         let outer_pad = if avail_w > content_w + MOBILE_TOOL_DOCK_OUTER_PAD_X * 2.0 {
             (avail_w - content_w) * 0.5
         } else {
@@ -8539,7 +9536,7 @@ fn draw_horizontal_toolbar_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         return;
     }
     let left_w = measure_left_zone(ui);
-    let center_w = measure_center_zone(ui);
+    let center_w = measure_center_zone(ui, &app.session.prefs);
     let right_edge_w = measure_right_edge_zone(ui);
     let right_w = measure_right_zone(ui);
     let min_gap = 8.0_f32;
@@ -8671,14 +9668,18 @@ fn draw_vertical_pair_row(ui: &mut egui::Ui, draw_pair: impl FnOnce(&mut egui::U
 }
 
 fn draw_vertical_single_center_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let accessories = visible_accessories(&app.session.prefs);
     ui.vertical_centered(|ui| {
         ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
         draw_primary_tool_switch(app, ui, Some(1), "toolbar_primary_tool_switch_vert_1col", t);
-        horizontal_hairline_divider(ui, 20.0, t);
-        draw_ruler_button(app, ui, t);
-        draw_image_button(app, ui, t);
-        draw_stickers_button(app, ui, t);
+        if !accessories.is_empty() {
+            horizontal_hairline_divider(ui, 20.0, t);
+            for tool in accessories {
+                draw_accessory_button(app, ui, tool, t);
+            }
+        }
+        draw_toolbar_overflow_button(app, ui, true, t);
     });
 }
 
@@ -8692,10 +9693,19 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
     });
 }
 
-fn vertical_single_zone_heights() -> (f32, f32, f32, f32) {
+fn vertical_single_zone_heights(prefs: &UserStudioConfig) -> (f32, f32, f32, f32) {
     let top_h = TOOLBAR_ROW_HEIGHT * 3.0 + ZONE_ITEM_SPACING * 2.0;
-    let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
-    let center_h = switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
+    let vis_primary = visible_primary_tools(prefs).len();
+    let acc_count = visible_accessories(prefs).len();
+    let switch_h = segmented_switch_grid_size(vis_primary, 1, SwitchLayout::Toolbar).y;
+    let acc_h = if acc_count > 0 {
+        DIVIDER_WIDTH
+            + ZONE_ITEM_SPACING
+            + acc_count as f32 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING)
+    } else {
+        0.0
+    };
+    let center_h = switch_h + acc_h + ZONE_ITEM_SPACING + OVERFLOW_BUTTON_VERT_HEIGHT;
     let bottom_h =
         TOOLBAR_ROW_HEIGHT * 3.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0 + EDGE_TAB_NEIGHBOR_GAP;
     let min_non_scroll_h = top_h + 8.0 + center_h + 8.0 + bottom_h;
@@ -8721,7 +9731,8 @@ fn draw_vertical_toolbar_single(
         draw_fullscreen_button(app, ui, t);
     });
 
-    let (top_h, center_h, bottom_h, min_non_scroll_h) = vertical_single_zone_heights();
+    let (top_h, center_h, bottom_h, min_non_scroll_h) =
+        vertical_single_zone_heights(&app.session.prefs);
     if rail_rect.height() < min_non_scroll_h {
         let bottom_reserve = EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT;
         let body_h = (rail_rect.bottom() - ui.cursor().top() - bottom_reserve).max(0.0);
@@ -8768,16 +9779,23 @@ fn draw_vertical_toolbar_single(
 }
 
 fn draw_vertical_dual_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let accessories = visible_accessories(&app.session.prefs);
     ui.vertical_centered(|ui| {
         ui.set_width(VERTICAL_DUAL_CONTENT_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
         draw_primary_tool_switch(app, ui, Some(2), "toolbar_primary_tool_switch_vert_2col", t);
         ui.add_space(1.0);
-        draw_vertical_pair_row(ui, |ui| {
-            draw_ruler_button(app, ui, t);
-            draw_image_button(app, ui, t);
-        });
-        draw_stickers_button(app, ui, t);
+        for chunk in accessories.chunks(2) {
+            if let [first, second] = *chunk {
+                draw_vertical_pair_row(ui, |ui| {
+                    draw_accessory_button(app, ui, first, t);
+                    draw_accessory_button(app, ui, second, t);
+                });
+            } else if let [only] = *chunk {
+                draw_accessory_button(app, ui, only, t);
+            }
+        }
+        draw_toolbar_overflow_button(app, ui, true, t);
         horizontal_hairline_divider(ui, 60.0, t);
         draw_vertical_pair_row(ui, |ui| {
             draw_clear_page_button(app, ui, t);
@@ -9678,6 +10696,7 @@ fn step_toolbar_auto_hide(
         && (app.view.elements_popover_open
             || app.view.smoothing_popover_open
             || app.view.snap_popover_open
+            || app.view.toolbar_overflow_popover_open
             || app.view.color_picker.open
             || app.view.motion.toolbar_auto_hide.position_menu_open
             || app.view.motion.toolbar_auto_hide.tab_strip_hold
@@ -12370,6 +13389,327 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     }
 }
 
+fn overflow_popover_pos(
+    viewport: egui::Rect,
+    anchor: Option<egui::Rect>,
+    pop_size: Vec2,
+    toolbar_pos: ToolbarPosition,
+) -> egui::Pos2 {
+    if toolbar_pos.is_horizontal() {
+        return popover_anchor_pos(viewport, anchor, pop_size, toolbar_pos);
+    }
+    let min_x = viewport.left() + 8.0;
+    let max_x = (viewport.right() - pop_size.x - 8.0).max(min_x);
+    let min_y = viewport.top() + 8.0;
+    let max_y = (viewport.bottom() - pop_size.y - 8.0).max(min_y);
+    match anchor {
+        Some(r) => {
+            let raw_x = if toolbar_pos == ToolbarPosition::Left {
+                r.right() + 6.0
+            } else {
+                r.left() - pop_size.x - 6.0
+            };
+            let raw_y = r.center().y - pop_size.y * 0.5;
+            egui::pos2(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+        }
+        None => popover_anchor_pos(viewport, None, pop_size, toolbar_pos),
+    }
+}
+
+struct OverflowMenuRowSpec {
+    tool: ToolbarTool,
+    active: bool,
+    enabled: bool,
+    icon: Icon,
+    dynamic_color: Option<Color32>,
+    tip: String,
+}
+
+fn draw_overflow_menu_row(
+    ui: &mut egui::Ui,
+    spec: OverflowMenuRowSpec,
+    t: &Tokens,
+) -> bool {
+    let OverflowMenuRowSpec {
+        tool,
+        active,
+        enabled,
+        icon,
+        dynamic_color,
+        tip,
+    } = spec;
+    let row_w = ui.available_width();
+    let row_h = 36.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
+    let hovered = enabled && resp.hovered();
+    let hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("toolbar_overflow_item_hover", tool)),
+        hovered,
+    );
+    let active_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("toolbar_overflow_item_active", tool)),
+        active,
+    );
+    let bg = if active_t > 0.01 || hover_t > 0.01 {
+        let base = crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
+        crate::motion::lerp_color(base, t.accent_soft, active_t)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let p = ui.painter();
+    if bg.a() > 0 {
+        paint_squircle_filled(p, rect, 9.0, bg);
+    }
+    let fg = if !enabled {
+        t.text_muted.gamma_multiply(0.55)
+    } else {
+        crate::motion::lerp_color(t.text, t.accent, active_t)
+    };
+    let icon_fg = if !enabled {
+        t.icon_fg_muted.gamma_multiply(0.55)
+    } else {
+        crate::motion::lerp_color(t.icon_fg, t.accent, active_t)
+    };
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(19.0),
+    );
+    paint_icon_styled(p, icon_rect, icon, icon_fg, active && enabled, dynamic_color);
+    let text_x = icon_rect.right() + 10.0;
+    let galley = p.layout_no_wrap(tool.label().to_string(), FontId::proportional(13.0), fg);
+    p.galley(
+        egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    if active {
+        let check_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 16.0, rect.center().y),
+            Vec2::splat(14.0),
+        );
+        paint_icon(p, check_rect, Icon::Check, t.accent);
+    }
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.on_hover_text(tip).clicked() && enabled
+}
+
+fn draw_overflow_customize_button(ui: &mut egui::Ui, t: &Tokens) -> bool {
+    let row_w = ui.available_width();
+    let row_h = 36.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+    let hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id("toolbar_overflow_customize_btn"),
+        resp.hovered(),
+    );
+    let p = ui.painter();
+    if hover_t > 0.01 {
+        let bg = crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
+        paint_squircle_filled(p, rect, 9.0, bg);
+    }
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    let fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t);
+    paint_icon(p, icon_rect, Icon::Settings, fg);
+    let galley = p.layout_no_wrap(
+        "Customize Toolbar".to_string(),
+        FontId::proportional(13.0),
+        t.text,
+    );
+    p.galley(
+        egui::pos2(icon_rect.right() + 10.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        t.text,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Open Customize Toolbar to show or hide tools and accessories")
+        .clicked()
+}
+
+/// Renders the overflow menu popover listing hidden tools and a footer button to reopen the
+/// Customize Toolbar modal.
+pub(crate) fn show_overflow_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let area_id = ui.make_persistent_id("papercraft_toolbar_overflow_popover");
+    let hidden = app.session.prefs.hidden_toolbar_tools_clean();
+    let mut open = app.view.toolbar_overflow_popover_open && !hidden.is_empty();
+    if app.view.toolbar_overflow_popover_open && hidden.is_empty() {
+        app.view.toolbar_overflow_popover_open = false;
+    }
+    if open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.view.toolbar_overflow_popover_open = false;
+        open = false;
+    }
+
+    let pop_frame = crate::motion::step_popover_transition(&ctx, area_id, open);
+    if !pop_frame.visible || hidden.is_empty() {
+        return;
+    }
+
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let read_only = app.session.is_read_only();
+    let toolbar_pos = app.session.prefs.toolbar_position;
+    let viewport = crate::safe_viewport_rect(app, &ctx);
+    let pop_w = 244.0_f32.min((viewport.width() - 16.0).max(180.0));
+    let h_id = ui.make_persistent_id("papercraft_toolbar_overflow_popover_h");
+    let pop_h = ctx
+        .data(|d| d.get_temp::<f32>(h_id))
+        .filter(|h| h.is_finite() && *h > 40.0)
+        .unwrap_or(180.0);
+    let max_inner_h = (viewport.height() - 110.0).max(72.0);
+    let needs_scroll = pop_h > max_inner_h + 64.0;
+    let anchor = app.view.toolbar_overflow_popover_anchor;
+    let pop_pos = overflow_popover_pos(
+        viewport,
+        anchor,
+        Vec2::new(pop_w, pop_h.min(max_inner_h + 64.0)),
+        toolbar_pos,
+    );
+    let settle_dir = match toolbar_pos {
+        ToolbarPosition::Bottom => -1.0,
+        _ => 1.0,
+    };
+    let render_pos = egui::pos2(pop_pos.x, pop_pos.y + pop_frame.settle_offset_y(settle_dir));
+
+    let mut chosen_tool = None;
+    let mut open_customize = false;
+
+    let area_resp = egui::Area::new(area_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(render_pos)
+        .default_size(Vec2::new(pop_w, 180.0))
+        .constrain_to(viewport.shrink(6.0))
+        .interactable(pop_frame.interactive)
+        .fade_in(false)
+        .show(&ctx, |ui| {
+            ui.multiply_opacity(pop_frame.opacity);
+            if !pop_frame.interactive {
+                ui.disable();
+            }
+            SquircleFrame::new()
+                .fill(t.panel_bg)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(14)
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
+                })
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(pop_w - 16.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Tools")
+                                .size(13.0)
+                                .strong()
+                                .color(t.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(4.0);
+                            let count_label = format!("{} hidden", hidden.len());
+                            ui.label(
+                                egui::RichText::new(count_label)
+                                    .size(11.0)
+                                    .color(t.text_muted),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+
+                    let has_primary = hidden.iter().any(|tool| tool.is_primary());
+                    let has_accessory = hidden.iter().any(|tool| tool.is_accessory());
+                    show_popover_body(
+                        ui,
+                        "papercraft_toolbar_overflow_scroll",
+                        max_inner_h,
+                        needs_scroll,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let mut drew_acc_divider = false;
+                            for &tool in &hidden {
+                                if has_primary && has_accessory && tool.is_accessory() && !drew_acc_divider {
+                                    let (sep_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 7.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().hline(
+                                        sep_rect.x_range(),
+                                        sep_rect.center().y,
+                                        Stroke::new(1.0, t.border.gamma_multiply(0.7)),
+                                    );
+                                    drew_acc_divider = true;
+                                }
+                                let active = is_toolbar_tool_active(app, tool);
+                                let enabled = !read_only || tool == ToolbarTool::LaserPointer;
+                                let dynamic_color =
+                                    primary_tool_idx(tool).and_then(|idx| primary_tool_dynamic_color(app, idx));
+                                let tip = tool_tip_text(!enabled, tool.description());
+                                if draw_overflow_menu_row(
+                                    ui,
+                                    OverflowMenuRowSpec {
+                                        tool,
+                                        active,
+                                        enabled,
+                                        icon: primary_tool_switch_icon(app, tool),
+                                        dynamic_color,
+                                        tip,
+                                    },
+                                    &t,
+                                ) {
+                                    chosen_tool = Some(tool);
+                                }
+                            }
+                        },
+                    );
+
+                    let (sep_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
+                    ui.painter().hline(
+                        sep_rect.x_range(),
+                        sep_rect.center().y,
+                        Stroke::new(1.0, t.border),
+                    );
+                    if draw_overflow_customize_button(ui, &t) {
+                        open_customize = true;
+                    }
+                });
+        });
+
+    let measured_h = area_resp.response.rect.height();
+    if measured_h.is_finite() && measured_h > 40.0 && (measured_h - pop_h).abs() > 1.0 {
+        ctx.data_mut(|d| d.insert_temp(h_id, measured_h));
+        ctx.request_repaint();
+    }
+
+    if pop_frame.interactive {
+        if open_customize {
+            app.view.toolbar_overflow_popover_open = false;
+            crate::modal::open(app, crate::modal::ActiveModal::CustomizeToolbar);
+        } else if let Some(tool) = chosen_tool {
+            app.view.toolbar_overflow_popover_open = false;
+            activate_toolbar_tool(app, tool);
+        } else if pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
+            app.view.toolbar_overflow_popover_open = false;
+        }
+    }
+}
+
 struct ElementSectionCtx<'a> {
     t: &'a Tokens,
     theme: papercraft_doc::UiTheme,
@@ -14881,9 +16221,9 @@ mod tests {
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
                 left_w = measure_left_zone(ui);
-                center_w = measure_center_zone(ui);
+                center_w = measure_center_zone(ui, &app.session.prefs);
                 right_w = measure_right_zone(ui);
-                switch_w = measure_primary_tool_switch_width(ui);
+                switch_w = measure_primary_tool_switch_width(ui, &app.session.prefs);
                 header = show_inner(&mut app, ui);
             });
             // Locate the Ruler icon immediately to the right of the 10-tool switch.
@@ -20096,7 +21436,7 @@ mod tests {
                         |ui| {
                             crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
                             left_w = measure_left_zone(ui);
-                            center_w = measure_center_zone(ui);
+                            center_w = measure_center_zone(ui, &app.session.prefs);
                             right_w = measure_right_zone(ui);
                             header = show_inner(app, ui);
                         },
@@ -20112,8 +21452,8 @@ mod tests {
 
         let icon_pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
 
-        // 1. Single-row widths (including 1090px, 1024px, 900px, 880px & 800px) keep center tools equidistant from left & right.
-        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 900.0, 880.0, 800.0] {
+        // 1. Single-row widths (including 1090px, 1024px, 900px, 880px & 830px) keep center tools equidistant from left & right.
+        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 900.0, 880.0, 830.0] {
             let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
             assert!(
                 header.height() <= 56.0,
@@ -20132,8 +21472,8 @@ mod tests {
             );
         }
 
-        // 2. Medium split widths (707..799) keep tools centered on row 1 and center utilities on row 2.
-        for width in [760.0_f32, 720.0] {
+        // 2. Medium split widths (707..823) keep tools centered on row 1 and center utilities on row 2.
+        for width in [800.0_f32, 760.0, 720.0] {
             let (header, s, left_w, center_w, _) = render_at(width, &mut app);
             assert!(
                 header.height() > 56.0 && header.height() <= 98.0,
@@ -24008,5 +25348,470 @@ mod tests {
                 "{label}: presets toggle did not unpin"
             );
         }
+    }
+
+    #[test]
+    fn overflow_arrow_opens_modal_when_empty_and_overflow_menu_when_tools_hidden() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let run_full_frame = |ctx: &egui::Context,
+                              app: &mut PaperCraftApp,
+                              time: &mut f64,
+                              events: Vec<egui::Event>|
+         -> Vec<egui::epaint::ClippedShape> {
+            *time += 0.04;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(*time),
+                    predicted_dt: 0.04,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let t = Tokens::for_prefs(&app.session.prefs);
+                    let _ = show_editor_chrome(app, ui, &t);
+                    show_overflow_popover(app, ui);
+                    crate::modal::show(app, ui);
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        let click_point = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           time: &mut f64,
+                           pos: egui::Pos2| {
+            run_full_frame(
+                ctx,
+                app,
+                time,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run_full_frame(
+                ctx,
+                app,
+                time,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        };
+
+        // Warm frame and verify default state has no hidden tools.
+        run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        let arrow = app
+            .view
+            .toolbar_overflow_popover_anchor
+            .expect("overflow arrow anchor")
+            .center();
+        assert!(app.session.prefs.hidden_toolbar_tools.is_empty());
+
+        // 1. Clicking the arrow with nothing hidden directly opens the Customize Toolbar modal.
+        click_point(&ctx, &mut app, &mut time, arrow);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::CustomizeToolbar)
+        );
+        assert!(!app.view.toolbar_overflow_popover_open);
+
+        // Close modal and hide Eraser, LaserPointer, and Ruler via the engine command.
+        crate::modal::close(&mut app);
+        app.session
+            .execute(
+                "theme.set",
+                &json!({ "hidden_toolbar_tools": ["Eraser", "LaserPointer", "Ruler"] }),
+            )
+            .unwrap();
+        let mut full_w = 0.0_f32;
+        let mut reduced_w = 0.0_f32;
+        let full_prefs = papercraft_doc::UserStudioConfig::default();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                ..Default::default()
+            },
+            |ui| {
+                full_w = measure_center_zone(ui, &full_prefs);
+                reduced_w = measure_center_zone(ui, &app.session.prefs);
+            },
+        );
+        assert!(reduced_w < full_w);
+
+        // 2. Clicking the arrow with hidden tools opens the overflow popover showing hidden items.
+        run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        let arrow2 = app
+            .view
+            .toolbar_overflow_popover_anchor
+            .expect("overflow arrow anchor after hiding")
+            .center();
+        click_point(&ctx, &mut app, &mut time, arrow2);
+        assert!(app.view.toolbar_overflow_popover_open);
+        assert_eq!(app.view.active_modal, None);
+
+        let mut pop_shapes = Vec::new();
+        for _ in 0..8 {
+            pop_shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let popover_rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            viewport,
+        );
+        assert!(find_text_inside_rect(&pop_shapes, popover_rect, "Tools").is_some());
+        let eraser_pos = find_text_inside_rect(&pop_shapes, popover_rect, "Eraser")
+            .expect("hidden Eraser in overflow menu");
+        assert!(find_text_inside_rect(&pop_shapes, popover_rect, "Laser Pointer").is_some());
+        assert!(find_text_inside_rect(&pop_shapes, popover_rect, "Ruler").is_some());
+        assert!(find_text_inside_rect(&pop_shapes, popover_rect, "Customize Toolbar").is_some());
+
+        // 3. Selecting a hidden tool from the overflow menu activates it and closes the popover.
+        click_point(&ctx, &mut app, &mut time, eraser_pos);
+        assert!(!app.view.toolbar_overflow_popover_open);
+        assert_eq!(app.session.active_tool, ToolKind::Eraser);
+        assert!(hidden_tool_is_active(&app));
+
+        // 4. Reopening the overflow menu and clicking "Customize Toolbar" opens the modal.
+        for _ in 0..8 {
+            run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        click_point(&ctx, &mut app, &mut time, arrow2);
+        assert!(app.view.toolbar_overflow_popover_open);
+        for _ in 0..8 {
+            pop_shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let customize_pos = find_text_inside_rect(&pop_shapes, popover_rect, "Customize Toolbar")
+            .expect("Customize Toolbar button in overflow footer");
+        click_point(&ctx, &mut app, &mut time, customize_pos);
+        assert!(!app.view.toolbar_overflow_popover_open);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::CustomizeToolbar)
+        );
+
+        // 5. Clicking "Reset to Default" inside the modal restores all tools and accessories.
+        let mut modal_shapes = Vec::new();
+        for _ in 0..8 {
+            modal_shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let reset_pos = find_text_inside_rect(&modal_shapes, popover_rect, "Reset to Default")
+            .expect("Reset to Default button in modal footer");
+        click_point(&ctx, &mut app, &mut time, reset_pos);
+        assert!(app.session.prefs.hidden_toolbar_tools.is_empty());
+        assert!(!hidden_tool_is_active(&app));
+        crate::modal::close(&mut app);
+
+        // 6. Read-Only mode keeps hidden Laser Pointer clickable while disabling hidden Eraser.
+        app.session
+            .execute(
+                "theme.set",
+                &json!({ "hidden_toolbar_tools": ["Eraser", "LaserPointer"] }),
+            )
+            .unwrap();
+        set_editor_read_only(&mut app, true);
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }));
+        run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        let arrow3 = app
+            .view
+            .toolbar_overflow_popover_anchor
+            .expect("overflow arrow in read-only")
+            .center();
+        click_point(&ctx, &mut app, &mut time, arrow3);
+        for _ in 0..8 {
+            pop_shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let ro_eraser = find_text_inside_rect(&pop_shapes, popover_rect, "Eraser")
+            .expect("Eraser visible in read-only overflow menu");
+        click_point(&ctx, &mut app, &mut time, ro_eraser);
+        assert_ne!(app.session.active_tool, ToolKind::Eraser);
+
+        if !app.view.toolbar_overflow_popover_open {
+            click_point(&ctx, &mut app, &mut time, arrow3);
+            for _ in 0..8 {
+                pop_shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+            }
+        }
+        let ro_laser = find_text_inside_rect(&pop_shapes, popover_rect, "Laser Pointer")
+            .expect("Laser Pointer visible in read-only overflow menu");
+        click_point(&ctx, &mut app, &mut time, ro_laser);
+        assert_eq!(app.session.active_tool, ToolKind::LaserPointer);
+        assert!(!app.view.toolbar_overflow_popover_open);
+
+        // 7. Dividers omit empty groups cleanly.
+        assert_eq!(
+            primary_dividers_for(&[
+                ToolbarTool::Select,
+                ToolbarTool::FountainPen,
+                ToolbarTool::Shapes,
+            ]),
+            vec![0, 1]
+        );
+        assert_eq!(
+            primary_dividers_for(&[ToolbarTool::Select, ToolbarTool::FountainPen]),
+            vec![0]
+        );
+    }
+
+    #[test]
+    fn sticky_note_mode_shows_pastel_context_tray_and_floating_color_dock_with_channels() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let run_full_frame = |ctx: &egui::Context,
+                              app: &mut PaperCraftApp,
+                              time: &mut f64,
+                              events: Vec<egui::Event>|
+         -> Vec<egui::epaint::ClippedShape> {
+            *time += 0.04;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(*time),
+                    predicted_dt: 0.04,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let t = Tokens::for_prefs(&app.session.prefs);
+                    let header_rect = show_editor_chrome(app, ui, &t);
+                    let canvas_rect = egui::Rect::from_min_max(
+                        egui::pos2(0.0, header_rect.bottom()),
+                        egui::pos2(viewport.x, viewport.y),
+                    );
+                    app.view.last_tray_rect =
+                        show_context_tray_in_rect(app, ui, header_rect, canvas_rect);
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        // 1. Activating StickyNote tool enters insert mode, exposes pastel swatches in the
+        //    floating context tray, and displays the standard floating color dock with Note/Text.
+        toggle_sticky_note_tool(&mut app);
+        assert!(app.view.sticky_note_insert_mode);
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::StickyNoteInsert)
+        ));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::StickyNote { .. })
+        ));
+        assert!(is_sticky_note_color_context(&app));
+
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let tray_rect = app.view.last_tray_rect.expect("sticky note context tray visible");
+        assert!(tray_rect.width() > 200.0);
+        assert!(app.view.color_dock.last_rect.is_positive());
+        assert!(
+            find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "Note").is_some(),
+            "floating color dock must expose Note channel toggle"
+        );
+        assert!(
+            find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "Text").is_some(),
+            "floating color dock must expose Text channel toggle"
+        );
+
+        // 2. Picking a preset color updates the draft; inserting creates a blank sticky note.
+        let mint = Color::from_hex("#B7F5A6").expect("mint hex");
+        apply_sticky_note_bg_color(&mut app, mint, true);
+        assert_eq!(app.view.sticky_note_color_draft.to_rgba8(), mint.to_rgba8());
+
+        let idx = crate::canvas::insert_sticky_note_at(
+            &mut app,
+            Point::new(300.0, 300.0),
+            false,
+        )
+        .expect("insert sticky note");
+        assert!(!app.view.sticky_note_insert_mode);
+        assert_eq!(app.session.doc.texts[idx].text, "");
+        assert_eq!(
+            app.session.doc.texts[idx]
+                .sticky_note
+                .as_ref()
+                .expect("sticky note style")
+                .color
+                .to_rgba8(),
+            mint.to_rgba8()
+        );
+        // After selection, the top context tray switches to standard text formatting controls
+        // while the vertical floating color dock remains in sticky note mode (Note/Text).
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::Selection(_))
+        ));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::StickyNote { .. })
+        ));
+        for _ in 0..8 {
+            shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let sel_tray_rect = app.view.last_tray_rect.expect("selection context tray visible");
+        assert!(
+            find_text_inside_rect(&shapes, sel_tray_rect, "Text").is_some(),
+            "selected sticky note tray must show standard text controls"
+        );
+        assert!(
+            find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "Note").is_some(),
+            "floating color dock must keep Note channel toggle on selection"
+        );
+
+        // 3. Recoloring via the floating color dock to a dark custom color flips default ink to light.
+        let dark_custom = Color::from_hex("#1E2433").expect("dark custom hex");
+        app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Note;
+        apply_sticky_note_color_from_dock_with_history(&mut app, dark_custom, true);
+        let updated = &app.session.doc.texts[idx];
+        assert_eq!(
+            updated.sticky_note.as_ref().expect("sticky").color.to_rgba8(),
+            dark_custom.to_rgba8()
+        );
+        assert_eq!(
+            updated.color.to_rgba8(),
+            papercraft_doc::StickyNoteStyle::ideal_ink_color(dark_custom).to_rgba8()
+        );
+
+        // 4. Switching to Text channel changes only the ink color without touching card background.
+        let gold = Color::from_hex("#FACC15").expect("gold hex");
+        app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Text;
+        apply_sticky_note_color_from_dock_with_history(&mut app, gold, true);
+        let recolored_text = app.session.doc.texts[idx].clone();
+        assert_eq!(recolored_text.color.to_rgba8(), gold.to_rgba8());
+        assert_eq!(
+            recolored_text
+                .sticky_note
+                .as_ref()
+                .expect("sticky")
+                .color
+                .to_rgba8(),
+            dark_custom.to_rgba8()
+        );
+
+        // 5. Editing uses the standard text formatting tray while keeping the sticky note color dock,
+        //    and committing an empty sticky note preserves it on the page.
+        crate::canvas::start_editing_text_item(&mut app, idx, &recolored_text);
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::TextInsert)
+        ));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::StickyNote { .. })
+        ));
+        for _ in 0..8 {
+            shapes = run_full_frame(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let edit_tray_rect = app.view.last_tray_rect.expect("edit context tray visible");
+        assert!(
+            find_text_inside_rect(&shapes, edit_tray_rect, "Font").is_some(),
+            "inline sticky note editing tray must show Font control"
+        );
+        assert!(
+            find_text_inside_rect(&shapes, edit_tray_rect, "Size").is_some(),
+            "inline sticky note editing tray must show Size control"
+        );
+        app.view.text_draft.clear();
+        crate::canvas::commit_pending_text(&mut app);
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert!(app.session.doc.texts[0].is_sticky_note());
+    }
+
+    #[test]
+    fn insert_space_mode_shows_presets_dock_and_recolors_or_removes_selected_band() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        if app.session.doc.is_cover {
+            app.session
+                .execute("page.add", &json!({}))
+                .expect("add content page");
+        }
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        toggle_insert_space_tool(&mut app);
+        assert!(app.view.insert_space_mode);
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::InsertSpace)
+        ));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::PageSpace { .. })
+        ));
+        assert!(is_page_space_color_context(&app));
+
+        let orig_h = app.session.doc.height;
+        let cream = Color::from_hex("#FDF6E7").expect("cream hex");
+        let res = app
+            .session
+            .execute(
+                "space.insert",
+                &json!({ "y": 240.0, "height": 160.0, "color": cream }),
+            )
+            .expect("insert space band");
+        let idx = res["spaceIndex"].as_u64().expect("spaceIndex") as usize;
+        assert_eq!(app.session.doc.height, orig_h + 160);
+
+        app.view.insert_space_mode = false;
+        app.view.selected_space_index = Some(idx);
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "Select" }));
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::SpaceSelection)
+        ));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::PageSpace { .. })
+        ));
+        assert!(is_page_space_color_context(&app));
+
+        let sky = Color::from_hex("#E0F2FE").expect("sky hex");
+        apply_page_space_color_from_dock_with_history(&mut app, sky, true);
+        assert_eq!(
+            app.session.doc.page_spaces[idx].color.to_rgba8(),
+            sky.to_rgba8()
+        );
+
+        app.session
+            .execute("space.remove", &json!({ "index": idx }))
+            .expect("remove space band");
+        assert!(app.session.doc.page_spaces.is_empty());
+        assert_eq!(app.session.doc.height, orig_h);
     }
 }

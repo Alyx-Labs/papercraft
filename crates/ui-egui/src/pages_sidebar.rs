@@ -1398,14 +1398,44 @@ fn paint_page_sheet_contents(
             let thumb_pdf_max_dim = 160;
             #[cfg(not(target_arch = "wasm32"))]
             let thumb_pdf_max_dim = 240;
-            crate::pdf_view::paint_page_pdf_backdrop_if_present(
-                ui.ctx(),
-                ui.painter(),
-                sheet_rect,
-                &app.session.doc,
-                page,
-                thumb_pdf_max_dim,
-            );
+            if page.page_spaces.is_empty() {
+                crate::pdf_view::paint_page_pdf_backdrop_if_present(
+                    ui.ctx(),
+                    ui.painter(),
+                    sheet_rect,
+                    &app.session.doc,
+                    page,
+                    thumb_pdf_max_dim,
+                );
+            } else {
+                crate::pdf_view::paint_backdrop_sliced_if_present(
+                    ui.ctx(),
+                    ui.painter(),
+                    sheet_rect,
+                    &crate::pdf_view::SlicedBackdropSpec {
+                        page_height: page.height,
+                        spaces: &page.page_spaces,
+                        pdfs: &app.session.doc.pdf_documents,
+                        image_templates: &app.session.doc.image_templates,
+                        pdf_backdrop: page.pdf_backdrop,
+                        custom_image_backdrop: page.custom_image_backdrop,
+                        rotation: page.backdrop_rotation,
+                        max_dim: thumb_pdf_max_dim,
+                    },
+                );
+            }
+        }
+        if !page.page_spaces.is_empty() {
+            let sy = sheet_rect.height() / (page.height.clamp(64, 8192) as f32).max(1.0);
+            for band in papercraft_doc::normalize_page_spaces(&page.page_spaces, page.height) {
+                let y0 = sheet_rect.top() + band.y as f32 * sy;
+                let y1 = sheet_rect.top() + band.bottom() as f32 * sy;
+                let r = egui::Rect::from_min_max(
+                    egui::pos2(sheet_rect.left(), y0),
+                    egui::pos2(sheet_rect.right(), y1),
+                );
+                ui.painter().rect_filled(r, 0.0, to_color32(band.color));
+            }
         }
     }
     paint_thumbnail_images(ui, sheet_rect, page);
@@ -3610,6 +3640,106 @@ fn rasterize_thumb_micro_line(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn rasterize_thumb_sticky_note_card(
+    pixels: &mut [Color32],
+    dims: [usize; 2],
+    sx_img: f32,
+    sy_img: f32,
+    item: &papercraft_doc::TextItem,
+    card_w: f32,
+    card_h: f32,
+    style: &papercraft_doc::StickyNoteStyle,
+) {
+    let [tex_w, tex_h] = dims;
+    if tex_w == 0 || tex_h == 0 || card_w <= 0.0 || card_h <= 0.0 {
+        return;
+    }
+    let clean = style.sanitized();
+    let fill = to_color32(clean.color);
+    let border = to_color32(clean.border_color());
+    let (sin, cos) = item.angle_degrees.to_radians().sin_cos();
+    let ox = item.x as f32;
+    let oy = item.y as f32;
+    let sin = sin as f32;
+    let cos = cos as f32;
+    let corners = [
+        (ox, oy),
+        (ox + card_w * cos, oy + card_w * sin),
+        (ox + card_w * cos - card_h * sin, oy + card_w * sin + card_h * cos),
+        (ox - card_h * sin, oy + card_h * cos),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (px, py) in corners {
+        let sx = px * sx_img;
+        let sy = py * sy_img;
+        min_x = min_x.min(sx);
+        min_y = min_y.min(sy);
+        max_x = max_x.max(sx);
+        max_y = max_y.max(sy);
+    }
+    let x0 = (min_x.floor() as i32).max(0);
+    let y0 = (min_y.floor() as i32).max(0);
+    let x1 = (max_x.ceil() as i32).min(tex_w as i32 - 1);
+    let y1 = (max_y.ceil() as i32).min(tex_h as i32 - 1);
+    let fold = if clean.folded_corner {
+        papercraft_doc::StickyNoteStyle::corner_fold_size(card_w, card_h)
+    } else {
+        0.0
+    };
+    let flap = to_color32(clean.fold_flap_color());
+    let inv_sx = 1.0 / sx_img.max(1e-5);
+    let inv_sy = 1.0 / sy_img.max(1e-5);
+
+    for py in y0..=y1 {
+        let wy = (py as f32 + 0.5) * inv_sy - oy;
+        for px in x0..=x1 {
+            let wx = (px as f32 + 0.5) * inv_sx - ox;
+            let lx = wx * cos + wy * sin;
+            let ly = -wx * sin + wy * cos;
+            if lx < 0.0 || ly < 0.0 || lx > card_w || ly > card_h {
+                continue;
+            }
+            if fold > 0.5 && (lx - (card_w - fold)) + (ly - (card_h - fold)) > fold {
+                continue;
+            }
+            let on_edge = lx < inv_sx * 1.1
+                || ly < inv_sy * 1.1
+                || card_w - lx < inv_sx * 1.1
+                || card_h - ly < inv_sy * 1.1;
+            let sample = if fold > 0.5 && lx >= card_w - fold && ly >= card_h - fold {
+                flap
+            } else if on_edge {
+                border
+            } else {
+                fill
+            };
+            let idx = (py as usize) * tex_w + (px as usize);
+            if let Some(dst) = pixels.get_mut(idx) {
+                let sa = f32::from(sample.a()) / 255.0;
+                let da = f32::from(dst.a()) / 255.0;
+                let out_a = sa + da * (1.0 - sa);
+                if out_a > 1e-4 {
+                    let blend = |s: u8, d: u8| -> u8 {
+                        ((f32::from(s) * sa + f32::from(d) * da * (1.0 - sa)) / out_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    *dst = Color32::from_rgba_unmultiplied(
+                        blend(sample.r(), dst.r()),
+                        blend(sample.g(), dst.g()),
+                        blend(sample.b(), dst.b()),
+                        (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_thumbnail_single_text_asset(
     image: &mut egui::ColorImage,
     out: &mut Vec<ThumbTextItem>,
@@ -3626,12 +3756,12 @@ fn append_thumbnail_single_text_asset(
     let scale = sx.min(sy);
     let sx_img = (tex_w as f32) / page.width.max(1) as f32;
     let sy_img = (tex_h as f32) / page.height.max(1) as f32;
-    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() || page.is_cover {
+    let item = item.sanitized();
+    let (eff_contrast, eff_paper) = if item.is_sticky_note() || page.pdf_backdrop.is_some() || page.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (auto_contrast, page.paper_color)
     };
-    let item = item.sanitized();
     let color = to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, item.color, false));
     let max_thumb_font = sheet_size
         .x
@@ -3649,12 +3779,34 @@ fn append_thumbnail_single_text_asset(
         };
         (base + item.letter_spacing).max(1.0)
     });
+    let mut pad = 0.0_f32;
+    if let Some(ref sticky) = item.sticky_note {
+        let content_h = (lines.len().max(1) as f32) * item.size * item.line_spacing;
+        let (card_w, card_h, sticky_pad) = item.sticky_note_box_metrics(page.width, content_h);
+        pad = sticky_pad;
+        rasterize_thumb_sticky_note_card(
+            &mut image.pixels,
+            [tex_w, tex_h],
+            sx_img,
+            sy_img,
+            &item,
+            card_w,
+            card_h,
+            sticky,
+        );
+        if item.text.trim().is_empty() {
+            return;
+        }
+    }
+    let angle = item.angle_degrees.to_radians() as f32;
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let pad_page = rot * egui::vec2(pad, pad);
     if raw_font_size < 2.9 || *shaped_lines_emitted >= 24 {
         let char_adv = ((item.size * 0.52) * sx_img).clamp(0.9, 6.0);
         let line_h_img = (item.size * sy_img * item.line_spacing).max(2.0);
         let bar_h = (item.size * sy_img * 0.68).clamp(1.2, 4.5);
-        let base_x = (item.x as f32) * sx_img;
-        let base_y = (item.y as f32) * sy_img;
+        let base_x = (item.x as f32 + pad_page.x) * sx_img;
+        let base_y = (item.y as f32 + pad_page.y) * sy_img;
         for (line_idx, line) in lines.iter().enumerate() {
             let ly = base_y + line_h_img * (line_idx as f32);
             if ly > tex_h as f32 {
@@ -3673,13 +3825,11 @@ fn append_thumbnail_single_text_asset(
         return;
     }
     let font_size = raw_font_size.clamp(3.0, max_thumb_font);
-    let rel_pos = egui::vec2(item.x as f32 * sx, item.y as f32 * sy);
+    let rel_pos = egui::vec2((item.x as f32 + pad_page.x) * sx, (item.y as f32 + pad_page.y) * sy);
     let family = match item.font {
         papercraft_doc::TextFont::Sans => egui::FontFamily::Proportional,
         papercraft_doc::TextFont::Monospace => egui::FontFamily::Monospace,
     };
-    let angle = item.angle_degrees.to_radians() as f32;
-    let rot = egui::emath::Rot2::from_angle(angle);
     for (line_idx, line) in lines.into_iter().enumerate() {
         if *shaped_lines_emitted >= 24 {
             break;
@@ -6746,6 +6896,7 @@ mod tests {
             link_url: None,
             z_order: 0,
             group_id: 0,
+            sticky_note: None,
         }));
         let ctx = egui::Context::default();
         let mut img_opt = None;
@@ -7161,6 +7312,7 @@ mod tests {
             link_url: None,
             z_order: 0,
             group_id: 0,
+            sticky_note: None,
         }));
         doc.sync_active_to_pages();
 

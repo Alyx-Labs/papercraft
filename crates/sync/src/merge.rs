@@ -1051,6 +1051,10 @@ fn try_merge_single_page(
         custom_image_backdrop: props_source.custom_image_backdrop,
         custom_template_id: props_source.custom_template_id.clone(),
         is_cover: props_source.is_cover,
+        page_spaces: papercraft_doc::normalize_page_spaces(
+            &props_source.page_spaces,
+            props_source.height,
+        ),
     };
     let base_counts = (
         base_fp.strokes.len().min(merged.strokes.len()),

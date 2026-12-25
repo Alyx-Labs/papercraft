@@ -398,6 +398,100 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
     (max_w.max(8.0), total_h.max(min_h))
 }
 
+fn sticky_note_card_polygon_local(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radius: f64,
+    fold: Option<f64>,
+) -> Vec<(f64, f64)> {
+    let r = radius.clamp(0.0, (w.min(h) * 0.45).max(0.0));
+    let mut pts = Vec::with_capacity(24);
+    let push_arc = |out: &mut Vec<(f64, f64)>, cx: f64, cy: f64, start: f64, end: f64| {
+        const STEPS: usize = 4;
+        for i in 0..=STEPS {
+            let t = i as f64 / STEPS as f64;
+            let a = start + (end - start) * t;
+            out.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    };
+    let pi = std::f64::consts::PI;
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    // Top-left corner
+    push_arc(&mut pts, x + r, y + r, pi, 1.5 * pi);
+    // Top-right corner
+    push_arc(&mut pts, x + w - r, y + r, 1.5 * pi, 2.0 * pi);
+    // Bottom-right corner (folded or rounded)
+    if let Some(f) = fold.filter(|&f| f > 0.5) {
+        let clamped_f = f.min(w * 0.45).min(h * 0.45);
+        pts.push((x + w, y + h - clamped_f));
+        pts.push((x + w - clamped_f, y + h));
+    } else {
+        push_arc(&mut pts, x + w - r, y + h - r, 0.0, half_pi);
+    }
+    // Bottom-left corner
+    push_arc(&mut pts, x + r, y + h - r, half_pi, pi);
+    pts
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sticky_note_card(
+    surface: &mut Surface,
+    origin_x: f64,
+    origin_y: f64,
+    card_w: f64,
+    card_h: f64,
+    style: &papercraft_doc::StickyNoteStyle,
+    sin: f64,
+    cos: f64,
+) {
+    let clean = style.sanitized();
+    let fold = clean
+        .folded_corner
+        .then(|| f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(card_w as f32, card_h as f32)));
+    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS);
+    let to_world = |lx: f64, ly: f64| rotate_about_text_origin(lx, ly, origin_x, origin_y, sin, cos);
+
+    // Subtle soft drop shadow offset slightly downward-right.
+    let shadow_color = papercraft_color::Color::new(0.0, 0.0, 0.0, 0.12 * clean.color.a);
+    let shadow_local =
+        sticky_note_card_polygon_local(origin_x + 1.5, origin_y + 2.5, card_w, card_h, r, fold);
+    let shadow_poly: Vec<Point> = shadow_local.into_iter().map(|(lx, ly)| to_world(lx, ly)).collect();
+    fill_polygon_scanline(surface, &shadow_poly, shadow_color);
+
+    // Card fill.
+    let card_local = sticky_note_card_polygon_local(origin_x, origin_y, card_w, card_h, r, fold);
+    let card_poly: Vec<Point> = card_local.into_iter().map(|(lx, ly)| to_world(lx, ly)).collect();
+    fill_polygon_scanline(surface, &card_poly, clean.color);
+
+    // Subtle border stroke.
+    let border = clean.border_color();
+    if card_poly.len() >= 2 {
+        for i in 0..card_poly.len() {
+            let a = card_poly[i];
+            let b = card_poly[(i + 1) % card_poly.len()];
+            surface.draw_line_aa(a, b, border, 1.0);
+        }
+    }
+
+    // Classic bottom-right folded flap.
+    if let Some(f) = fold.filter(|&f| f > 0.5) {
+        let f = f.min(card_w * 0.45).min(card_h * 0.45);
+        let rx = origin_x + card_w;
+        let by = origin_y + card_h;
+        let p_top = to_world(rx, by - f);
+        let p_left = to_world(rx - f, by);
+        let p_corner = to_world(rx - f, by - f);
+        let p_shadow = to_world(rx - f * 0.18, by - f * 0.18);
+        fill_polygon_scanline(surface, &[p_top, p_left, p_shadow], clean.fold_shadow_color());
+        fill_polygon_scanline(surface, &[p_top, p_corner, p_left], clean.fold_flap_color());
+        surface.draw_line_aa(p_corner, p_top, border, 0.9);
+        surface.draw_line_aa(p_corner, p_left, border, 0.9);
+        surface.draw_line_aa(p_top, p_left, border, 0.9);
+    }
+}
+
 fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
     let Some(base_font) = text_font() else {
         return;
@@ -407,18 +501,31 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
     let size = item.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     let angle = item.angle_degrees.to_radians();
     let (sin, cos) = angle.sin_cos();
+    let sticky_style = item.sticky_note.clone();
+    let max_width = item.effective_max_width(doc_width);
     if let Some(mixed) = math_layout::layout_mixed_text_item(doc_width, &item, |c| c) {
-        draw_mixed_text_item(surface, &item, &mixed, base_font, color, sin, cos);
+        let mut draw_item = item.clone();
+        if let Some(ref sticky) = sticky_style {
+            let (card_w, card_h, pad) =
+                item.sticky_note_box_metrics(doc_width, mixed.total_height as f32);
+            draw_sticky_note_card(
+                surface,
+                item.x,
+                item.y,
+                f64::from(card_w),
+                f64::from(card_h),
+                sticky,
+                sin,
+                cos,
+            );
+            let shifted =
+                rotate_about_text_origin(item.x + f64::from(pad), item.y + f64::from(pad), item.x, item.y, sin, cos);
+            draw_item.x = shifted.x;
+            draw_item.y = shifted.y;
+        }
+        draw_mixed_text_item(surface, &draw_item, &mixed, base_font, color, sin, cos);
         return;
     }
-    let glyph_ctx = TextGlyphContext {
-        origin_x: item.x,
-        origin_y: item.y,
-        sin,
-        cos,
-        color,
-    };
-    let max_width = item.effective_max_width(doc_width);
     let lines =
         papercraft_doc::wrap_styled_text_lines_with(&item, max_width, |ch, ch_font, ch_size| {
             if ch == '\t' {
@@ -427,8 +534,47 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 char_advance_width(base_font, ch, &item, ch_font, ch_size)
             }
         });
+    let mut text_origin_x = item.x;
+    let mut text_origin_y = item.y;
+    if let Some(ref sticky) = sticky_style {
+        let total_content_h: f32 = lines
+            .iter()
+            .map(|line| {
+                let line_max_size = line
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.size)
+                    .fold(size, f32::max)
+                    .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
+                (line_max_size * item.line_spacing).max(1.0)
+            })
+            .sum();
+        let (card_w, card_h, pad) = item.sticky_note_box_metrics(doc_width, total_content_h);
+        draw_sticky_note_card(
+            surface,
+            item.x,
+            item.y,
+            f64::from(card_w),
+            f64::from(card_h),
+            sticky,
+            sin,
+            cos,
+        );
+        if item.text.trim().is_empty() {
+            return;
+        }
+        text_origin_x += f64::from(pad);
+        text_origin_y += f64::from(pad);
+    }
+    let glyph_ctx = TextGlyphContext {
+        origin_x: item.x,
+        origin_y: item.y,
+        sin,
+        cos,
+        color,
+    };
     let gutter_w = f64::from((size * 1.15).max(14.0));
-    let mut cur_top = item.y;
+    let mut cur_top = text_origin_y;
 
     for line in &lines {
         let line_max_size = line
@@ -463,11 +609,14 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
             papercraft_doc::TextAlignment::Center => ((avail_w - line_w) * 0.5).max(0.0),
             papercraft_doc::TextAlignment::Right => (avail_w - line_w).max(0.0),
         };
-        let content_start_x = item.x + indent_w + align_offset;
+        let content_start_x = text_origin_x + indent_w + align_offset;
 
         if let Some(kind) = line.list_kind {
+            let mut list_item = item.clone();
+            list_item.x = text_origin_x;
+            list_item.y = text_origin_y;
             draw_text_list_marker(
-                surface, kind, &item, line_top, gutter_w, size, color, sin, cos,
+                surface, kind, &list_item, line_top, gutter_w, size, color, sin, cos,
             );
         }
 
@@ -1271,6 +1420,157 @@ fn rotate_rgba_quarter_turns(rgba: &[u8], w: u32, h: u32, turns: u8) -> (Vec<u8>
     (out, out_w, out_h)
 }
 
+fn render_document_backdrop_with_spaces(
+    surface: &mut Surface,
+    doc: &Document,
+    bg: papercraft_color::Color,
+    spaces: &[papercraft_doc::PageSpaceBand],
+    pdf_backdrop_source: Option<(&papercraft_doc::EmbeddedPdf, usize)>,
+    custom_image_source: Option<&papercraft_doc::EmbeddedImageTemplate>,
+) {
+    let sw = surface.width();
+    let sh = surface.height();
+    let rot = doc.backdrop_rotation % 4;
+    let base_h = papercraft_doc::page_base_height(sh, spaces)
+        .round()
+        .clamp(16.0, f64::from(sh)) as u32;
+    let mut base_doc = doc.clone();
+    base_doc.height = base_h;
+    base_doc.page_spaces = Vec::new();
+    let mut base_surface = Surface::new(sw, base_h, bg);
+    if let Some((pdf, page_index)) = pdf_backdrop_source {
+        let (req_w, req_h) = if rot.is_multiple_of(2) {
+            (sw, base_h)
+        } else {
+            (base_h, sw)
+        };
+        if let Ok(rendered) = pdf::render_pdf_page_exact_rgba(
+            std::sync::Arc::clone(&pdf.bytes),
+            page_index,
+            req_w,
+            req_h,
+        ) {
+            let (rgba, rw, rh) =
+                rotate_rgba_quarter_turns(&rendered.rgba, rendered.width, rendered.height, rot);
+            blit_opaque_rgba(&mut base_surface, &rgba, rw, rh);
+        }
+    } else if let Some(tpl) = custom_image_source {
+        let sw_f = f64::from(sw);
+        let bh_f = f64::from(base_h);
+        let (unrot_w, unrot_h) = if rot.is_multiple_of(2) {
+            (sw_f, bh_f)
+        } else {
+            (bh_f, sw_f)
+        };
+        let bg_img = PageImage {
+            x: (sw_f - unrot_w) * 0.5,
+            y: (bh_f - unrot_h) * 0.5,
+            width: unrot_w,
+            height: unrot_h,
+            angle_degrees: f64::from(rot) * 90.0,
+            pixel_width: sw,
+            pixel_height: base_h,
+            png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
+            svg_bytes: std::sync::Arc::new(Vec::new()),
+            math: None,
+            z_order: 0,
+            group_id: 0,
+        };
+        draw_page_image(&mut base_surface, &bg_img);
+    } else {
+        render_paper(&mut base_surface, &base_doc);
+    }
+    for slice in papercraft_doc::page_backdrop_slices(sh, spaces) {
+        let y0 = (slice.dst_y0.round() as i32).max(0);
+        let y1 = (slice.dst_y1.round() as i32).min(sh as i32);
+        let slice_h = (y1 - y0).max(1) as f64;
+        for dst_y in y0..y1 {
+            let t = (f64::from(dst_y - y0) + 0.5) / slice_h;
+            let src_v = slice.src_v0 + (slice.src_v1 - slice.src_v0) * t;
+            let src_y = ((src_v * f64::from(base_h)).floor() as i32)
+                .clamp(0, base_h.saturating_sub(1) as i32);
+            for x in 0..sw as i32 {
+                let px = base_surface.pixel(x, src_y);
+                surface.set_pixel(x, dst_y, px);
+            }
+        }
+    }
+    for band in spaces {
+        let y0 = (band.y.round() as i32).max(0);
+        let y1 = (band.bottom().round() as i32).min(sh as i32);
+        if y1 > y0 {
+            surface.fill_rect(
+                papercraft_geom::IRect {
+                    x: 0,
+                    y: y0,
+                    w: sw as i32,
+                    h: y1 - y0,
+                },
+                band.color.sanitized(),
+            );
+        }
+    }
+}
+
+fn render_document_standard_backdrop(
+    surface: &mut Surface,
+    doc: &Document,
+    pdf_backdrop_source: Option<(&papercraft_doc::EmbeddedPdf, usize)>,
+    custom_image_source: Option<&papercraft_doc::EmbeddedImageTemplate>,
+) {
+    let sw = surface.width();
+    let sh = surface.height();
+    let rot = doc.backdrop_rotation % 4;
+    if doc.is_cover {
+        if let Some(rgba) =
+            crate::cover::render_cover_page_rgba(doc.cover, doc.custom_cover.as_ref(), sw, sh)
+        {
+            blit_opaque_rgba(surface, &rgba, sw, sh);
+        }
+    } else if let Some((pdf, page_index)) = pdf_backdrop_source {
+        let (req_w, req_h) = if rot.is_multiple_of(2) {
+            (sw, sh)
+        } else {
+            (sh, sw)
+        };
+        if let Ok(rendered) = pdf::render_pdf_page_exact_rgba(
+            std::sync::Arc::clone(&pdf.bytes),
+            page_index,
+            req_w,
+            req_h,
+        ) {
+            let (rgba, rw, rh) =
+                rotate_rgba_quarter_turns(&rendered.rgba, rendered.width, rendered.height, rot);
+            blit_opaque_rgba(surface, &rgba, rw, rh);
+        }
+    } else if let Some(tpl) = custom_image_source {
+        let sw_f = f64::from(sw);
+        let sh_f = f64::from(sh);
+        let (unrot_w, unrot_h) = if rot.is_multiple_of(2) {
+            (sw_f, sh_f)
+        } else {
+            (sh_f, sw_f)
+        };
+        let bg_img = PageImage {
+            x: (sw_f - unrot_w) * 0.5,
+            y: (sh_f - unrot_h) * 0.5,
+            width: unrot_w,
+            height: unrot_h,
+            angle_degrees: f64::from(rot) * 90.0,
+            pixel_width: sw,
+            pixel_height: sh,
+            png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
+            svg_bytes: std::sync::Arc::new(Vec::new()),
+            math: None,
+            z_order: 0,
+            group_id: 0,
+        };
+        draw_page_image(surface, &bg_img);
+    } else {
+        render_paper(surface, doc);
+    }
+}
+
 /// Renders the entire `doc` (PDF or custom backdrop or paper template + images + committed strokes + optional active live stroke).
 pub fn render_document(
     doc: &Document,
@@ -1293,56 +1593,24 @@ pub fn render_document(
         doc.paper_color.background_color()
     };
     let mut surface = Surface::new(doc.width, doc.height, bg);
-    let sw = surface.width();
     let sh = surface.height();
-    let rot = doc.backdrop_rotation % 4;
-    if doc.is_cover {
-        if let Some(rgba) =
-            crate::cover::render_cover_page_rgba(doc.cover, doc.custom_cover.as_ref(), sw, sh)
-        {
-            blit_opaque_rgba(&mut surface, &rgba, sw, sh);
-        }
-    } else if let Some((pdf, page_index)) = pdf_backdrop_source {
-        let (req_w, req_h) = if rot.is_multiple_of(2) {
-            (surface.width(), surface.height())
-        } else {
-            (surface.height(), surface.width())
-        };
-        if let Ok(rendered) = pdf::render_pdf_page_exact_rgba(
-            std::sync::Arc::clone(&pdf.bytes),
-            page_index,
-            req_w,
-            req_h,
-        ) {
-            let (rgba, rw, rh) =
-                rotate_rgba_quarter_turns(&rendered.rgba, rendered.width, rendered.height, rot);
-            blit_opaque_rgba(&mut surface, &rgba, rw, rh);
-        }
-    } else if let Some(tpl) = custom_image_source {
-        let sw = f64::from(surface.width());
-        let sh = f64::from(surface.height());
-        let (unrot_w, unrot_h) = if rot.is_multiple_of(2) {
-            (sw, sh)
-        } else {
-            (sh, sw)
-        };
-        let bg_img = PageImage {
-            x: (sw - unrot_w) * 0.5,
-            y: (sh - unrot_h) * 0.5,
-            width: unrot_w,
-            height: unrot_h,
-            angle_degrees: f64::from(rot) * 90.0,
-            pixel_width: surface.width(),
-            pixel_height: surface.height(),
-            png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
-            svg_bytes: std::sync::Arc::new(Vec::new()),
-            math: None,
-            z_order: 0,
-            group_id: 0,
-        };
-        draw_page_image(&mut surface, &bg_img);
+    let spaces = papercraft_doc::normalize_page_spaces(&doc.page_spaces, sh);
+    if !doc.is_cover && !spaces.is_empty() {
+        render_document_backdrop_with_spaces(
+            &mut surface,
+            doc,
+            bg,
+            &spaces,
+            pdf_backdrop_source,
+            custom_image_source,
+        );
     } else {
-        render_paper(&mut surface, doc);
+        render_document_standard_backdrop(
+            &mut surface,
+            doc,
+            pdf_backdrop_source,
+            custom_image_source,
+        );
     }
     let live_is_hl =
         live_stroke.is_some_and(|(pen, _)| pen.kind == papercraft_doc::PenKind::Highlighter);

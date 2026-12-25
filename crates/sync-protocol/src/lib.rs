@@ -43,7 +43,11 @@ pub use compatibility::ServerCompatibilityStatus;
 /// which older v7 servers would reject on decode.
 /// v9 adds the Studio, Specialty Bindings, Editorial, and Textured cover presets (binary v2
 /// cover tags `27..=48` and JSON variant names), which older v8 servers would reject on decode.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// v10 adds `UserStudioConfig::hidden_toolbar_tools` (including `ToolbarTool::StickyNote` and
+/// `ToolbarTool::InsertSpace`), `TextItem::sticky_note` (binary v2 `EXT_TAG_TEXT_STICKY_NOTES`,
+/// tag `14`), and `NotebookPage::page_spaces` (binary v2 `EXT_TAG_PAGE_SPACES`, tag `15`) so older
+/// v9 servers cannot silently drop toolbar customization, sticky notes, or inserted spaces.
+pub const PROTOCOL_VERSION: u32 = 10;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -922,6 +926,16 @@ fn hash_page_into<H: HashSink + ?Sized>(
     hash_page_images_into(hasher, page);
     if page.is_cover {
         hasher.update(&[0xD9, 1]);
+    }
+    if !page.page_spaces.is_empty() {
+        hasher.update(&[0xDB]);
+        let clean = papercraft_doc::normalize_page_spaces(&page.page_spaces, page.height);
+        hasher.update(&(clean.len() as u64).to_le_bytes());
+        for band in clean {
+            if let Ok(bytes) = serde_json::to_vec(&band) {
+                hash_len_bytes(hasher, &bytes);
+            }
+        }
     }
 }
 

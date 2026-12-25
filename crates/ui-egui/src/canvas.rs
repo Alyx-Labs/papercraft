@@ -2256,6 +2256,7 @@ pub(crate) fn clear_inline_text_editor_state(app: &mut PaperCraftApp, close_styl
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
     app.view.text_link_editor_open = false;
+    app.view.text_sticky_note_draft = None;
     app.view.text_editor_needs_focus = false;
     app.view.text_draft.clear();
     app.view.text_prev_draft.clear();
@@ -2282,6 +2283,7 @@ fn cancel_newborn_inline_text_edit(app: &mut PaperCraftApp, restore_selection: b
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
     app.view.text_link_editor_open = false;
+    app.view.text_sticky_note_draft = None;
     app.view.text_insert_error = None;
     app.view.text_style_open = false;
     app.view.tap_gesture.newborn_text_opened_by_touch = false;
@@ -4419,6 +4421,109 @@ fn find_text_item_at_screen_pos(
     }
 }
 
+pub(crate) fn insert_sticky_note_at(
+    app: &mut PaperCraftApp,
+    page_pos: Point,
+    open_editor: bool,
+) -> Option<usize> {
+    if !page_pos.is_finite() {
+        return None;
+    }
+    let card_w = app.view.sticky_note_size_draft.clamp(
+        papercraft_doc::MIN_STICKY_NOTE_WIDTH,
+        papercraft_doc::MAX_TEXT_BOX_WIDTH,
+    );
+    let card_h = card_w.clamp(
+        papercraft_doc::MIN_STICKY_NOTE_HEIGHT,
+        papercraft_doc::MAX_STICKY_NOTE_HEIGHT,
+    );
+    let max_x = (f64::from(app.session.doc.width) - f64::from(card_w)).max(0.0);
+    let max_y = (f64::from(app.session.doc.height) - f64::from(card_h)).max(0.0);
+    let x = if is_infinite_flow_mode(app) {
+        (page_pos.x - f64::from(card_w) * 0.5).clamp(0.0, max_x)
+    } else {
+        (page_pos.x - f64::from(card_w) * 0.5).clamp(-1e6, 1e6)
+    };
+    let y = if is_infinite_flow_mode(app) {
+        (page_pos.y - f64::from(card_h) * 0.5).clamp(0.0, max_y)
+    } else {
+        (page_pos.y - f64::from(card_h) * 0.5).clamp(-1e6, 1e6)
+    };
+    let sticky = papercraft_doc::StickyNoteStyle {
+        color: app.view.sticky_note_color_draft.sanitized(),
+        min_height: card_h,
+        folded_corner: app.view.sticky_note_folded_draft,
+    }
+    .sanitized();
+    let ink_color = papercraft_doc::StickyNoteStyle::ideal_ink_color(sticky.color);
+    let params = serde_json::json!({
+        "text": "",
+        "x": x,
+        "y": y,
+        "size": papercraft_doc::DEFAULT_STICKY_NOTE_TEXT_SIZE,
+        "color": ink_color,
+        "font": papercraft_doc::TextFont::Sans,
+        "alignment": papercraft_doc::TextAlignment::Left,
+        "line_spacing": papercraft_doc::DEFAULT_TEXT_LINE_SPACING,
+        "letter_spacing": papercraft_doc::DEFAULT_TEXT_LETTER_SPACING,
+        "max_width": card_w,
+        "sticky_note": sticky,
+    });
+    let res = app.session.execute("text.insert", &params).ok()?;
+    let idx = res
+        .get("textIndex")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or_else(|| app.session.doc.texts.len().checked_sub(1))?;
+    app.view.sticky_note_insert_mode = false;
+    app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Note;
+    let _ = app
+        .session
+        .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
+    if open_editor && let Some(item) = app.session.doc.texts.get(idx).cloned() {
+        start_editing_text_item(app, idx, &item);
+        app.view.text_edit_history_recorded = true;
+    } else {
+        app.view.selected_object = Some(SelectedObject::Text(idx));
+        app.view.selected_objects = vec![SelectedObject::Text(idx)];
+        app.view.selected_text = Some(idx);
+    }
+    Some(idx)
+}
+
+fn handle_sticky_note_canvas_press(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    screen_pos: Pos2,
+) {
+    if !can_start_on_canvas(app, ui, resp, screen_pos) {
+        return;
+    }
+    if has_active_live(app) {
+        finish_active_stroke(app);
+    }
+    if !resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos) {
+        return;
+    }
+    let xf = page_affine(app);
+    if let Some(index) =
+        find_text_item_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, xf)
+        && let Some(item) = app.session.doc.texts.get(index).cloned()
+        && item.is_sticky_note()
+    {
+        app.view.sticky_note_insert_mode = false;
+        app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Note;
+        start_editing_text_item(app, index, &item);
+        let _ = app
+            .session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
+        return;
+    }
+    let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+    let _ = insert_sticky_note_at(app, page_pos, true);
+}
+
 pub(crate) fn start_editing_text_item(app: &mut PaperCraftApp, index: usize, item: &TextItem) {
     let item = item.sanitized();
     let primary_link = item.primary_link_url().unwrap_or_default();
@@ -4438,6 +4543,15 @@ pub(crate) fn start_editing_text_item(app: &mut PaperCraftApp, index: usize, ite
     app.view.text_letter_spacing_draft = item.letter_spacing;
     app.view.text_max_width_draft = item.max_width;
     app.view.text_link_draft = item.link_url;
+    app.view.text_sticky_note_draft = item.sticky_note.clone();
+    if let Some(ref sticky) = item.sticky_note {
+        app.view.sticky_note_color_draft = sticky.color;
+        app.view.sticky_note_size_draft = item
+            .max_width
+            .unwrap_or(papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH);
+        app.view.sticky_note_folded_draft = sticky.folded_corner;
+        app.view.sticky_note_color_target = crate::StickyNoteColorTarget::Note;
+    }
     app.view.text_link_input = primary_link;
     app.view.text_link_editor_open = false;
     app.view.text_insert_error = None;
@@ -4722,6 +4836,541 @@ fn primary_press_is_pen(app: &PaperCraftApp, events: &[egui::Event]) -> bool {
     })
 }
 
+fn paint_page_space_bands(
+    p: &egui::Painter,
+    page_rect: Rect,
+    page_height: u32,
+    spaces: &[papercraft_doc::PageSpaceBand],
+) {
+    if spaces.is_empty() {
+        return;
+    }
+    let h = (page_height.clamp(64, 8192) as f32).max(1.0);
+    let sy = page_rect.height() / h;
+    for band in papercraft_doc::normalize_page_spaces(spaces, page_height) {
+        let y0 = page_rect.top() + band.y as f32 * sy;
+        let y1 = page_rect.top() + band.bottom() as f32 * sy;
+        if y1 <= y0 + 0.05 {
+            continue;
+        }
+        let r = Rect::from_min_max(pos2(page_rect.left(), y0), pos2(page_rect.right(), y1));
+        p.rect_filled(r, 0.0, to_color32(band.color));
+    }
+}
+
+fn space_band_screen_rect(
+    page_rect: Rect,
+    page_height: u32,
+    band: &papercraft_doc::PageSpaceBand,
+) -> Rect {
+    let sy = page_rect.height() / (page_height.clamp(64, 8192) as f32).max(1.0);
+    let y0 = page_rect.top() + band.y as f32 * sy;
+    let y1 = page_rect.top() + band.bottom() as f32 * sy;
+    Rect::from_min_max(pos2(page_rect.left(), y0), pos2(page_rect.right(), y1))
+}
+
+fn space_resize_pill_rect(band_rect: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(band_rect.center().x, band_rect.bottom()),
+        Vec2::new(56.0, 22.0),
+    )
+}
+
+fn hit_space_resize_handle(
+    page_rect: Rect,
+    page_height: u32,
+    spaces: &[papercraft_doc::PageSpaceBand],
+    preferred_idx: Option<usize>,
+    pos: Pos2,
+) -> Option<usize> {
+    let check_idx = |idx: usize| -> bool {
+        let Some(band) = spaces.get(idx) else {
+            return false;
+        };
+        let r = space_band_screen_rect(page_rect, page_height, band);
+        let pill = space_resize_pill_rect(r).expand(6.0);
+        let edge_strip = Rect::from_min_max(
+            pos2(r.left(), r.bottom() - 7.0),
+            pos2(r.right(), r.bottom() + 7.0),
+        );
+        pill.contains(pos) || edge_strip.contains(pos)
+    };
+    if let Some(idx) = preferred_idx
+        && check_idx(idx)
+    {
+        return Some(idx);
+    }
+    (0..spaces.len()).find(|&idx| check_idx(idx))
+}
+
+fn hit_space_band(
+    page_rect: Rect,
+    page_height: u32,
+    spaces: &[papercraft_doc::PageSpaceBand],
+    pos: Pos2,
+) -> Option<usize> {
+    spaces.iter().enumerate().find_map(|(idx, band)| {
+        let r = space_band_screen_rect(page_rect, page_height, band);
+        r.contains(pos).then_some(idx)
+    })
+}
+
+fn paint_space_drag_pill(p: &egui::Painter, center: Pos2, label: Option<&str>, t: &Tokens) {
+    let width = if label.is_some() { 94.0 } else { 52.0 };
+    let pill = Rect::from_center_size(center, Vec2::new(width, 22.0));
+    crate::squircle::paint_squircle(
+        p,
+        pill,
+        11.0,
+        t.accent,
+        Stroke::new(1.0, Color32::from_white_alpha(90)),
+    );
+    let fg = Color32::WHITE;
+    let icon_x = if label.is_some() {
+        pill.left() + 14.0
+    } else {
+        pill.center().x
+    };
+    let ic = pos2(icon_x, pill.center().y);
+    // Crisp up/down double chevron.
+    let s = 3.5_f32;
+    p.line_segment([pos2(ic.x, ic.y - 5.5), pos2(ic.x, ic.y + 5.5)], Stroke::new(1.5, fg));
+    p.line_segment([pos2(ic.x - s, ic.y - 2.5), pos2(ic.x, ic.y - 6.0)], Stroke::new(1.5, fg));
+    p.line_segment([pos2(ic.x + s, ic.y - 2.5), pos2(ic.x, ic.y - 6.0)], Stroke::new(1.5, fg));
+    p.line_segment([pos2(ic.x - s, ic.y + 2.5), pos2(ic.x, ic.y + 6.0)], Stroke::new(1.5, fg));
+    p.line_segment([pos2(ic.x + s, ic.y + 2.5), pos2(ic.x, ic.y + 6.0)], Stroke::new(1.5, fg));
+    if let Some(txt) = label {
+        p.text(
+            pos2(pill.center().x + 9.0, pill.center().y),
+            egui::Align2::CENTER_CENTER,
+            txt,
+            FontId::proportional(11.0),
+            fg,
+        );
+    }
+}
+
+fn paint_space_dashed_hline(p: &egui::Painter, x0: f32, x1: f32, y: f32, stroke: Stroke) {
+    let mut x = x0;
+    let dash = 6.0_f32;
+    let gap = 4.0_f32;
+    while x < x1 {
+        let end = (x + dash).min(x1);
+        p.line_segment([pos2(x, y), pos2(end, y)], stroke);
+        x += dash + gap;
+    }
+}
+
+fn paint_page_space_overlay(
+    app: &PaperCraftApp,
+    ui: &egui::Ui,
+    p: &egui::Painter,
+    resp: &egui::Response,
+    page_rect: Rect,
+    xf: Affine2,
+    t: &Tokens,
+) {
+    let spaces = papercraft_doc::normalize_page_spaces(
+        &app.session.doc.page_spaces,
+        app.session.doc.height,
+    );
+    let sy = page_rect.height() / (app.session.doc.height.clamp(64, 8192) as f32).max(1.0);
+
+    if let Some(crate::SpaceDragState::Insert {
+        split_y,
+        current_height,
+        ..
+    }) = app.view.space_drag
+    {
+        let y0 = page_rect.top() + split_y as f32 * sy;
+        let preview_h_pt = if current_height >= papercraft_doc::MIN_PAGE_SPACE_HEIGHT {
+            current_height
+        } else {
+            0.0
+        };
+        let y1 = y0 + preview_h_pt as f32 * sy;
+        if y1 > y0 + 1.0 {
+            let preview_rect =
+                Rect::from_min_max(pos2(page_rect.left(), y0), pos2(page_rect.right(), y1));
+            p.rect_filled(
+                preview_rect,
+                0.0,
+                to_color32(app.view.insert_space_color_draft).gamma_multiply(0.92),
+            );
+            paint_space_dashed_hline(
+                p,
+                page_rect.left(),
+                page_rect.right(),
+                y0,
+                Stroke::new(1.5, t.accent),
+            );
+            paint_space_dashed_hline(
+                p,
+                page_rect.left(),
+                page_rect.right(),
+                y1,
+                Stroke::new(1.5, t.accent),
+            );
+            let label = format!("{:.0} pt", preview_h_pt);
+            paint_space_drag_pill(p, pos2(page_rect.center().x, y1), Some(&label), t);
+        } else {
+            paint_space_dashed_hline(
+                p,
+                page_rect.left(),
+                page_rect.right(),
+                y0,
+                Stroke::new(1.8, t.accent),
+            );
+            paint_space_drag_pill(p, pos2(page_rect.center().x, y0), None, t);
+        }
+        return;
+    }
+
+    if let Some(sel_idx) = app.view.selected_space_index
+        && let Some(band) = spaces.get(sel_idx)
+    {
+        let r = space_band_screen_rect(page_rect, app.session.doc.height, band);
+        paint_space_dashed_hline(p, r.left(), r.right(), r.top(), Stroke::new(1.4, t.accent));
+        paint_space_dashed_hline(
+            p,
+            r.left(),
+            r.right(),
+            r.bottom(),
+            Stroke::new(1.4, t.accent),
+        );
+        let resizing = matches!(app.view.space_drag, Some(crate::SpaceDragState::Resize { .. }));
+        let label = resizing.then(|| format!("{:.0} pt", band.height));
+        paint_space_drag_pill(p, pos2(r.center().x, r.bottom()), label.as_deref(), t);
+    }
+
+    if app.view.insert_space_mode
+        && app.view.space_drag.is_none()
+        && let Some(hover) = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|pos| resp.rect.contains(*pos) && page_rect.contains(*pos))
+    {
+        let page_pt = xf.to_page(Point::new(f64::from(hover.x), f64::from(hover.y)));
+        if page_pt.is_finite() {
+            let y_s = page_rect.top()
+                + page_pt
+                    .y
+                    .clamp(0.0, f64::from(app.session.doc.height.clamp(64, 8192)))
+                    as f32
+                    * sy;
+            paint_space_dashed_hline(
+                p,
+                page_rect.left(),
+                page_rect.right(),
+                y_s,
+                Stroke::new(1.5, t.accent.gamma_multiply(0.85)),
+            );
+            paint_space_drag_pill(p, pos2(page_rect.center().x, y_s), None, t);
+        }
+    }
+}
+
+fn advance_space_drag(
+    app: &mut PaperCraftApp,
+    mut drag: crate::SpaceDragState,
+    xf: Affine2,
+    events: &[egui::Event],
+) {
+    let mut released = false;
+    let mut pointer_pos: Option<Pos2> = None;
+    for ev in events {
+        match *ev {
+            egui::Event::PointerMoved(pos) => {
+                if matches!(
+                    drag,
+                    crate::SpaceDragState::Insert { touch_id: None, .. }
+                        | crate::SpaceDragState::Resize { touch_id: None, .. }
+                ) {
+                    pointer_pos = Some(pos);
+                }
+            }
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            } => {
+                if matches!(
+                    drag,
+                    crate::SpaceDragState::Insert { touch_id: None, .. }
+                        | crate::SpaceDragState::Resize { touch_id: None, .. }
+                ) {
+                    pointer_pos = Some(pos);
+                    released = true;
+                }
+            }
+            egui::Event::Touch {
+                id,
+                phase,
+                pos,
+                ..
+            } => {
+                let matches_touch = match drag {
+                    crate::SpaceDragState::Insert { touch_id, .. }
+                    | crate::SpaceDragState::Resize { touch_id, .. } => touch_id == Some(id),
+                };
+                if matches_touch {
+                    pointer_pos = Some(pos);
+                    if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel) {
+                        released = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(pos) = pointer_pos {
+        let page_y = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y))).y;
+        match &mut drag {
+            crate::SpaceDragState::Insert {
+                start_pointer_y,
+                current_height,
+                dragged,
+                ..
+            } => {
+                let dy = page_y - *start_pointer_y;
+                if dy.abs() > 6.0 {
+                    *dragged = true;
+                }
+                *current_height = dy.max(0.0).clamp(0.0, papercraft_doc::MAX_PAGE_SPACE_HEIGHT);
+            }
+            crate::SpaceDragState::Resize {
+                index,
+                start_pointer_y,
+                start_height,
+                record_history,
+                ..
+            } => {
+                let dy = page_y - *start_pointer_y;
+                let next_h = (*start_height + dy).clamp(
+                    papercraft_doc::MIN_PAGE_SPACE_HEIGHT,
+                    papercraft_doc::MAX_PAGE_SPACE_HEIGHT,
+                );
+                if app
+                    .session
+                    .execute(
+                        "space.resize",
+                        &serde_json::json!({
+                            "index": *index,
+                            "height": next_h,
+                            "record_history": *record_history,
+                        }),
+                    )
+                    .is_ok()
+                {
+                    *record_history = false;
+                }
+            }
+        }
+    }
+    app.view.space_drag = if released { None } else { Some(drag) };
+    if released
+        && let crate::SpaceDragState::Insert {
+            split_y,
+            current_height,
+            dragged,
+            ..
+        } = drag
+    {
+        let target_h = if dragged && current_height >= papercraft_doc::MIN_PAGE_SPACE_HEIGHT {
+            current_height
+        } else {
+            papercraft_doc::DEFAULT_PAGE_SPACE_HEIGHT
+        };
+        if let Ok(val) = app.session.execute(
+            "space.insert",
+            &serde_json::json!({
+                "y": split_y,
+                "height": target_h,
+                "color": app.view.insert_space_color_draft,
+            }),
+        ) {
+            app.view.selected_space_index = val
+                .get("spaceIndex")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            app.view.insert_space_mode = false;
+            app.view.clear_selection();
+            let _ = app
+                .session
+                .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
+        }
+    }
+}
+
+fn try_select_space_band_in_select_mode(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    events: &[egui::Event],
+) -> bool {
+    if let Some(sel_idx) = app.view.selected_space_index
+        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+    {
+        let _ = app
+            .session
+            .execute("space.remove", &serde_json::json!({ "index": sel_idx }));
+        app.view.selected_space_index = None;
+        return true;
+    }
+    if let Some(pos) = primary_canvas_press(app, events)
+        && can_start_on_canvas(app, ui, resp, pos)
+        && !crate::selection_popup::blocks_canvas_at(app, pos)
+    {
+        let painter = ui.painter_at(resp.rect);
+        let xf = page_affine(app);
+        let page_rect = active_page_screen_rect(app, xf);
+        let spaces = papercraft_doc::normalize_page_spaces(
+            &app.session.doc.page_spaces,
+            app.session.doc.height,
+        );
+        if selection_handle_for_app(app, &painter, xf, pos).is_none()
+            && object_at_screen_position(app, &painter, pos, xf).is_none()
+            && let Some(hit_idx) = hit_space_band(page_rect, app.session.doc.height, &spaces, pos)
+        {
+            app.view.selected_space_index = Some(hit_idx);
+            app.view.clear_selection();
+            return true;
+        }
+        app.view.selected_space_index = None;
+    }
+    false
+}
+
+fn handle_space_input(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    events: &[egui::Event],
+) -> bool {
+    if app.session.is_read_only() {
+        app.view.insert_space_mode = false;
+        app.view.selected_space_index = None;
+        app.view.space_drag = None;
+        return false;
+    }
+    let xf = page_affine(app);
+    let page_rect = active_page_screen_rect(app, xf);
+    let page_h = app.session.doc.height;
+
+    if let Some(drag) = app.view.space_drag {
+        advance_space_drag(app, drag, xf, events);
+        return true;
+    }
+
+    if !app.view.insert_space_mode {
+        if let Some(sel_idx) = app.view.selected_space_index
+            && app.session.active_tool == ToolKind::Select
+            && let Some(pos) = primary_canvas_press(app, events)
+            && can_start_on_canvas(app, ui, resp, pos)
+        {
+            let spaces =
+                papercraft_doc::normalize_page_spaces(&app.session.doc.page_spaces, page_h);
+            if let Some(hit_idx) =
+                hit_space_resize_handle(page_rect, page_h, &spaces, Some(sel_idx), pos)
+                && let Some(band) = spaces.get(hit_idx)
+            {
+                let page_y = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y))).y;
+                app.view.selected_space_index = Some(hit_idx);
+                app.view.space_drag = Some(crate::SpaceDragState::Resize {
+                    index: hit_idx,
+                    start_pointer_y: page_y,
+                    start_height: band.height,
+                    record_history: true,
+                    touch_id: None,
+                });
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if let Some(pos) = primary_canvas_press(app, events)
+        && can_start_on_canvas(app, ui, resp, pos)
+        && resolve_press_page_for_infinite_flow(app, ui.ctx(), pos)
+    {
+        let xf = page_affine(app);
+        let page_rect = active_page_screen_rect(app, xf);
+        let page_h = app.session.doc.height;
+        let spaces = papercraft_doc::normalize_page_spaces(&app.session.doc.page_spaces, page_h);
+        if let Some(hit_idx) =
+            hit_space_resize_handle(page_rect, page_h, &spaces, app.view.selected_space_index, pos)
+            && let Some(band) = spaces.get(hit_idx)
+        {
+            let page_y = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y))).y;
+            app.view.selected_space_index = Some(hit_idx);
+            app.view.insert_space_mode = false;
+            app.view.space_drag = Some(crate::SpaceDragState::Resize {
+                index: hit_idx,
+                start_pointer_y: page_y,
+                start_height: band.height,
+                record_history: true,
+                touch_id: None,
+            });
+            return true;
+        }
+        if let Some(hit_idx) = hit_space_band(page_rect, page_h, &spaces, pos) {
+            app.view.selected_space_index = Some(hit_idx);
+            app.view.insert_space_mode = false;
+            app.view.clear_selection();
+            let _ = app
+                .session
+                .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
+            return true;
+        }
+        let page_pt = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+        if page_pt.is_finite() {
+            app.view.space_drag = Some(crate::SpaceDragState::Insert {
+                split_y: page_pt.y.clamp(0.0, f64::from(page_h.clamp(64, 8192))),
+                start_pointer_y: page_pt.y,
+                current_height: 0.0,
+                dragged: false,
+                touch_id: None,
+            });
+        }
+    }
+    true
+}
+
+fn handle_overlay_insert_input(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    events: &[egui::Event],
+    now_s: f64,
+) -> bool {
+    if app.view.insert_space_mode || app.view.space_drag.is_some() {
+        if has_active_live(app) {
+            finish_active_stroke(app);
+        }
+        handle_space_input(app, ui, resp, events);
+        return true;
+    }
+    if app.view.sticky_note_insert_mode && !app.view.text_editing {
+        if has_active_live(app) {
+            finish_active_stroke(app);
+        }
+        if let Some(screen_pos) = primary_canvas_press(app, events) {
+            let prev_selection = app.view.selected_objects.clone();
+            handle_sticky_note_canvas_press(app, ui, resp, screen_pos);
+            if app.view.text_editing {
+                let is_pen = primary_press_is_pen(app, events);
+                app.view.pre_drag_selection = Some(prev_selection);
+                note_live_action_origin(app, screen_pos, now_s, is_pen);
+                if !is_pen {
+                    app.view.tap_gesture.note_touch_opened_inline_text();
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
 fn handle_drawing_input(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -4789,6 +5438,8 @@ fn handle_drawing_input(
         app.view.ruler_active = false;
         app.view.text_insert_mode = false;
         app.view.text_editing = false;
+        app.view.sticky_note_insert_mode = false;
+        app.view.text_sticky_note_draft = None;
         app.view.shape_insert_mode = false;
         app.view.clear_shape_drag();
         app.view.clear_selection();
@@ -4809,6 +5460,10 @@ fn handle_drawing_input(
             }
             return;
         }
+    }
+
+    if handle_overlay_insert_input(app, ui, resp, &events, now_s) {
+        return;
     }
 
     if app.view.text_editing || app.view.text_insert_mode {
@@ -4839,6 +5494,11 @@ fn handle_drawing_input(
     if app.session.active_tool == ToolKind::Select {
         if has_active_live(app) {
             finish_active_stroke(app);
+        }
+        if handle_space_input(app, ui, resp, &events)
+            || try_select_space_band_in_select_mode(app, ui, resp, &events)
+        {
+            return;
         }
         handle_selection_input(app, ui, resp, &events);
         return;
@@ -5670,7 +6330,11 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
         egui::CursorIcon::Grabbing
     } else if ruler_move_hover {
         egui::CursorIcon::Grab
-    } else if app.view.shape_insert_mode {
+    } else if app.view.insert_space_mode
+        || matches!(app.view.space_drag, Some(crate::SpaceDragState::Resize { .. }))
+    {
+        egui::CursorIcon::ResizeVertical
+    } else if app.view.shape_insert_mode || app.view.sticky_note_insert_mode {
         if is_infinite_flow_mode(app)
             && ui
                 .input(|i| i.pointer.hover_pos())
@@ -7044,7 +7708,7 @@ fn text_item_rough_page_rect(doc_width: u32, item: &TextItem) -> Rect {
         1.2
     };
     let line_h = (max_span_size * raw_ls.clamp(0.8, 3.0)).max(max_span_size);
-    let max_w = item.effective_max_width(doc_width).max(32.0);
+    let max_w = item.effective_max_width(doc_width);
     let approx_chars_per_line = ((max_w / (max_span_size * 0.35).max(2.0)).floor() as usize).max(1);
     let explicit_lines = item.text.split('\n').count().max(1);
     let wrapped_extra = item.text.len() / approx_chars_per_line;
@@ -7056,12 +7720,19 @@ fn text_item_rough_page_rect(doc_width: u32, item: &TextItem) -> Rect {
     } else {
         0.0
     };
-    let box_w = max_w + letter_extra + max_span_size * 2.0 + 32.0;
-    let raw_box_h = (est_lines * line_h).max(line_h * 1.5) + 24.0;
-    let box_h = if papercraft_engine::text_has_mixed_math_delimiters(&item.text) {
-        raw_box_h * 1.45 + 64.0
+    let (box_w, box_h) = if item.is_sticky_note() {
+        let content_h = (est_lines * line_h).max(line_h * 1.5);
+        let (card_w, card_h, _pad) = item.sticky_note_box_metrics(doc_width, content_h);
+        (card_w + 32.0, card_h + 32.0)
     } else {
-        raw_box_h
+        let box_w = max_w + letter_extra + max_span_size * 2.0 + 32.0;
+        let raw_box_h = (est_lines * line_h).max(line_h * 1.5) + 24.0;
+        let box_h = if papercraft_engine::text_has_mixed_math_delimiters(&item.text) {
+            raw_box_h * 1.45 + 64.0
+        } else {
+            raw_box_h
+        };
+        (box_w, box_h)
     };
     let origin = pos2(
         if item.x.is_finite() {
@@ -7301,14 +7972,19 @@ fn text_selection_geometry_from_size_in_clip(
     let size_px = sanitize_scaled_text_size_px(item.size * zoom);
     let line_spacing = item.line_spacing.clamp(0.8, 3.0);
     let min_h = (size_px * line_spacing).max(size_px);
-    let content_w = match item.max_width {
-        Some(width) => {
-            (width.max(papercraft_doc::MIN_TEXT_BOX_WIDTH) * safe_zoom).max(content_size_px.x)
-        }
-        None => content_size_px.x.max(8.0),
+    let (box_w, box_h) = if item.is_sticky_note() {
+        let content_h_page = content_size_px.y.max(min_h) / safe_zoom;
+        let (card_w, card_h, _pad) = item.sticky_note_box_metrics(u32::MAX / 2, content_h_page);
+        (card_w * safe_zoom, card_h * safe_zoom)
+    } else {
+        let content_w = match item.max_width {
+            Some(width) => {
+                (width.max(papercraft_doc::MIN_TEXT_BOX_WIDTH) * safe_zoom).max(content_size_px.x)
+            }
+            None => content_size_px.x.max(8.0),
+        };
+        (content_w + 6.0, content_size_px.y.max(min_h) + 4.0)
     };
-    let box_w = content_w + 6.0;
-    let box_h = content_size_px.y.max(min_h) + 4.0;
     let box_size = Vec2::new(box_w, box_h);
     let screen = xf.to_screen(Point::new(item.x, item.y));
     let origin = pos2(screen.x as f32, screen.y as f32);
@@ -7332,9 +8008,13 @@ fn text_selection_geometry_from_size_in_clip(
     let right_mid = origin + rot * Vec2::new(box_w + pad, box_h * 0.5);
     let center = origin + rot * (box_size * 0.5);
     let rotate_handle = text_rotation_handle_center(origin, box_size, rot, angle, clip_rect);
-    let content_width_page = match item.max_width {
-        Some(width) => f64::from(width).max(f64::from(content_size_px.x) / f64::from(safe_zoom)),
-        None => f64::from(content_size_px.x.max(8.0)) / f64::from(safe_zoom),
+    let content_width_page = if item.is_sticky_note() {
+        f64::from(item.sticky_note_card_width())
+    } else {
+        match item.max_width {
+            Some(width) => f64::from(width).max(f64::from(content_size_px.x) / f64::from(safe_zoom)),
+            None => f64::from(content_size_px.x.max(8.0)) / f64::from(safe_zoom),
+        }
     };
     TextSelectionGeometry {
         origin,
@@ -7871,8 +8551,14 @@ fn text_hit_detail(
         }
         let local = (geom.rot.inverse() * (screen_pos - geom.origin)).to_pos2();
         let mut min_row_dist_sq = f32::INFINITY;
-        for r in mixed_text_hit_rects_px(&mixed, zoom) {
-            min_row_dist_sq = min_row_dist_sq.min(rect_distance_sq(local, r));
+        let pad_px = clean.sticky_note_padding() * zoom.max(0.05);
+        if clean.is_sticky_note() {
+            min_row_dist_sq = 0.0;
+        } else {
+            for r in mixed_text_hit_rects_px(&mixed, zoom) {
+                min_row_dist_sq =
+                    min_row_dist_sq.min(rect_distance_sq(local, r.translate(Vec2::splat(pad_px))));
+            }
         }
         let content_area = (size_px.x.max(8.0) * size_px.y.max(8.0)).max(1.0);
         return Some(score_text_hit_candidate(
@@ -7891,14 +8577,18 @@ fn text_hit_detail(
     let aligned_local = (geom.rot.inverse() * (screen_pos - geom.origin)).to_pos2()
         + Vec2::new(galley.rect.left(), 0.0);
     let mut min_row_dist_sq = f32::INFINITY;
-    for placed in &galley.rows {
-        let r = placed.rect();
-        if r.width() > 0.5 || !placed.row.glyphs.is_empty() {
-            min_row_dist_sq = min_row_dist_sq.min(rect_distance_sq(aligned_local, r));
+    if clean.is_sticky_note() {
+        min_row_dist_sq = 0.0;
+    } else {
+        for placed in &galley.rows {
+            let r = placed.rect();
+            if r.width() > 0.5 || !placed.row.glyphs.is_empty() {
+                min_row_dist_sq = min_row_dist_sq.min(rect_distance_sq(aligned_local, r));
+            }
         }
-    }
-    for (_para_idx, _kind, prefix_rect) in collect_list_prefix_rects(&galley, &clean.text) {
-        min_row_dist_sq = min_row_dist_sq.min(rect_distance_sq(aligned_local, prefix_rect));
+        for (_para_idx, _kind, prefix_rect) in collect_list_prefix_rects(&galley, &clean.text) {
+            min_row_dist_sq = min_row_dist_sq.min(rect_distance_sq(aligned_local, prefix_rect));
+        }
     }
     let content_area = (galley.size().x.max(8.0) * galley.size().y.max(8.0)).max(1.0);
     Some(score_text_hit_candidate(
@@ -10019,6 +10709,90 @@ fn compute_proportional_resize(
     Some((scale, scale, next_last))
 }
 
+fn clamp_single_selection_resize_delta(
+    app: &PaperCraftApp,
+    delta_xy: (f64, f64),
+    constrained: bool,
+) -> (f64, f64) {
+    let single = if app.view.selected_objects.len() == 1 {
+        app.view.selected_objects.first().copied()
+    } else if app.view.selected_objects.is_empty() {
+        app.view.selected_object
+    } else {
+        None
+    };
+    let Some(target) = single else {
+        return delta_xy;
+    };
+    match target {
+        SelectedObject::Text(idx) => {
+            let Some(item) = app.session.doc.texts.get(idx) else {
+                return delta_xy;
+            };
+            let min_sz = f64::from(papercraft_doc::MIN_TEXT_SIZE);
+            let max_sz = f64::from(papercraft_doc::MAX_TEXT_SIZE);
+            let old_size = f64::from(item.size).max(1.0);
+            if let Some(ref sticky) = item.sticky_note {
+                let min_w = f64::from(papercraft_doc::MIN_STICKY_NOTE_WIDTH);
+                let max_w = f64::from(papercraft_doc::MAX_TEXT_BOX_WIDTH);
+                let min_h = f64::from(papercraft_doc::MIN_STICKY_NOTE_HEIGHT);
+                let max_h = f64::from(papercraft_doc::MAX_STICKY_NOTE_HEIGHT);
+                let old_w = f64::from(item.sticky_note_card_width()).max(1.0);
+                let old_h = f64::from(sticky.sanitized().min_height).max(1.0);
+                if constrained {
+                    let min_s = (min_w / old_w).max(min_h / old_h).max(min_sz / old_size);
+                    let max_s = (max_w / old_w).min(max_h / old_h).min(max_sz / old_size);
+                    let s = if min_s <= max_s {
+                        delta_xy.0.clamp(min_s, max_s)
+                    } else {
+                        1.0
+                    };
+                    (s, s)
+                } else {
+                    let new_w = (old_w * delta_xy.0).clamp(min_w, max_w);
+                    let new_h = (old_h * delta_xy.1).clamp(min_h, max_h);
+                    (new_w / old_w, new_h / old_h)
+                }
+            } else if constrained {
+                let min_s = min_sz / old_size;
+                let max_s = max_sz / old_size;
+                let s = if min_s <= max_s {
+                    delta_xy.0.clamp(min_s, max_s)
+                } else {
+                    1.0
+                };
+                (s, s)
+            } else {
+                delta_xy
+            }
+        }
+        SelectedObject::Image(idx) => {
+            let Some(image) = app.session.doc.images.get(idx) else {
+                return delta_xy;
+            };
+            let old_w = image.width.clamp(8.0, 8192.0);
+            let old_h = image.height.clamp(8.0, 8192.0);
+            if constrained {
+                let min_s = (8.0 / old_w).max(8.0 / old_h);
+                let max_s = (8192.0 / old_w).min(8192.0 / old_h);
+                let s = if min_s <= max_s {
+                    delta_xy.0.clamp(min_s, max_s)
+                } else {
+                    1.0
+                };
+                (s, s)
+            } else if image.angle_degrees.abs() <= 1e-6 {
+                let new_w = (old_w * delta_xy.0).clamp(8.0, 8192.0);
+                let new_h = (old_h * delta_xy.1).clamp(8.0, 8192.0);
+                (new_w / old_w, new_h / old_h)
+            } else {
+                delta_xy
+            }
+        }
+        SelectedObject::Stroke(_) | SelectedObject::Shape(_) => delta_xy,
+    }
+}
+
 fn update_selection_drag(
     app: &mut PaperCraftApp,
     pos: Pos2,
@@ -10201,17 +10975,23 @@ fn update_selection_drag(
                 let ratio_x = final_scale[0] / applied_scale[0];
                 let ratio_y = final_scale[1] / applied_scale[1];
                 if (ratio_x - 1.0).abs() > 1e-4 || (ratio_y - 1.0).abs() > 1e-4 {
-                    let delta_sx = ratio_x.clamp(0.01, 100.0);
-                    let delta_sy = ratio_y.clamp(0.01, 100.0);
-                    if apply_selection_transform_axes(
-                        app,
-                        pivot_page,
-                        Point::ZERO,
-                        (delta_sx, delta_sy),
-                        0.0,
-                        *record_history,
-                    ) {
-                        *applied_scale = [applied_scale[0] * delta_sx, applied_scale[1] * delta_sy];
+                    let raw_sx = ratio_x.clamp(0.01, 100.0);
+                    let raw_sy = ratio_y.clamp(0.01, 100.0);
+                    let (clamped_dx, clamped_dy) =
+                        clamp_single_selection_resize_delta(app, (raw_sx, raw_sy), constrained);
+                    let eff_dx = clamped_dx.clamp(0.01, 100.0);
+                    let eff_dy = clamped_dy.clamp(0.01, 100.0);
+                    if ((eff_dx - 1.0).abs() > 1e-4 || (eff_dy - 1.0).abs() > 1e-4)
+                        && apply_selection_transform_axes(
+                            app,
+                            pivot_page,
+                            Point::ZERO,
+                            (eff_dx, eff_dy),
+                            0.0,
+                            *record_history,
+                        )
+                    {
+                        *applied_scale = [applied_scale[0] * eff_dx, applied_scale[1] * eff_dy];
                         *record_history = false;
                     }
                 }
@@ -10247,9 +11027,7 @@ fn update_selection_drag(
             let dx = pointer_page.x - start_pointer_page[0];
             let dy = pointer_page.y - start_pointer_page[1];
             let delta_along = dx * cos + dy * sin;
-            let min_w = (f64::from(current.size) * 0.95)
-                .max(f64::from(papercraft_doc::MIN_TEXT_BOX_WIDTH))
-                .min((*start_width).max(f64::from(papercraft_doc::MIN_TEXT_BOX_WIDTH)));
+            let min_w = text_box_min_width(&current, *start_width);
             let max_w = f64::from(papercraft_doc::MAX_TEXT_BOX_WIDTH).max(min_w);
             let (mut new_x, new_y, mut new_width) = if *from_left {
                 let clamped_w = (*start_width - delta_along).clamp(min_w, max_w);
@@ -11219,6 +11997,7 @@ fn text_item_matches_draft(
         && (item.letter_spacing - view.text_letter_spacing_draft).abs() <= f32::EPSILON
         && item.max_width == view.text_max_width_draft
         && item.link_url == view.text_link_draft
+        && item.sticky_note == view.text_sticky_note_draft
 }
 
 fn build_text_update_params(
@@ -11240,6 +12019,8 @@ fn build_text_update_params(
         "max_width": view.text_max_width_draft,
         "link_url": view.text_link_draft,
         "clear_link_url": view.text_link_draft.is_none(),
+        "sticky_note": view.text_sticky_note_draft,
+        "clear_sticky_note": view.text_sticky_note_draft.is_none(),
         "record_history": record_history,
     })
 }
@@ -11262,6 +12043,7 @@ fn build_text_insert_params(
         "letter_spacing": view.text_letter_spacing_draft,
         "max_width": view.text_max_width_draft,
         "link_url": view.text_link_draft,
+        "sticky_note": view.text_sticky_note_draft,
     })
 }
 
@@ -11270,7 +12052,7 @@ pub(crate) fn checkpoint_inline_text_draft(app: &mut PaperCraftApp) -> bool {
     if !app.view.text_editing {
         return false;
     }
-    if app.view.text_draft.trim().is_empty() {
+    if app.view.text_draft.trim().is_empty() && app.view.text_sticky_note_draft.is_none() {
         app.view.text_draft_dirty_since_ms = 0.0;
         return false;
     }
@@ -11380,6 +12162,7 @@ pub(crate) fn reconcile_live_text_editor_after_sync(
             app.view.text_letter_spacing_draft = merged.letter_spacing;
             app.view.text_max_width_draft = merged.max_width;
             app.view.text_link_draft = merged.link_url.clone();
+            app.view.text_sticky_note_draft = merged.sticky_note.clone();
             app.view.text_link_input = merged.primary_link_url().unwrap_or_default();
             app.view.text_draft_dirty_since_ms = 0.0;
             app.view.text_selection_bytes = None;
@@ -11427,7 +12210,7 @@ pub(crate) fn trigger_math_render_reveal_if_needed(app: &mut PaperCraftApp, text
 
 fn commit_inline_text(app: &mut PaperCraftApp) {
     app.view.text_insert_mode = false;
-    if app.view.text_draft.trim().is_empty() {
+    if app.view.text_draft.trim().is_empty() && app.view.text_sticky_note_draft.is_none() {
         if app.view.text_edit_created_by_checkpoint
             && let Some(index) = app.view.text_edit_index
             && index < app.session.doc.texts.len()
@@ -11816,6 +12599,142 @@ fn update_inline_text_selection_and_shortcuts(
     handle_inline_style_shortcuts(app, ctx);
 }
 
+fn text_box_min_width(item: &TextItem, start_width: f64) -> f64 {
+    let base_min_w = if item.is_sticky_note() {
+        papercraft_doc::MIN_STICKY_NOTE_WIDTH
+    } else {
+        papercraft_doc::MIN_TEXT_BOX_WIDTH
+    };
+    (f64::from(item.size) * 0.95)
+        .max(f64::from(base_min_w))
+        .min(start_width.max(f64::from(base_min_w)))
+}
+
+fn inline_text_box_max_width_px(
+    sticky_card_w_page: Option<f32>,
+    max_width_draft: Option<f32>,
+    doc_width: u32,
+    insert_x: f64,
+    safe_zoom: f32,
+) -> f32 {
+    if let Some(card_w) = sticky_card_w_page {
+        return (card_w - papercraft_doc::STICKY_NOTE_PADDING * 2.0)
+            .max(papercraft_doc::MIN_TEXT_BOX_WIDTH)
+            * safe_zoom;
+    }
+    match max_width_draft {
+        Some(width) => {
+            width.clamp(
+                papercraft_doc::MIN_TEXT_BOX_WIDTH,
+                papercraft_doc::MAX_TEXT_BOX_WIDTH,
+            ) * safe_zoom
+        }
+        None => papercraft_doc::text_max_page_width(doc_width, insert_x) * safe_zoom,
+    }
+}
+
+fn sticky_note_card_rect_px(
+    sticky: &papercraft_doc::StickyNoteStyle,
+    card_w_page: f32,
+    card_origin: Pos2,
+    content_h_px: f32,
+    safe_zoom: f32,
+) -> (f32, Rect) {
+    let card_h_page = sticky
+        .sanitized()
+        .min_height
+        .max(content_h_px / safe_zoom + papercraft_doc::STICKY_NOTE_PADDING * 2.0);
+    let rect = Rect::from_min_size(
+        card_origin,
+        Vec2::new(card_w_page * safe_zoom, card_h_page * safe_zoom),
+    );
+    (card_h_page, rect)
+}
+
+fn paint_sticky_note_card_egui(
+    p: &egui::Painter,
+    origin: Pos2,
+    card_size_px: Vec2,
+    rot: egui::emath::Rot2,
+    style: &papercraft_doc::StickyNoteStyle,
+    zoom: f32,
+) {
+    let clean = style.sanitized();
+    let safe_zoom = zoom.max(0.05);
+    let w = card_size_px.x.max(8.0);
+    let h = card_size_px.y.max(8.0);
+    let r =
+        (papercraft_doc::STICKY_NOTE_CORNER_RADIUS * safe_zoom).min((w.min(h) * 0.45).max(0.0));
+    let fold = clean
+        .folded_corner
+        .then(|| {
+            papercraft_doc::StickyNoteStyle::corner_fold_size(w / safe_zoom, h / safe_zoom)
+                * safe_zoom
+        })
+        .filter(|&f| f > 1.0)
+        .map(|f| f.min(w * 0.45).min(h * 0.45));
+    let to_screen = |lx: f32, ly: f32| origin + rot * Vec2::new(lx, ly);
+
+    let build_outline = |ox: f32, oy: f32| -> Vec<Pos2> {
+        let mut pts = Vec::with_capacity(28);
+        let push_arc = |out: &mut Vec<Pos2>, cx: f32, cy: f32, start: f32, end: f32| {
+            const STEPS: usize = 5;
+            for i in 0..=STEPS {
+                let t = i as f32 / STEPS as f32;
+                let a = start + (end - start) * t;
+                out.push(to_screen(ox + cx + r * a.cos(), oy + cy + r * a.sin()));
+            }
+        };
+        let pi = std::f32::consts::PI;
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        push_arc(&mut pts, r, r, pi, 1.5 * pi);
+        push_arc(&mut pts, w - r, r, 1.5 * pi, 2.0 * pi);
+        if let Some(f) = fold {
+            pts.push(to_screen(ox + w, oy + h - f));
+            pts.push(to_screen(ox + w - f, oy + h));
+        } else {
+            push_arc(&mut pts, w - r, h - r, 0.0, half_pi);
+        }
+        push_arc(&mut pts, r, h - r, half_pi, pi);
+        pts
+    };
+
+    let shadow_alpha = (clean.color.a * 0.14).clamp(0.0, 0.22);
+    let shadow_col = Color32::from_black_alpha((shadow_alpha * 255.0).round() as u8);
+    let shadow_off = (2.0 * safe_zoom).clamp(1.0, 8.0);
+    p.add(egui::Shape::convex_polygon(
+        build_outline(shadow_off * 0.6, shadow_off),
+        shadow_col,
+        Stroke::NONE,
+    ));
+
+    let border_col = to_color32(clean.border_color());
+    let stroke_w = (1.0 * safe_zoom.sqrt()).clamp(0.85, 2.0);
+    let card_pts = build_outline(0.0, 0.0);
+    p.add(egui::Shape::convex_polygon(
+        card_pts,
+        to_color32(clean.color),
+        Stroke::new(stroke_w, border_col),
+    ));
+
+    if let Some(f) = fold {
+        let p_top = to_screen(w, h - f);
+        let p_left = to_screen(w - f, h);
+        let p_corner = to_screen(w - f, h - f);
+        let p_shadow = to_screen(w - f * 0.18, h - f * 0.18);
+        p.add(egui::Shape::convex_polygon(
+            vec![p_top, p_left, p_shadow],
+            to_color32(clean.fold_shadow_color()),
+            Stroke::NONE,
+        ));
+        p.add(egui::Shape::convex_polygon(
+            vec![p_top, p_corner, p_left],
+            to_color32(clean.fold_flap_color()),
+            Stroke::new((stroke_w * 0.9).max(0.75), border_col),
+        ));
+    }
+}
+
 fn render_inline_text_editor(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -11844,45 +12763,68 @@ fn render_inline_text_editor(
         app.view.text_insert_position[0],
         app.view.text_insert_position[1],
     ));
-    let pos = pos2(screen.x as f32, screen.y as f32);
+    let card_origin = pos2(screen.x as f32, screen.y as f32);
     let safe_zoom = app.view.zoom.max(0.05);
+    let sticky_draft = app.view.text_sticky_note_draft.clone();
+    let pad_page = if sticky_draft.is_some() {
+        papercraft_doc::STICKY_NOTE_PADDING
+    } else {
+        0.0
+    };
+    let pad_px = pad_page * safe_zoom;
+    let pos = card_origin + Vec2::splat(pad_px);
     let editor_font_size =
         sanitize_raw_scaled_text_size_px(app.view.text_size_draft * app.view.zoom);
     let line_spacing = app.view.text_line_spacing_draft.clamp(0.8, 3.0);
     let letter_spacing_px = app.view.text_letter_spacing_draft.clamp(-4.0, 32.0) * app.view.zoom;
-    let has_explicit_max_width = app.view.text_max_width_draft.is_some();
-    let max_width_px = match app.view.text_max_width_draft {
-        Some(width) => {
-            width.clamp(
-                papercraft_doc::MIN_TEXT_BOX_WIDTH,
+    let sticky_card_w_page = sticky_draft.as_ref().map(|_| {
+        app.view
+            .text_max_width_draft
+            .unwrap_or(papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH)
+            .clamp(
+                papercraft_doc::MIN_STICKY_NOTE_WIDTH,
                 papercraft_doc::MAX_TEXT_BOX_WIDTH,
-            ) * safe_zoom
-        }
-        None => {
-            papercraft_doc::text_max_page_width(
-                app.session.doc.width,
-                app.view.text_insert_position[0],
-            ) * safe_zoom
-        }
-    };
-    let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
-    let ink_ctx = Some(TextInkResolveCtx {
-        theme: app.session.prefs.theme,
-        auto_contrast,
-        paper_color,
+            )
     });
-    let resolved_color = paper_color.resolve_ink_color(
-        app.session.prefs.theme,
-        auto_contrast,
-        app.view.text_color_draft,
-        false,
+    let has_explicit_max_width = sticky_draft.is_some() || app.view.text_max_width_draft.is_some();
+    let max_width_px = inline_text_box_max_width_px(
+        sticky_card_w_page,
+        app.view.text_max_width_draft,
+        app.session.doc.width,
+        app.view.text_insert_position[0],
+        safe_zoom,
     );
+    let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
+    let ink_ctx = if sticky_draft.is_some() {
+        None
+    } else {
+        Some(TextInkResolveCtx {
+            theme: app.session.prefs.theme,
+            auto_contrast,
+            paper_color,
+        })
+    };
+    let resolved_color = if sticky_draft.is_some() {
+        app.view.text_color_draft.sanitized()
+    } else {
+        paper_color.resolve_ink_color(
+            app.session.prefs.theme,
+            auto_contrast,
+            app.view.text_color_draft,
+            false,
+        )
+    };
     let text_color = to_color32(resolved_color);
     let link_draft = app.view.text_link_draft.clone();
     let alignment_draft = app.view.text_alignment_draft;
     let spans_draft = app.view.text_spans_draft.clone();
-    let is_dark_paper = paper_color == PaperColor::DarkSlate
-        || (auto_contrast && app.session.prefs.theme == UiTheme::Dark);
+    let is_dark_paper = if let Some(ref sticky) = sticky_draft {
+        let c = sticky.color.sanitized();
+        (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) < 0.45
+    } else {
+        paper_color == PaperColor::DarkSlate
+            || (auto_contrast && app.session.prefs.theme == UiTheme::Dark)
+    };
     let math_highlight_palette = crate::math_highlight::palette_for_background(is_dark_paper);
     let mut spec = TextLayoutSpec {
         font: app.view.text_font_draft,
@@ -11927,9 +12869,25 @@ fn render_inline_text_editor(
 
     let editor_id = egui::Id::unique("inline_page_text_editor");
     let approx_h = preview_galley.size().y.max(editor_font_size * line_spacing);
-    let editor_hit_rect = Rect::from_min_size(pos, Vec2::new(box_w.max(min_box_w), approx_h))
-        .expand(4.0)
-        .intersect(avail);
+    let editor_hit_rect =
+        if let (Some(sticky), Some(card_w_page)) = (&sticky_draft, sticky_card_w_page) {
+            let clean_sticky = sticky.sanitized();
+            let (_card_h_page, card_rect) =
+                sticky_note_card_rect_px(&clean_sticky, card_w_page, card_origin, approx_h, safe_zoom);
+            paint_sticky_note_card_egui(
+                p,
+                card_origin,
+                card_rect.size(),
+                egui::emath::Rot2::IDENTITY,
+                &clean_sticky,
+                safe_zoom,
+            );
+            card_rect.expand(4.0).intersect(avail)
+        } else {
+            Rect::from_min_size(pos, Vec2::new(box_w.max(min_box_w), approx_h))
+                .expand(4.0)
+                .intersect(avail)
+        };
     let popup_open = egui::Popup::is_any_open(&ctx);
     let other_widget_focused = ctx.memory(|m| m.focused().is_some_and(|id| id != editor_id));
     let dragging_other_widget = ctx.dragged_id().is_some_and(|id| id != editor_id);
@@ -12107,8 +13065,16 @@ fn render_inline_text_editor(
             .min(max_width_px.max(min_box_w))
     };
     let border_h = galley_size.y.max(min_h);
-    app.view.text_editor_page_size = Some([border_w / safe_zoom, border_h / safe_zoom]);
-    let border_rect = Rect::from_min_size(output.galley_pos, Vec2::new(border_w, border_h));
+    let border_rect = if let (Some(sticky), Some(card_w_page)) = (&sticky_draft, sticky_card_w_page)
+    {
+        let (card_h_page, card_rect) =
+            sticky_note_card_rect_px(sticky, card_w_page, card_origin, border_h, safe_zoom);
+        app.view.text_editor_page_size = Some([card_w_page, card_h_page]);
+        card_rect
+    } else {
+        app.view.text_editor_page_size = Some([border_w / safe_zoom, border_h / safe_zoom]);
+        Rect::from_min_size(output.galley_pos, Vec2::new(border_w, border_h))
+    };
     let focus_t = crate::motion::hover_factor(
         &ctx,
         egui::Id::unique("papercraft_inline_text_focus_ring"),
@@ -12445,19 +13411,28 @@ fn sync_committed_text_cache(
         cache.items.reserve(doc.texts.len());
         for item in &doc.texts {
             let clean = item.as_ref().sanitized();
-            let color = to_color32(eff_paper_color.resolve_ink_color(
-                theme,
-                auto_contrast,
-                clean.color,
-                false,
-            ));
+            let color = if clean.is_sticky_note() {
+                to_color32(clean.color)
+            } else {
+                to_color32(eff_paper_color.resolve_ink_color(
+                    theme,
+                    auto_contrast,
+                    clean.color,
+                    false,
+                ))
+            };
             let angle = clean.angle_degrees.to_radians() as f32;
             let rot = egui::emath::Rot2::from_angle(angle);
             let mixed_layout = if papercraft_engine::text_has_mixed_math_delimiters(&clean.text) {
-                papercraft_engine::layout_mixed_text_item(doc.width, &clean, |raw| {
-                    eff_paper_color.resolve_ink_color(theme, auto_contrast, raw, false)
-                })
-                .map(Arc::new)
+                if clean.is_sticky_note() {
+                    papercraft_engine::layout_mixed_text_item(doc.width, &clean, |raw| raw)
+                        .map(Arc::new)
+                } else {
+                    papercraft_engine::layout_mixed_text_item(doc.width, &clean, |raw| {
+                        eff_paper_color.resolve_ink_color(theme, auto_contrast, raw, false)
+                    })
+                    .map(Arc::new)
+                }
             } else {
                 None
             };
@@ -12712,13 +13687,16 @@ fn emit_committed_text_entry(
             fresh
         }
     } else {
+        let item_ink_ctx = (!entry.clean.is_sticky_note())
+            .then_some(ctx.ink_ctx)
+            .flatten();
         let (job, wrap_max_width_scaled, upscale) = build_text_layout_job_for_item_scaled(
             page_painter,
             ctx.doc_width,
             &entry.clean,
             ctx.layout_zoom,
             entry.color,
-            ctx.ink_ctx,
+            item_ink_ctx,
         );
         let fresh = page_painter.layout_job(job.clone());
         let default_lh = (sanitize_raw_scaled_text_size_px(entry.clean.size * ctx.layout_zoom)
@@ -12746,7 +13724,27 @@ fn emit_committed_text_entry(
     let total_scale = ctx.scale_ratio * entry.baked_upscale;
     let total_scaled_diff = (total_scale - 1.0).abs() > 1e-5;
     let screen = xf.to_screen(Point::new(entry.clean.x, entry.clean.y));
-    let top_left = pos2(screen.x as f32, screen.y as f32);
+    let card_origin = pos2(screen.x as f32, screen.y as f32);
+    let pad_px = entry.clean.sticky_note_padding() * ctx.zoom.max(0.05);
+    if let Some(ref sticky) = entry.clean.sticky_note {
+        let content_h_page = (base_galley.size().y * total_scale) / ctx.zoom.max(0.05);
+        let (card_w_page, card_h_page, _pad) = entry
+            .clean
+            .sticky_note_box_metrics(ctx.doc_width, content_h_page);
+        let safe_zoom = ctx.zoom.max(0.05);
+        paint_sticky_note_card_egui(
+            page_painter,
+            card_origin,
+            Vec2::new(card_w_page * safe_zoom, card_h_page * safe_zoom),
+            entry.rot,
+            sticky,
+            safe_zoom,
+        );
+        if entry.clean.text.trim().is_empty() {
+            return;
+        }
+    }
+    let top_left = card_origin + entry.rot * Vec2::splat(pad_px);
     let galley_origin =
         top_left + entry.rot * Vec2::new(-base_galley.rect.left() * total_scale, 0.0);
     let snapped_pos = egui::emath::GuiRounding::round_to_pixels(galley_origin, ctx.safe_ppp);
@@ -13087,7 +14085,22 @@ fn emit_committed_mixed_text_item(
     let safe_zoom = ctx.zoom.max(0.05);
     let ppp = ctx.safe_ppp.max(0.5);
     let screen = xf.to_screen(Point::new(entry.clean.x, entry.clean.y));
-    let top_left = pos2(screen.x as f32, screen.y as f32);
+    let card_origin = pos2(screen.x as f32, screen.y as f32);
+    let pad_px = entry.clean.sticky_note_padding() * safe_zoom;
+    if let Some(ref sticky) = entry.clean.sticky_note {
+        let (card_w_page, card_h_page, _pad) = entry
+            .clean
+            .sticky_note_box_metrics(ctx.doc_width, mixed.total_height as f32);
+        paint_sticky_note_card_egui(
+            page_painter,
+            card_origin,
+            Vec2::new(card_w_page * safe_zoom, card_h_page * safe_zoom),
+            entry.rot,
+            sticky,
+            safe_zoom,
+        );
+    }
+    let top_left = card_origin + entry.rot * Vec2::splat(pad_px);
     let rot = entry.rot;
     let angle = entry.angle;
     let unrotated = angle.abs() <= 1e-5;
@@ -16491,12 +17504,34 @@ fn paint_sibling_page_sheet(
         };
         paint_page_sheet_base(p, page_rect, base_bg);
         let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ctx, page_rect);
-        crate::pdf_view::paint_page_pdf_backdrop_if_present(ctx, p, page_rect, doc, page, tier_dim);
+        if page.page_spaces.is_empty() {
+            crate::pdf_view::paint_page_pdf_backdrop_if_present(
+                ctx, p, page_rect, doc, page, tier_dim,
+            );
+        } else {
+            crate::pdf_view::paint_backdrop_sliced_if_present(
+                ctx,
+                p,
+                page_rect,
+                &crate::pdf_view::SlicedBackdropSpec {
+                    page_height: page.height,
+                    spaces: &page.page_spaces,
+                    pdfs: &doc.pdf_documents,
+                    image_templates: &doc.image_templates,
+                    pdf_backdrop: page.pdf_backdrop,
+                    custom_image_backdrop: page.custom_image_backdrop,
+                    rotation: page.backdrop_rotation,
+                    max_dim: tier_dim,
+                },
+            );
+        }
+        paint_page_space_bands(p, page_rect, page.height, &page.page_spaces);
     } else {
         paint_page_sheet_base(p, page_rect, to_color32(paper_colors.background));
         for shape in paper_shapes {
             p.add(shape.clone());
         }
+        paint_page_space_bands(p, page_rect, page.height, &page.page_spaces);
         p.add(Shape::Rect(
             egui::epaint::RectShape::stroke(
                 page_rect,
@@ -16877,15 +17912,45 @@ fn paint_active_page_backdrop(
         };
         paint_page_sheet_base(p, page_rect, base_bg);
         let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ctx, page_rect);
-        crate::pdf_view::paint_doc_pdf_backdrop_if_present(
-            ctx,
+        if app.session.doc.page_spaces.is_empty() {
+            crate::pdf_view::paint_doc_pdf_backdrop_if_present(
+                ctx,
+                p,
+                page_rect,
+                &app.session.doc,
+                tier_dim,
+            );
+        } else {
+            crate::pdf_view::paint_backdrop_sliced_if_present(
+                ctx,
+                p,
+                page_rect,
+                &crate::pdf_view::SlicedBackdropSpec {
+                    page_height: app.session.doc.height,
+                    spaces: &app.session.doc.page_spaces,
+                    pdfs: &app.session.doc.pdf_documents,
+                    image_templates: &app.session.doc.image_templates,
+                    pdf_backdrop: app.session.doc.pdf_backdrop,
+                    custom_image_backdrop: app.session.doc.custom_image_backdrop,
+                    rotation: app.session.doc.backdrop_rotation,
+                    max_dim: tier_dim,
+                },
+            );
+        }
+        paint_page_space_bands(
             p,
             page_rect,
-            &app.session.doc,
-            tier_dim,
+            app.session.doc.height,
+            &app.session.doc.page_spaces,
         );
     } else {
         draw_paper_template(app, p, paper_colors, page_rect, xf);
+        paint_page_space_bands(
+            p,
+            page_rect,
+            app.session.doc.height,
+            &app.session.doc.page_spaces,
+        );
     }
 }
 
@@ -17123,6 +18188,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 draw_cursor_and_tether(app, ui, &p, &resp, xf, paper_bg, &t);
             }
             render_selected_object_outline(app, &p, xf, &t);
+            paint_page_space_overlay(app, ui, &p, &resp, page_rect, xf, &t);
             crate::snap::paint_snap_guides(&p, &app.view.active_snap_guides, page_rect, xf, &t);
             render_inline_text_editor(app, ui, &p, xf, avail, &t);
             render_canvas_error_banners(app, ui.ctx(), avail, &t);
@@ -31429,5 +32495,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sticky_note_corner_resize_drag_clamps_cleanly_without_position_drift() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        let yellow = papercraft_color::Color::from_hex("#FFF3A3").expect("yellow");
+        let res = app
+            .session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "text": "Drag test",
+                    "x": 200.0,
+                    "y": 200.0,
+                    "size": 18.0,
+                    "max_width": 220.0,
+                    "sticky_note": { "color": yellow, "min_height": 220.0, "folded_corner": true }
+                }),
+            )
+            .expect("insert sticky note");
+        let idx = res["textIndex"].as_u64().expect("textIndex") as usize;
+        app.view.zoom = 1.0;
+        app.view.selected_object = Some(SelectedObject::Text(idx));
+        app.view.selected_objects = vec![SelectedObject::Text(idx)];
+        app.session.prefs.snap_to_grid = false;
+        app.session.prefs.snap_to_alignment_guides = false;
+
+        let xf = page_affine(&app);
+        let tl_screen = xf.to_screen(Point::new(200.0, 200.0));
+        let br_screen = xf.to_screen(Point::new(420.0, 420.0));
+        let pivot = [br_screen.x as f32, br_screen.y as f32];
+        let start_last = [tl_screen.x as f32, tl_screen.y as f32];
+        app.view.selection_drag = Some(crate::SelectionDragState {
+            mode: crate::SelectionDragMode::Resize {
+                pivot,
+                start_last,
+                start_bounds_page: Some([200.0, 200.0, 420.0, 420.0]),
+                snap_targets: crate::snap::AlignmentTargets::default(),
+                last_pointer: start_last,
+                applied_scale: [1.0, 1.0],
+                last_constrained: true,
+                last_bypass_snap: true,
+                sign: [-1.0, -1.0],
+                resize_x: true,
+                resize_y: true,
+                proportional: true,
+                cursor: egui::CursorIcon::ResizeNwSe,
+                record_history: true,
+            },
+            touch_id: None,
+        });
+
+        // 1. Drag well past the minimum sticky note width (96.0).
+        let over_shrunk = pos2(pivot[0] - 20.0, pivot[1] - 20.0);
+        update_selection_drag(&mut app, over_shrunk, true, false, true);
+        let clamped_item = &app.session.doc.texts[idx];
+        let cw = clamped_item.sticky_note_card_width();
+        let ch = clamped_item.sticky_note.as_ref().expect("sticky").min_height;
+        assert!((cw - papercraft_doc::MIN_STICKY_NOTE_WIDTH).abs() < 0.5);
+        assert!((clamped_item.x + f64::from(cw) - 420.0).abs() < 0.5);
+        assert!((clamped_item.y + f64::from(ch) - 420.0).abs() < 0.5);
+
+        // 2. Drag back out to 1.5x original size (stays inside page bounds); pivot stays pinned.
+        let expanded = pos2(pivot[0] - 330.0, pivot[1] - 330.0);
+        update_selection_drag(&mut app, expanded, true, false, true);
+        let expanded_item = &app.session.doc.texts[idx];
+        let ew = expanded_item.sticky_note_card_width();
+        let eh = expanded_item.sticky_note.as_ref().expect("sticky").min_height;
+        assert!((ew - 330.0).abs() < 1.0, "expected width ~330, got {ew}");
+        assert!((eh - 330.0).abs() < 1.0, "expected height ~330, got {eh}");
+        assert!((expanded_item.x + f64::from(ew) - 420.0).abs() < 0.5);
+        assert!((expanded_item.y + f64::from(eh) - 420.0).abs() < 0.5);
     }
 }

@@ -358,6 +358,9 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             app.session.is_read_only()
                 || (matches!(active_tool, ToolKind::Eraser | ToolKind::LaserPointer)
                     && !app.view.text_insert_mode
+                    && !app.view.sticky_note_insert_mode
+                    && !app.view.insert_space_mode
+                    && app.view.selected_space_index.is_none()
                     && !app.view.shape_insert_mode
                     && !app.view.text_editing)
         };
@@ -586,7 +589,23 @@ fn draw_popover_header(
 
 fn render_wildcard_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let target = app.view.color_picker.target;
-    let (title, subtitle) = if crate::toolbar::is_shape_color_context(app)
+    let (title, subtitle) = if crate::toolbar::is_page_space_color_context(app) {
+        (
+            "Space Background Color",
+            "Custom background color for inserted writing space — independent of palettes.",
+        )
+    } else if crate::toolbar::is_sticky_note_color_context(app) {
+        match app.view.sticky_note_color_target {
+            crate::StickyNoteColorTarget::Note => (
+                "Sticky Note Color",
+                "Custom background color for sticky notes — independent of palettes.",
+            ),
+            crate::StickyNoteColorTarget::Text => (
+                "Sticky Note Text Color",
+                "Custom text color inside sticky notes — independent of palettes.",
+            ),
+        }
+    } else if crate::toolbar::is_shape_color_context(app)
         && (!app.view.shape_insert_mode || target == PaletteTarget::Ink)
     {
         match app.view.shape_color_target {
@@ -2249,6 +2268,22 @@ fn apply_color_to_target(app: &mut PaperCraftApp, color: Color) {
 }
 
 fn apply_color_to_target_with_history(app: &mut PaperCraftApp, color: Color, record_history: bool) {
+    if crate::toolbar::is_page_space_color_context(app) {
+        crate::toolbar::apply_page_space_color_from_dock_with_history(
+            app,
+            color,
+            record_history,
+        );
+        return;
+    }
+    if crate::toolbar::is_sticky_note_color_context(app) {
+        crate::toolbar::apply_sticky_note_color_from_dock_with_history(
+            app,
+            color,
+            record_history,
+        );
+        return;
+    }
     if app.view.text_insert_mode || app.view.text_editing {
         crate::toolbar::apply_draft_text_color(app, color);
         return;

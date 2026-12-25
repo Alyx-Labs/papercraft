@@ -1176,8 +1176,8 @@ fn resolve_custom_image_texture(
     Some(tex_id)
 }
 
-fn paint_rotated_texture(p: &egui::Painter, rect: Rect, tex_id: egui::TextureId, rotation: u8) {
-    let uvs = match rotation % 4 {
+fn rotated_uvs(rotation: u8) -> [egui::Pos2; 4] {
+    match rotation % 4 {
         1 => [
             pos2(0.0, 1.0),
             pos2(0.0, 0.0),
@@ -1202,7 +1202,30 @@ fn paint_rotated_texture(p: &egui::Painter, rect: Rect, tex_id: egui::TextureId,
             pos2(1.0, 1.0),
             pos2(0.0, 1.0),
         ],
-    };
+    }
+}
+
+fn lerp_pos2(a: egui::Pos2, b: egui::Pos2, t: f32) -> egui::Pos2 {
+    pos2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+fn paint_rotated_texture_slice(
+    p: &egui::Painter,
+    rect: Rect,
+    tex_id: egui::TextureId,
+    rotation: u8,
+    src_v0: f32,
+    src_v1: f32,
+) {
+    let [uv_tl, uv_tr, uv_br, uv_bl] = rotated_uvs(rotation);
+    let t0 = src_v0.clamp(0.0, 1.0);
+    let t1 = src_v1.clamp(0.0, 1.0);
+    let uvs = [
+        lerp_pos2(uv_tl, uv_bl, t0),
+        lerp_pos2(uv_tr, uv_br, t0),
+        lerp_pos2(uv_tr, uv_br, t1),
+        lerp_pos2(uv_tl, uv_bl, t1),
+    ];
     let corners = [
         rect.left_top(),
         rect.right_top(),
@@ -1219,6 +1242,10 @@ fn paint_rotated_texture(p: &egui::Painter, rect: Rect, tex_id: egui::TextureId,
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
     p.with_clip_rect(rect).add(Shape::mesh(mesh));
+}
+
+fn paint_rotated_texture(p: &egui::Painter, rect: Rect, tex_id: egui::TextureId, rotation: u8) {
+    paint_rotated_texture_slice(p, rect, tex_id, rotation, 0.0, 1.0);
 }
 
 /// Chooses one of three quantized resolution tiers (`900`, `1500`, `2400`) from zoomed canvas dimensions.
@@ -1335,6 +1362,60 @@ pub(crate) fn paint_custom_template_preview_rotated(
             false
         }
     }
+}
+
+/// Parameters for painting a PDF or custom image backdrop sliced around inserted space bands.
+pub(crate) struct SlicedBackdropSpec<'a> {
+    pub page_height: u32,
+    pub spaces: &'a [papercraft_doc::PageSpaceBand],
+    pub pdfs: &'a [EmbeddedPdf],
+    pub image_templates: &'a [EmbeddedImageTemplate],
+    pub pdf_backdrop: Option<PdfPageBackdrop>,
+    pub custom_image_backdrop: Option<usize>,
+    pub rotation: u8,
+    pub max_dim: u32,
+}
+
+/// Paints a page's PDF or custom image backdrop sliced vertically around inserted space bands.
+pub(crate) fn paint_backdrop_sliced_if_present(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    page_rect: Rect,
+    spec: &SlicedBackdropSpec<'_>,
+) -> bool {
+    let tex_id = if let Some(backdrop) = spec.pdf_backdrop
+        && let Some(pdf) = spec.pdfs.get(backdrop.pdf_index)
+    {
+        resolve_backdrop_texture(ctx, pdf, backdrop.page_index, spec.max_dim)
+    } else if let Some(img_idx) = spec.custom_image_backdrop
+        && let Some(tpl) = spec.image_templates.get(img_idx)
+    {
+        resolve_custom_image_texture(ctx, tpl)
+    } else {
+        None
+    };
+    let Some(tex_id) = tex_id else {
+        return false;
+    };
+    let h = f64::from(spec.page_height.clamp(64, 8192)).max(1.0);
+    let sy = page_rect.height() / h as f32;
+    for slice in papercraft_doc::page_backdrop_slices(spec.page_height, spec.spaces) {
+        let y0 = page_rect.top() + slice.dst_y0 as f32 * sy;
+        let y1 = page_rect.top() + slice.dst_y1 as f32 * sy;
+        if y1 <= y0 + 0.01 {
+            continue;
+        }
+        let dst = Rect::from_min_max(pos2(page_rect.left(), y0), pos2(page_rect.right(), y1));
+        paint_rotated_texture_slice(
+            p,
+            dst,
+            tex_id,
+            spec.rotation % 4,
+            slice.src_v0 as f32,
+            slice.src_v1 as f32,
+        );
+    }
+    true
 }
 
 /// Paints the active document's PDF or custom image backdrop texture into `rect` when present.

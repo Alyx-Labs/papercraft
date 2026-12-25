@@ -42,6 +42,7 @@ pub enum ActiveModal {
     InfinitePresetEditor,
     SaveSticker,
     AboutLicenses,
+    CustomizeToolbar,
 }
 
 struct DialogSpec {
@@ -84,6 +85,7 @@ impl ActiveModal {
             Self::InfinitePresetEditor => 25,
             Self::SaveSticker => 23,
             Self::AboutLicenses => 26,
+            Self::CustomizeToolbar => 28,
         }
     }
 
@@ -271,6 +273,13 @@ impl ActiveModal {
                 width: 680.0,
                 min_body_height: 0.0,
             },
+            Self::CustomizeToolbar => DialogSpec {
+                icon: Icon::Settings,
+                title: "Customize Toolbar",
+                subtitle: "Choose which tools stay visible and which move to the overflow menu.",
+                width: 560.0,
+                min_body_height: 0.0,
+            },
         }
     }
 }
@@ -299,6 +308,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     app.view.ruler_drag_anchor = None;
     app.view.text_insert_mode = false;
     app.view.text_style_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     if target != ActiveModal::ConfirmDeleteNotebook {
         app.view.pending_delete_notebook = None;
     }
@@ -430,7 +440,8 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
         | ActiveModal::InfiniteTheme
-        | ActiveModal::AboutLicenses => {}
+        | ActiveModal::AboutLicenses
+        | ActiveModal::CustomizeToolbar => {}
         ActiveModal::InfinitePresetEditor => {
             crate::infinite_preset_modal::ensure_initialized_from_session(app);
         }
@@ -906,6 +917,14 @@ fn show_inner_with_motion(
             motion,
             crate::licenses_modal::render_body,
             crate::licenses_modal::render_footer,
+        ),
+        ActiveModal::CustomizeToolbar => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::toolbar_customize_modal::render_body,
+            crate::toolbar_customize_modal::render_footer,
         ),
     }
 }

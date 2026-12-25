@@ -49,6 +49,7 @@ pub mod tab_strip;
 pub mod theme;
 pub(crate) mod time_format;
 pub mod toolbar;
+pub mod toolbar_customize_modal;
 pub(crate) mod touch_drag;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub mod update_modal;
@@ -111,6 +112,14 @@ pub enum AppScreen {
     #[default]
     Home,
     Editor,
+}
+
+/// Active tab inside the Customize Toolbar modal dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolbarCustomizeTab {
+    #[default]
+    Tools,
+    Accessories,
 }
 
 /// Active section tab inside the Settings studio drawer.
@@ -314,6 +323,33 @@ pub enum ShapeColorTarget {
     #[default]
     Border,
     Fill,
+}
+
+/// Target channel when adjusting sticky note colors in the floating color dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StickyNoteColorTarget {
+    #[default]
+    Note,
+    Text,
+}
+
+/// Active drag state for inserting or resizing a horizontal [`papercraft_doc::PageSpaceBand`].
+#[derive(Clone, Copy, Debug)]
+pub enum SpaceDragState {
+    Insert {
+        split_y: f64,
+        start_pointer_y: f64,
+        current_height: f64,
+        dragged: bool,
+        touch_id: Option<egui::TouchId>,
+    },
+    Resize {
+        index: usize,
+        start_pointer_y: f64,
+        start_height: f64,
+        record_history: bool,
+        touch_id: Option<egui::TouchId>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -592,6 +628,16 @@ pub struct ViewState {
     pub text_link_draft: Option<String>,
     pub text_link_input: String,
     pub text_link_editor_open: bool,
+    pub text_sticky_note_draft: Option<papercraft_doc::StickyNoteStyle>,
+    pub sticky_note_insert_mode: bool,
+    pub sticky_note_color_draft: papercraft_color::Color,
+    pub sticky_note_size_draft: f32,
+    pub sticky_note_folded_draft: bool,
+    pub sticky_note_color_target: StickyNoteColorTarget,
+    pub insert_space_mode: bool,
+    pub insert_space_color_draft: papercraft_color::Color,
+    pub selected_space_index: Option<usize>,
+    pub space_drag: Option<SpaceDragState>,
     pub copied_text_item: Option<TextItem>,
     pub last_canvas_page_pos: Option<[f64; 2]>,
     pub text_insert_error: Option<String>,
@@ -775,6 +821,9 @@ pub struct ViewState {
     pub smoothing_popover_anchor: Option<egui::Rect>,
     pub snap_popover_open: bool,
     pub snap_popover_anchor: Option<egui::Rect>,
+    pub toolbar_overflow_popover_open: bool,
+    pub toolbar_overflow_popover_anchor: Option<egui::Rect>,
+    pub toolbar_customize_tab: ToolbarCustomizeTab,
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
@@ -862,6 +911,16 @@ impl Default for ViewState {
             text_link_draft: None,
             text_link_input: String::new(),
             text_link_editor_open: false,
+            text_sticky_note_draft: None,
+            sticky_note_insert_mode: false,
+            sticky_note_color_draft: papercraft_doc::StickyNoteStyle::default_color(),
+            sticky_note_size_draft: papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH,
+            sticky_note_folded_draft: true,
+            sticky_note_color_target: StickyNoteColorTarget::Note,
+            insert_space_mode: false,
+            insert_space_color_draft: papercraft_doc::PageSpaceBand::default_color(),
+            selected_space_index: None,
+            space_drag: None,
             copied_text_item: None,
             last_canvas_page_pos: None,
             text_insert_error: None,
@@ -1033,6 +1092,9 @@ impl Default for ViewState {
             smoothing_popover_anchor: None,
             snap_popover_open: false,
             snap_popover_anchor: None,
+            toolbar_overflow_popover_open: false,
+            toolbar_overflow_popover_anchor: None,
+            toolbar_customize_tab: ToolbarCustomizeTab::default(),
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
@@ -5113,6 +5175,7 @@ impl PaperCraftApp {
             || self.view.elements_popover_open
             || self.view.smoothing_popover_open
             || self.view.snap_popover_open
+            || self.view.toolbar_overflow_popover_open
             || self.view.text_style_open
             || self.view.text_link_editor_open;
         if !any_open {
@@ -5122,6 +5185,7 @@ impl PaperCraftApp {
         self.view.elements_popover_open = false;
         self.view.smoothing_popover_open = false;
         self.view.snap_popover_open = false;
+        self.view.toolbar_overflow_popover_open = false;
         self.view.text_style_open = false;
         self.view.text_link_editor_open = false;
         true
@@ -5143,7 +5207,8 @@ impl PaperCraftApp {
         let popover_handles_escape = self.view.color_picker.open
             || self.view.elements_popover_open
             || self.view.smoothing_popover_open
-            || self.view.snap_popover_open;
+            || self.view.snap_popover_open
+            || self.view.toolbar_overflow_popover_open;
         if popover_handles_escape && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return;
         }
@@ -5172,6 +5237,22 @@ impl PaperCraftApp {
             self.view.text_link_editor_open = false;
             self.view.text_link_draft = None;
             self.view.text_link_input.clear();
+            let _ = self
+                .session
+                .execute("tool.select", &json!({ "tool": "Select" }));
+            return true;
+        }
+        if self.view.sticky_note_insert_mode {
+            self.view.sticky_note_insert_mode = false;
+            let _ = self
+                .session
+                .execute("tool.select", &json!({ "tool": "Select" }));
+            return true;
+        }
+        if self.view.insert_space_mode || self.view.selected_space_index.is_some() {
+            self.view.insert_space_mode = false;
+            self.view.selected_space_index = None;
+            self.view.space_drag = None;
             let _ = self
                 .session
                 .execute("tool.select", &json!({ "tool": "Select" }));
@@ -5236,6 +5317,9 @@ impl PaperCraftApp {
         }
         let has_escape_target = self.view.text_editing
             || self.view.text_insert_mode
+            || self.view.sticky_note_insert_mode
+            || self.view.insert_space_mode
+            || self.view.selected_space_index.is_some()
             || self.view.shape_insert_mode
             || self.view.ruler_active;
         if i.key_pressed(egui::Key::Escape) && has_escape_target {
@@ -5434,6 +5518,7 @@ impl PaperCraftApp {
                     self.view.smoothing_popover_open = false;
                     self.view.elements_popover_open = false;
                     self.view.snap_popover_open = false;
+                    self.view.toolbar_overflow_popover_open = false;
                     color_picker::commit_palette_name_draft(self);
                     self.view.color_picker.close();
                     let _ = self
@@ -6208,6 +6293,7 @@ impl PaperCraftApp {
                 toolbar::show_elements_popover(self, ui);
                 toolbar::show_smoothing_popover(self, ui);
                 toolbar::show_snap_popover(self, ui);
+                toolbar::show_overflow_popover(self, ui);
             }
         }
         if self.view.motion.screen.rendered != self.view.screen
@@ -6343,11 +6429,17 @@ impl PaperCraftApp {
 
     fn cancel_active_editor_modes(&mut self) {
         self.view.text_insert_mode = false;
+        self.view.sticky_note_insert_mode = false;
+        self.view.insert_space_mode = false;
+        self.view.selected_space_index = None;
+        self.view.space_drag = None;
+        self.view.text_sticky_note_draft = None;
         self.view.text_style_open = false;
         self.view.text_link_editor_open = false;
         self.view.shape_insert_mode = false;
         self.view.clear_shape_drag();
         self.view.snap_popover_open = false;
+        self.view.toolbar_overflow_popover_open = false;
         self.view.ruler_drag_mode = None;
         self.view.ruler_drag_touch_id = None;
         self.view.ruler_drag_anchor = None;
@@ -7344,6 +7436,11 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
     app.view.text_link_editor_open = false;
+    app.view.text_sticky_note_draft = None;
+    app.view.sticky_note_insert_mode = false;
+    app.view.insert_space_mode = false;
+    app.view.selected_space_index = None;
+    app.view.space_drag = None;
     app.view.text_alignment_draft = papercraft_doc::TextAlignment::Left;
     app.view.text_spans_draft.clear();
     app.view.text_prev_draft.clear();
@@ -7367,6 +7464,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     app.view.color_picker.close();
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
@@ -7439,6 +7537,7 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -8366,6 +8465,11 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
     app.view.text_link_editor_open = false;
+    app.view.text_sticky_note_draft = None;
+    app.view.sticky_note_insert_mode = false;
+    app.view.insert_space_mode = false;
+    app.view.selected_space_index = None;
+    app.view.space_drag = None;
     app.view.text_alignment_draft = papercraft_doc::TextAlignment::Left;
     app.view.text_spans_draft.clear();
     app.view.text_prev_draft.clear();
@@ -8389,6 +8493,7 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -9096,6 +9201,7 @@ pub(crate) fn apply_toolbar_position(
     app.view.elements_popover_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
     app.view.color_picker.close();
 }
 

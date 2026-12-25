@@ -43,6 +43,389 @@ pub const MIN_TEXT_SIZE: f32 = 6.0;
 pub const MAX_TEXT_SIZE: f32 = 1024.0;
 /// Maximum length in characters accepted for a text hyperlink URL.
 pub const MAX_LINK_URL_CHARS: usize = 2048;
+/// Default outer card width of a newly inserted sticky note, in page points.
+pub const DEFAULT_STICKY_NOTE_WIDTH: f32 = 220.0;
+/// Default minimum outer card height of a newly inserted sticky note, in page points.
+pub const DEFAULT_STICKY_NOTE_HEIGHT: f32 = 220.0;
+/// Inner horizontal and vertical padding inside a sticky note card, in page points.
+pub const STICKY_NOTE_PADDING: f32 = 16.0;
+/// Outer corner radius for a sticky note card, in page points.
+pub const STICKY_NOTE_CORNER_RADIUS: f32 = 6.0;
+/// Minimum outer width for a sticky note card, in page points.
+pub const MIN_STICKY_NOTE_WIDTH: f32 = 96.0;
+/// Minimum outer height for a sticky note card, in page points.
+pub const MIN_STICKY_NOTE_HEIGHT: f32 = 64.0;
+/// Maximum outer height for a sticky note card, in page points.
+pub const MAX_STICKY_NOTE_HEIGHT: f32 = 2048.0;
+/// Default font size for text typed inside a sticky note, in page pixels.
+pub const DEFAULT_STICKY_NOTE_TEXT_SIZE: f32 = 18.0;
+/// Default sticky note background hex color (Sunshine Yellow).
+pub const DEFAULT_STICKY_NOTE_COLOR_HEX: &str = "#FFF08A";
+/// Default dark ink color used on light/pastel sticky notes.
+pub const DEFAULT_STICKY_NOTE_DARK_INK_HEX: &str = "#1F2328";
+/// Default light ink color used on dark custom sticky notes.
+pub const DEFAULT_STICKY_NOTE_LIGHT_INK_HEX: &str = "#F8FAFC";
+/// Quick pastel sticky note preset swatches `(hex, label)` shown in the context tray.
+pub const STICKY_NOTE_PRESET_COLORS: [(&str, &str); 9] = [
+    ("#FFB3B3", "Coral Pink"),
+    ("#FFD1A3", "Soft Peach"),
+    ("#FFF08A", "Sunshine Yellow"),
+    ("#B7F5A6", "Mint Green"),
+    ("#B5F2EA", "Aqua Cyan"),
+    ("#C7E3FF", "Sky Blue"),
+    ("#E6D4FF", "Lavender"),
+    ("#FFCFE6", "Blush Pink"),
+    ("#E4E4E2", "Mist Gray"),
+];
+
+/// Default height in page points when inserting a new horizontal space band on a single click.
+pub const DEFAULT_PAGE_SPACE_HEIGHT: f64 = 160.0;
+/// Minimum allowed height of an inserted horizontal space band in page points.
+pub const MIN_PAGE_SPACE_HEIGHT: f64 = 24.0;
+/// Maximum allowed height of a single inserted horizontal space band in page points.
+pub const MAX_PAGE_SPACE_HEIGHT: f64 = 4096.0;
+/// Maximum number of inserted horizontal space bands allowed on one page.
+pub const MAX_PAGE_SPACES_PER_PAGE: usize = 64;
+/// Default warm cream background color for newly inserted horizontal space bands.
+pub const DEFAULT_PAGE_SPACE_COLOR_HEX: &str = "#FDF6E7";
+/// Quick background color presets `(hex, label)` shown when inserting or selecting a space band.
+pub const PAGE_SPACE_PRESET_COLORS: [(&str, &str); 9] = [
+    ("#FFFFFF", "Pure White"),
+    ("#FDF6E7", "Warm Cream"),
+    ("#FFF5B8", "Soft Yellow"),
+    ("#E5F7E0", "Soft Mint"),
+    ("#E0F2FE", "Soft Sky"),
+    ("#F0E7FF", "Soft Lavender"),
+    ("#FCE7F3", "Soft Blush"),
+    ("#F1F5F9", "Cool Gray"),
+    ("#1E2430", "Dark Slate"),
+];
+
+fn default_page_space_height() -> f64 {
+    DEFAULT_PAGE_SPACE_HEIGHT
+}
+
+fn default_page_space_color() -> Color {
+    Color::from_hex(DEFAULT_PAGE_SPACE_COLOR_HEX)
+        .unwrap_or_else(|| Color::new(0.992, 0.965, 0.906, 1.0))
+}
+
+/// Horizontal writable space band inserted into any page (including PDF pages), pushing lower
+/// backdrop content and annotations downward without mutating source PDF bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageSpaceBand {
+    /// Vertical top coordinate (`y`) of the band in the expanded page coordinate space.
+    pub y: f64,
+    /// Vertical height of the band in page points.
+    #[serde(default = "default_page_space_height")]
+    pub height: f64,
+    /// Solid background color painted across the full page width inside the band.
+    #[serde(default = "default_page_space_color")]
+    pub color: Color,
+}
+
+impl Default for PageSpaceBand {
+    fn default() -> Self {
+        Self {
+            y: 0.0,
+            height: DEFAULT_PAGE_SPACE_HEIGHT,
+            color: default_page_space_color(),
+        }
+    }
+}
+
+impl PageSpaceBand {
+    /// Default warm cream color matching classic study paper space bands.
+    #[must_use]
+    pub fn default_color() -> Color {
+        default_page_space_color()
+    }
+
+    /// Sanitizes finite coordinates, bounds height, and cleans color channels.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let y = if self.y.is_finite() {
+            self.y.clamp(0.0, 8192.0)
+        } else {
+            0.0
+        };
+        let height = if self.height.is_finite() && self.height > 0.0 {
+            self.height.clamp(MIN_PAGE_SPACE_HEIGHT, MAX_PAGE_SPACE_HEIGHT)
+        } else {
+            DEFAULT_PAGE_SPACE_HEIGHT
+        };
+        let color = if self.color.r.is_finite()
+            && self.color.g.is_finite()
+            && self.color.b.is_finite()
+            && self.color.a.is_finite()
+        {
+            self.color.sanitized()
+        } else {
+            default_page_space_color()
+        };
+        Self { y, height, color }
+    }
+
+    /// Bottom vertical coordinate (`y + height`) in expanded page space.
+    #[must_use]
+    pub fn bottom(&self) -> f64 {
+        self.y + self.height
+    }
+}
+
+/// Vertical slice mapping a band of the unexpanded backdrop (`src_v0..src_v1` in `[0, 1]`)
+/// into expanded page coordinates (`dst_y0..dst_y1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackdropSlice {
+    pub dst_y0: f64,
+    pub dst_y1: f64,
+    pub src_v0: f64,
+    pub src_v1: f64,
+}
+
+/// Returns sanitized, sorted, non-overlapping space bands that leave at least `16 pt` of backdrop.
+#[must_use]
+pub fn normalize_page_spaces(spaces: &[PageSpaceBand], page_height: u32) -> Vec<PageSpaceBand> {
+    if spaces.is_empty() {
+        return Vec::new();
+    }
+    let h = f64::from(page_height.clamp(64, 8192));
+    let max_total = (h - 16.0).max(0.0);
+    let mut sorted: Vec<PageSpaceBand> = spaces
+        .iter()
+        .take(MAX_PAGE_SPACES_PER_PAGE)
+        .map(PageSpaceBand::sanitized)
+        .collect();
+    sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+
+    let mut out = Vec::with_capacity(sorted.len());
+    let mut used_h = 0.0_f64;
+    let mut prev_bottom = 0.0_f64;
+    for mut band in sorted {
+        if used_h >= max_total - 1e-6 {
+            break;
+        }
+        let max_avail_h = (max_total - used_h).min(MAX_PAGE_SPACE_HEIGHT);
+        if band.y < prev_bottom {
+            band.y = prev_bottom;
+        }
+        if band.y >= h - 1e-6 {
+            break;
+        }
+        let room_below = (h - band.y).max(0.0);
+        let eff_h = band.height.min(max_avail_h).min(room_below);
+        if eff_h < 1.0 {
+            continue;
+        }
+        band.height = eff_h;
+        prev_bottom = band.bottom();
+        used_h += eff_h;
+        out.push(band);
+    }
+    out
+}
+
+/// Computes the unexpanded original backdrop height before inserted space bands.
+#[must_use]
+pub fn page_base_height(page_height: u32, spaces: &[PageSpaceBand]) -> f64 {
+    let h = f64::from(page_height.clamp(64, 8192));
+    let normalized = normalize_page_spaces(spaces, page_height);
+    let total_space: f64 = normalized.iter().map(|b| b.height).sum();
+    (h - total_space).max(16.0)
+}
+
+/// Splits the expanded page height around `spaces` into ordered backdrop strips with normalized
+/// source V coordinates (`0.0..=1.0`) referencing the unexpanded original backdrop.
+#[must_use]
+pub fn page_backdrop_slices(page_height: u32, spaces: &[PageSpaceBand]) -> Vec<BackdropSlice> {
+    let h = f64::from(page_height.clamp(64, 8192));
+    let normalized = normalize_page_spaces(spaces, page_height);
+    if normalized.is_empty() {
+        return vec![BackdropSlice {
+            dst_y0: 0.0,
+            dst_y1: h,
+            src_v0: 0.0,
+            src_v1: 1.0,
+        }];
+    }
+    let total_space: f64 = normalized.iter().map(|b| b.height).sum();
+    let base_h = (h - total_space).max(1.0);
+    let mut slices = Vec::with_capacity(normalized.len() + 1);
+    let mut dst_cursor = 0.0_f64;
+    let mut src_cursor = 0.0_f64;
+    for band in &normalized {
+        if band.y > dst_cursor + 0.01 {
+            let seg_h = band.y - dst_cursor;
+            let src_end = (src_cursor + seg_h).min(base_h);
+            slices.push(BackdropSlice {
+                dst_y0: dst_cursor,
+                dst_y1: band.y,
+                src_v0: (src_cursor / base_h).clamp(0.0, 1.0),
+                src_v1: (src_end / base_h).clamp(0.0, 1.0),
+            });
+            src_cursor = src_end;
+        }
+        dst_cursor = band.bottom().min(h);
+    }
+    if h > dst_cursor + 0.01 {
+        slices.push(BackdropSlice {
+            dst_y0: dst_cursor,
+            dst_y1: h,
+            src_v0: (src_cursor / base_h).clamp(0.0, 1.0),
+            src_v1: 1.0,
+        });
+    }
+    slices
+}
+
+fn default_sticky_note_folded() -> bool {
+    true
+}
+
+fn default_sticky_note_min_height() -> f32 {
+    DEFAULT_STICKY_NOTE_HEIGHT
+}
+
+/// Visual card styling applied when a [`TextItem`] is rendered as a sticky note.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StickyNoteStyle {
+    /// Background fill color of the sticky note card.
+    pub color: Color,
+    /// Minimum outer card height in page points; taller text expands the card automatically.
+    #[serde(default = "default_sticky_note_min_height")]
+    pub min_height: f32,
+    /// Whether the bottom-right corner renders a classic folded paper flap.
+    #[serde(default = "default_sticky_note_folded")]
+    pub folded_corner: bool,
+}
+
+impl Default for StickyNoteStyle {
+    fn default() -> Self {
+        Self {
+            color: Self::default_color(),
+            min_height: DEFAULT_STICKY_NOTE_HEIGHT,
+            folded_corner: true,
+        }
+    }
+}
+
+impl StickyNoteStyle {
+    /// Default Sunshine Yellow sticky note background color.
+    #[must_use]
+    pub fn default_color() -> Color {
+        Color::from_hex(DEFAULT_STICKY_NOTE_COLOR_HEX)
+            .unwrap_or_else(|| Color::new(1.0, 0.941, 0.541, 1.0))
+    }
+
+    /// Creates a sticky note style with the given background color and default size/fold.
+    #[must_use]
+    pub fn with_color(color: Color) -> Self {
+        Self {
+            color,
+            min_height: DEFAULT_STICKY_NOTE_HEIGHT,
+            folded_corner: true,
+        }
+        .sanitized()
+    }
+
+    /// Sanitizes color channels and bounds minimum card height.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let color = if self.color.r.is_finite()
+            && self.color.g.is_finite()
+            && self.color.b.is_finite()
+            && self.color.a.is_finite()
+        {
+            self.color.sanitized()
+        } else {
+            Self::default_color()
+        };
+        let min_height = if self.min_height.is_finite() && self.min_height > 0.0 {
+            self.min_height
+                .clamp(MIN_STICKY_NOTE_HEIGHT, MAX_STICKY_NOTE_HEIGHT)
+        } else {
+            DEFAULT_STICKY_NOTE_HEIGHT
+        };
+        Self {
+            color,
+            min_height,
+            folded_corner: self.folded_corner,
+        }
+    }
+
+    /// Chooses crisp high-contrast ink color suitable for writing on `bg`.
+    #[must_use]
+    pub fn ideal_ink_color(bg: Color) -> Color {
+        let c = bg.sanitized();
+        let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        if lum >= 0.52 {
+            Color::from_hex(DEFAULT_STICKY_NOTE_DARK_INK_HEX)
+                .unwrap_or_else(|| Color::new(0.122, 0.137, 0.157, 1.0))
+        } else {
+            Color::from_hex(DEFAULT_STICKY_NOTE_LIGHT_INK_HEX)
+                .unwrap_or_else(|| Color::new(0.973, 0.980, 0.988, 1.0))
+        }
+    }
+
+    /// Subtle darkened outline harmonizing with the note fill color.
+    #[must_use]
+    pub fn border_color(&self) -> Color {
+        let c = self.sanitized().color;
+        Color::new(
+            (c.r * 0.80).clamp(0.0, 1.0),
+            (c.g * 0.80).clamp(0.0, 1.0),
+            (c.b * 0.80).clamp(0.0, 1.0),
+            (c.a * 0.88).clamp(0.0, 1.0),
+        )
+    }
+
+    /// Lighter underside color for the curled bottom-right corner flap.
+    #[must_use]
+    pub fn fold_flap_color(&self) -> Color {
+        let c = self.sanitized().color;
+        let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        if lum >= 0.25 {
+            Color::new(
+                (c.r + (1.0 - c.r) * 0.42).clamp(0.0, 1.0),
+                (c.g + (1.0 - c.g) * 0.42).clamp(0.0, 1.0),
+                (c.b + (1.0 - c.b) * 0.42).clamp(0.0, 1.0),
+                c.a.clamp(0.0, 1.0),
+            )
+        } else {
+            Color::new(
+                (c.r + (1.0 - c.r) * 0.22).clamp(0.0, 1.0),
+                (c.g + (1.0 - c.g) * 0.22).clamp(0.0, 1.0),
+                (c.b + (1.0 - c.b) * 0.22).clamp(0.0, 1.0),
+                c.a.clamp(0.0, 1.0),
+            )
+        }
+    }
+
+    /// Subtle shaded backing visible in the cut-off bottom-right triangle beneath the fold flap.
+    #[must_use]
+    pub fn fold_shadow_color(&self) -> Color {
+        let c = self.sanitized().color;
+        Color::new(
+            (c.r * 0.68).clamp(0.0, 1.0),
+            (c.g * 0.68).clamp(0.0, 1.0),
+            (c.b * 0.68).clamp(0.0, 1.0),
+            (c.a * 0.42).clamp(0.0, 1.0),
+        )
+    }
+
+    /// Folded bottom-right corner leg size in page points for a card of `(card_w, card_h)`.
+    #[must_use]
+    pub fn corner_fold_size(card_w: f32, card_h: f32) -> f32 {
+        let shortest = card_w.min(card_h);
+        if shortest.is_finite() {
+            (shortest * 0.14).clamp(14.0, 28.0)
+        } else {
+            22.0
+        }
+    }
+}
 
 /// A positioned block of page text entered from the keyboard.
 pub const MAX_TEXT_SPANS: usize = 256;
@@ -185,6 +568,9 @@ pub struct TextItem {
     /// Persistent page-local group membership (`0` means ungrouped).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub group_id: u64,
+    /// Optional sticky note card style (`None` renders ordinary borderless text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_note: Option<StickyNoteStyle>,
 }
 
 /// Font families available for page text.
@@ -224,6 +610,7 @@ impl Default for TextItem {
             spans: Vec::new(),
             z_order: 0,
             group_id: 0,
+            sticky_note: None,
         }
     }
 }
@@ -711,15 +1098,22 @@ impl TextItem {
             } else {
                 DEFAULT_TEXT_LETTER_SPACING
             },
-            max_width: self
-                .max_width
-                .filter(|w| w.is_finite())
-                .map(|w| w.clamp(MIN_TEXT_BOX_WIDTH, MAX_TEXT_BOX_WIDTH)),
+            max_width: {
+                let min_w = if self.sticky_note.is_some() {
+                    MIN_STICKY_NOTE_WIDTH
+                } else {
+                    MIN_TEXT_BOX_WIDTH
+                };
+                self.max_width
+                    .filter(|w| w.is_finite())
+                    .map(|w| w.clamp(min_w, MAX_TEXT_BOX_WIDTH))
+            },
             link_url: self.link_url.as_deref().and_then(sanitize_link_url),
             alignment: self.alignment,
             spans,
             z_order: self.z_order,
             group_id: self.group_id,
+            sticky_note: self.sticky_note.as_ref().map(StickyNoteStyle::sanitized),
         }
     }
 
@@ -1159,8 +1553,64 @@ impl TextItem {
             })
     }
 
+    /// Returns `true` when this text item renders inside a sticky note card.
+    #[must_use]
+    pub fn is_sticky_note(&self) -> bool {
+        self.sticky_note.is_some()
+    }
+
+    /// Returns inner text padding in page points (`0.0` for plain text items).
+    #[must_use]
+    pub fn sticky_note_padding(&self) -> f32 {
+        if self.sticky_note.is_some() {
+            STICKY_NOTE_PADDING
+        } else {
+            0.0
+        }
+    }
+
+    /// Outer card width in page points when styled as a sticky note.
+    #[must_use]
+    pub fn sticky_note_card_width(&self) -> f32 {
+        match self.max_width {
+            Some(width) if width.is_finite() => {
+                width.clamp(MIN_STICKY_NOTE_WIDTH, MAX_TEXT_BOX_WIDTH)
+            }
+            _ => DEFAULT_STICKY_NOTE_WIDTH,
+        }
+    }
+
+    /// Returns `(card_width, card_height, padding)` in page points for sticky note rendering.
+    ///
+    /// For plain text items, returns `(self.effective_max_width(page_width), content_height_page, 0.0)`.
+    #[must_use]
+    pub fn sticky_note_box_metrics(&self, page_width: u32, content_height_page: f32) -> (f32, f32, f32) {
+        let Some(ref sticky) = self.sticky_note else {
+            return (
+                self.effective_max_width(page_width),
+                content_height_page.max(0.0),
+                0.0,
+            );
+        };
+        let clean = sticky.sanitized();
+        let card_w = self.sticky_note_card_width();
+        let safe_content_h = if content_height_page.is_finite() {
+            content_height_page.max(0.0)
+        } else {
+            0.0
+        };
+        let card_h = clean
+            .min_height
+            .max(safe_content_h + STICKY_NOTE_PADDING * 2.0);
+        (card_w, card_h, STICKY_NOTE_PADDING)
+    }
+
     /// Returns the horizontal wrap width in page points for a page of `page_width`.
     pub fn effective_max_width(&self, page_width: u32) -> f32 {
+        if self.sticky_note.is_some() {
+            let card_w = self.sticky_note_card_width();
+            return (card_w - STICKY_NOTE_PADDING * 2.0).max(MIN_TEXT_BOX_WIDTH);
+        }
         match self.max_width {
             Some(width) if width.is_finite() => width.clamp(MIN_TEXT_BOX_WIDTH, MAX_TEXT_BOX_WIDTH),
             _ => text_max_page_width(page_width, self.x),
@@ -6692,6 +7142,8 @@ pub struct NotebookPage {
     pub custom_template_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_cover: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_spaces: Vec<PageSpaceBand>,
 }
 
 impl NotebookPage {
@@ -6716,6 +7168,7 @@ impl NotebookPage {
             custom_image_backdrop: None,
             custom_template_id: None,
             is_cover: false,
+            page_spaces: Vec::new(),
         }
     }
 
@@ -6833,7 +7286,7 @@ fn estimate_text_char_advance(item: &TextItem, ch: char) -> f32 {
 fn texts_out_of_bounds(texts: &[Arc<TextItem>], page_width_u32: u32, w: f64, h: f64) -> bool {
     for text in texts {
         let clean = text.sanitized();
-        if clean.text.trim().is_empty() {
+        if clean.text.trim().is_empty() && !clean.is_sticky_note() {
             continue;
         }
         if point_outside_page_bounds(clean.x, clean.y, w, h) {
@@ -6852,9 +7305,14 @@ fn texts_out_of_bounds(texts: &[Arc<TextItem>], page_width_u32: u32, w: f64, h: 
             })
             .fold(0.0_f32, f32::max)
             .min(max_w);
-        let box_w = f64::from(measured_w.max(0.0));
-        let box_h =
-            (lines.len().max(1) as f64) * f64::from(clean.size) * f64::from(clean.line_spacing);
+        let content_h =
+            (lines.len().max(1) as f32) * clean.size * clean.line_spacing;
+        let (box_w, box_h) = if clean.is_sticky_note() {
+            let (cw, ch, _pad) = clean.sticky_note_box_metrics(page_width_u32, content_h);
+            (f64::from(cw), f64::from(ch))
+        } else {
+            (f64::from(measured_w.max(0.0)), f64::from(content_h))
+        };
         let (sin, cos) = clean.angle_degrees.to_radians().sin_cos();
         for (lx, ly) in [(box_w, 0.0), (box_w, box_h), (0.0, box_h)] {
             let px = clean.x + lx * cos - ly * sin;
@@ -6897,6 +7355,7 @@ pub struct Document {
     pub custom_image_backdrop: Option<usize>,
     pub custom_template_id: Option<String>,
     pub is_cover: bool,
+    pub page_spaces: Vec<PageSpaceBand>,
     pub image_templates: Vec<EmbeddedImageTemplate>,
     pub next_stroke_id: u64,
     pub pages: Vec<NotebookPage>,
@@ -6947,6 +7406,8 @@ struct DocumentWireSer<'a> {
     custom_template_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_cover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_spaces: Option<&'a [PageSpaceBand]>,
     #[serde(skip_serializing_if = "<[EmbeddedPdf]>::is_empty")]
     pdf_documents: &'a [EmbeddedPdf],
     #[serde(skip_serializing_if = "<[EmbeddedImageTemplate]>::is_empty")]
@@ -7002,6 +7463,8 @@ struct DocumentWireDe {
     custom_template_id: Option<String>,
     #[serde(default)]
     is_cover: Option<bool>,
+    #[serde(default)]
+    page_spaces: Option<Vec<PageSpaceBand>>,
     #[serde(default)]
     pdf_documents: Vec<EmbeddedPdf>,
     #[serde(default)]
@@ -7194,6 +7657,8 @@ impl Serialize for Document {
             .then_some(self.custom_template_id.as_deref())
             .flatten();
         let is_cover = (!active_synced && self.is_cover).then_some(true);
+        let page_spaces = (!active_synced && !self.page_spaces.is_empty())
+            .then_some(self.page_spaces.as_slice());
         let clean_id = sanitize_notebook_id(&self.id);
         let wire = DocumentWireSer {
             id: &clean_id,
@@ -7220,6 +7685,7 @@ impl Serialize for Document {
             custom_image_backdrop,
             custom_template_id,
             is_cover,
+            page_spaces,
             pdf_documents: &self.pdf_documents,
             image_templates: &self.image_templates,
             next_stroke_id: self.next_stroke_id,
@@ -7246,6 +7712,7 @@ impl<'de> Deserialize<'de> for Document {
             && wire.custom_image_backdrop.is_none()
             && wire.custom_template_id.is_none()
             && wire.is_cover.is_none()
+            && wire.page_spaces.is_none()
             && !wire.pages.is_empty();
         let mut doc = Self {
             id: sanitize_notebook_id(&wire.id),
@@ -7273,6 +7740,10 @@ impl<'de> Deserialize<'de> for Document {
             custom_image_backdrop: wire.custom_image_backdrop,
             custom_template_id: wire.custom_template_id,
             is_cover: wire.is_cover.unwrap_or(false),
+            page_spaces: wire
+                .page_spaces
+                .map(|s| normalize_page_spaces(&s, wire.height))
+                .unwrap_or_default(),
             image_templates: wire.image_templates,
             next_stroke_id: wire.next_stroke_id,
             pages: wire.pages,
@@ -7329,6 +7800,7 @@ impl Document {
             custom_image_backdrop: None,
             custom_template_id: None,
             is_cover: false,
+            page_spaces: Vec::new(),
             image_templates: Vec::new(),
             next_stroke_id: 1,
             pages: vec![NotebookPage::new(w, h, template, color)],
@@ -7429,6 +7901,7 @@ impl Document {
             custom_image_backdrop: self.custom_image_backdrop,
             custom_template_id: sanitize_template_id_opt(self.custom_template_id.as_deref()),
             is_cover: self.is_cover,
+            page_spaces: normalize_page_spaces(&self.page_spaces, self.height),
         }
     }
 
@@ -7470,6 +7943,7 @@ impl Document {
             self.custom_image_backdrop = page.custom_image_backdrop;
             self.custom_template_id = page.custom_template_id;
             self.is_cover = page.is_cover;
+            self.page_spaces = normalize_page_spaces(&page.page_spaces, self.height);
         }
     }
 
@@ -8026,6 +8500,7 @@ impl Document {
             custom_image_backdrop: source.custom_image_backdrop,
             custom_template_id: source.custom_template_id,
             is_cover: false,
+            page_spaces: normalize_page_spaces(&source.page_spaces, source.height),
         };
         let insert_at = page_index.saturating_add(1).min(self.pages.len());
         self.pages.insert(insert_at, page);
@@ -8099,6 +8574,7 @@ impl Document {
             custom_image_backdrop,
             custom_template_id: sanitize_template_id_opt(source.custom_template_id.as_deref()),
             is_cover: false,
+            page_spaces: normalize_page_spaces(&source.page_spaces, source.height),
         };
         let new_idx = self.pages.len();
         self.pages.push(page);
@@ -8904,6 +9380,233 @@ impl ToolbarPosition {
     pub const fn is_vertical(self) -> bool {
         matches!(self, Self::Left | Self::Right)
     }
+}
+
+/// Customizable tool or accessory entry in the main editor toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ToolbarTool {
+    Select,
+    FountainPen,
+    BallPen,
+    BrushPen,
+    Pencil,
+    Highlighter,
+    Eraser,
+    LaserPointer,
+    Text,
+    Shapes,
+    Ruler,
+    Image,
+    Stickers,
+    StickyNote,
+    InsertSpace,
+}
+
+impl ToolbarTool {
+    /// All toolbar entries in canonical display order.
+    pub const ALL: &'static [Self] = &[
+        Self::Select,
+        Self::FountainPen,
+        Self::BallPen,
+        Self::BrushPen,
+        Self::Pencil,
+        Self::Highlighter,
+        Self::Eraser,
+        Self::LaserPointer,
+        Self::Text,
+        Self::Shapes,
+        Self::StickyNote,
+        Self::InsertSpace,
+        Self::Ruler,
+        Self::Image,
+        Self::Stickers,
+    ];
+
+    /// Primary tools rendered in the main segmented tool strip.
+    pub const PRIMARY_TOOLS: &'static [Self] = &[
+        Self::Select,
+        Self::FountainPen,
+        Self::BallPen,
+        Self::BrushPen,
+        Self::Pencil,
+        Self::Highlighter,
+        Self::Eraser,
+        Self::LaserPointer,
+        Self::Text,
+        Self::Shapes,
+    ];
+
+    /// Pen types where at least one must remain visible on the toolbar.
+    pub const PENS: &'static [Self] = &[
+        Self::FountainPen,
+        Self::BallPen,
+        Self::BrushPen,
+        Self::Pencil,
+        Self::Highlighter,
+    ];
+
+    /// Secondary accessory and insert buttons rendered after the primary tool strip.
+    pub const ACCESSORIES: &'static [Self] = &[
+        Self::StickyNote,
+        Self::InsertSpace,
+        Self::Ruler,
+        Self::Image,
+        Self::Stickers,
+    ];
+
+    #[must_use]
+    pub const fn is_locked(self) -> bool {
+        matches!(self, Self::Select)
+    }
+
+    #[must_use]
+    pub const fn is_pen(self) -> bool {
+        matches!(
+            self,
+            Self::FountainPen
+                | Self::BallPen
+                | Self::BrushPen
+                | Self::Pencil
+                | Self::Highlighter
+        )
+    }
+
+    #[must_use]
+    pub const fn is_accessory(self) -> bool {
+        matches!(
+            self,
+            Self::StickyNote
+                | Self::InsertSpace
+                | Self::Ruler
+                | Self::Image
+                | Self::Stickers
+        )
+    }
+
+    #[must_use]
+    pub const fn is_primary(self) -> bool {
+        !self.is_accessory()
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Select",
+            Self::FountainPen => "Fountain Pen",
+            Self::BallPen => "Ball Pen",
+            Self::BrushPen => "Brush Pen",
+            Self::Pencil => "Pencil",
+            Self::Highlighter => "Highlighter",
+            Self::Eraser => "Eraser",
+            Self::LaserPointer => "Laser Pointer",
+            Self::Text => "Text Box",
+            Self::Shapes => "Shapes",
+            Self::Ruler => "Ruler",
+            Self::Image => "Image",
+            Self::Stickers => "Stickers & Elements",
+            Self::StickyNote => "Sticky Note",
+            Self::InsertSpace => "Insert Space",
+        }
+    }
+
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Select => "Select, move, resize, or rotate page items with box or lasso.",
+            Self::FountainPen => "Expressive ink with smooth pressure-sensitive line taper.",
+            Self::BallPen => "Crisp, consistent ink for everyday notes and diagrams.",
+            Self::BrushPen => "Bold variable-width strokes for titles, sketches, and shading.",
+            Self::Pencil => "Textured graphite strokes with natural tilt and shading feel.",
+            Self::Highlighter => "Translucent marker strokes that keep text legible underneath.",
+            Self::Eraser => "Remove whole strokes, slice paths, or clear highlighter marks.",
+            Self::LaserPointer => "Temporary fading trail or spotlight for presenting pages.",
+            Self::Text => "Add rich text boxes, lists, links, math, and chemistry formulas.",
+            Self::Shapes => "Draw lines, boxes, ellipses, arrows, and polygons cleanly.",
+            Self::Ruler => "On-page straightedge for crisp angled lines and measurements.",
+            Self::Image => "Insert photos, scans, or SVG graphics from your device.",
+            Self::Stickers => "Stamp saved notes, diagrams, and reusable stickers.",
+            Self::StickyNote => "Drop colorful note cards for typed notes or handwritten ink.",
+            Self::InsertSpace => "Split any page or PDF horizontally to insert colored writing space.",
+        }
+    }
+
+    #[must_use]
+    fn from_serialized_name(name: &str) -> Option<Self> {
+        match name {
+            "Select" => Some(Self::Select),
+            "FountainPen" => Some(Self::FountainPen),
+            "BallPen" => Some(Self::BallPen),
+            "BrushPen" => Some(Self::BrushPen),
+            "Pencil" => Some(Self::Pencil),
+            "Highlighter" => Some(Self::Highlighter),
+            "Eraser" => Some(Self::Eraser),
+            "LaserPointer" => Some(Self::LaserPointer),
+            "Text" => Some(Self::Text),
+            "Shapes" => Some(Self::Shapes),
+            "Ruler" => Some(Self::Ruler),
+            "Image" => Some(Self::Image),
+            "Stickers" => Some(Self::Stickers),
+            "StickyNote" => Some(Self::StickyNote),
+            "InsertSpace" => Some(Self::InsertSpace),
+            _ => None,
+        }
+    }
+}
+
+/// Normalizes a hidden toolbar tool list so `Select` is never hidden, entries are deduplicated
+/// in canonical [`ToolbarTool::ALL`] order, and at least one pen type always stays visible.
+#[must_use]
+pub fn sanitize_hidden_toolbar_tools(hidden: &[ToolbarTool]) -> Vec<ToolbarTool> {
+    let mut out = Vec::new();
+    for &tool in ToolbarTool::ALL {
+        if !tool.is_locked() && hidden.contains(&tool) {
+            out.push(tool);
+        }
+    }
+    if ToolbarTool::PENS.iter().all(|pen| out.contains(pen)) {
+        out.retain(|&tool| tool != ToolbarTool::FountainPen);
+    }
+    out
+}
+
+fn deserialize_hidden_toolbar_tools<'de, D>(deserializer: D) -> Result<Vec<ToolbarTool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct HiddenToolsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for HiddenToolsVisitor {
+        type Value = Vec<ToolbarTool>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of toolbar tool identifiers")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            const MAX_SCAN_ENTRIES: usize = 256;
+            let mut parsed = Vec::with_capacity(ToolbarTool::ALL.len());
+            let mut scanned = 0usize;
+            while let Some(name) = seq.next_element::<String>()? {
+                if scanned < MAX_SCAN_ENTRIES
+                    && let Some(tool) = ToolbarTool::from_serialized_name(&name)
+                    && !parsed.contains(&tool)
+                {
+                    parsed.push(tool);
+                }
+                scanned = scanned.saturating_add(1);
+                if scanned >= MAX_SCAN_ENTRIES {
+                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                    break;
+                }
+            }
+            Ok(sanitize_hidden_toolbar_tools(&parsed))
+        }
+    }
+
+    deserializer.deserialize_seq(HiddenToolsVisitor)
 }
 
 fn default_infinite_hue_degrees() -> f32 {
@@ -10150,6 +10853,13 @@ pub struct UserStudioConfig {
     pub toolbar_auto_hide: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub dock_presets_pinned: bool,
+    /// Toolbar tools and accessories moved into the overflow menu behind the right arrow button.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_hidden_toolbar_tools"
+    )]
+    pub hidden_toolbar_tools: Vec<ToolbarTool>,
     /// Last selected stroke size for fountain, ball, brush, highlighter, and pencil tools.
     #[serde(
         default = "default_pen_sizes",
@@ -10238,6 +10948,7 @@ impl Default for UserStudioConfig {
             toolbar_position_customized: false,
             toolbar_auto_hide: false,
             dock_presets_pinned: false,
+            hidden_toolbar_tools: Vec::new(),
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
             ink_palette: Self::default_ink_palette(),
@@ -10819,6 +11530,7 @@ impl UserStudioConfig {
             toolbar_position_customized: self.toolbar_position_customized,
             toolbar_auto_hide: self.toolbar_auto_hide,
             dock_presets_pinned: self.dock_presets_pinned,
+            hidden_toolbar_tools: sanitize_hidden_toolbar_tools(&self.hidden_toolbar_tools),
             pen_sizes,
             pen_smoothings,
             ink_palette: synced_ink,
@@ -10862,6 +11574,44 @@ impl UserStudioConfig {
     #[must_use]
     pub const fn has_explicit_toolbar_position(&self) -> bool {
         self.toolbar_position_customized || !matches!(self.toolbar_position, ToolbarPosition::Top)
+    }
+
+    /// Returns the sanitized, canonically ordered list of tools moved into the overflow menu.
+    #[must_use]
+    pub fn hidden_toolbar_tools_clean(&self) -> Vec<ToolbarTool> {
+        sanitize_hidden_toolbar_tools(&self.hidden_toolbar_tools)
+    }
+
+    /// Returns `true` if `tool` is currently shown on the main toolbar instead of the overflow menu.
+    #[must_use]
+    pub fn is_toolbar_tool_visible(&self, tool: ToolbarTool) -> bool {
+        if tool.is_locked() {
+            return true;
+        }
+        let clean = self.hidden_toolbar_tools_clean();
+        !clean.contains(&tool)
+    }
+
+    /// Counts how many pen types are currently visible on the main toolbar.
+    #[must_use]
+    pub fn visible_pen_count(&self) -> usize {
+        let clean = self.hidden_toolbar_tools_clean();
+        ToolbarTool::PENS
+            .iter()
+            .filter(|pen| !clean.contains(pen))
+            .count()
+    }
+
+    /// Returns `true` when `tool` can be moved to the overflow menu without violating toolbar rules.
+    #[must_use]
+    pub fn can_hide_toolbar_tool(&self, tool: ToolbarTool) -> bool {
+        if tool.is_locked() {
+            return false;
+        }
+        if tool.is_pen() && self.is_toolbar_tool_visible(tool) {
+            return self.visible_pen_count() > 1;
+        }
+        true
     }
 }
 
@@ -13355,6 +14105,72 @@ mod tests {
     }
 
     #[test]
+    fn hidden_toolbar_tools_enforce_select_and_one_pen_and_roundtrip() {
+        let def = UserStudioConfig::default();
+        assert!(def.hidden_toolbar_tools.is_empty());
+        assert!(def.is_toolbar_tool_visible(ToolbarTool::Select));
+        assert!(!def.can_hide_toolbar_tool(ToolbarTool::Select));
+        assert_eq!(def.visible_pen_count(), ToolbarTool::PENS.len());
+
+        // Legacy payloads omit the field and keep every tool visible.
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(legacy.hidden_toolbar_tools.is_empty());
+
+        // Roundtrip valid subset in canonical order, skipping duplicates and Select.
+        let cfg = UserStudioConfig {
+            hidden_toolbar_tools: vec![
+                ToolbarTool::Stickers,
+                ToolbarTool::Select,
+                ToolbarTool::Eraser,
+                ToolbarTool::Eraser,
+                ToolbarTool::BallPen,
+            ],
+            ..UserStudioConfig::default()
+        };
+        let clean = cfg.sanitized();
+        assert_eq!(
+            clean.hidden_toolbar_tools,
+            vec![
+                ToolbarTool::BallPen,
+                ToolbarTool::Eraser,
+                ToolbarTool::Stickers
+            ]
+        );
+        let encoded = serde_json::to_string(&clean).expect("serialize hidden toolbar tools");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize hidden toolbar tools");
+        assert_eq!(decoded.hidden_toolbar_tools, clean.hidden_toolbar_tools);
+
+        // Hiding all five pens keeps FountainPen visible as the fallback.
+        let all_pens_hidden = sanitize_hidden_toolbar_tools(ToolbarTool::PENS);
+        assert!(!all_pens_hidden.contains(&ToolbarTool::FountainPen));
+        assert_eq!(all_pens_hidden.len(), ToolbarTool::PENS.len() - 1);
+
+        let one_pen_left = UserStudioConfig {
+            hidden_toolbar_tools: all_pens_hidden,
+            ..UserStudioConfig::default()
+        };
+        assert_eq!(one_pen_left.visible_pen_count(), 1);
+        assert!(one_pen_left.is_toolbar_tool_visible(ToolbarTool::FountainPen));
+        assert!(!one_pen_left.can_hide_toolbar_tool(ToolbarTool::FountainPen));
+        assert!(one_pen_left.can_hide_toolbar_tool(ToolbarTool::Eraser));
+
+        // Unknown future tool strings are ignored without failing config decode.
+        let future_json = r#"{"hidden_toolbar_tools":["FutureTool","Ruler","Select","Ruler"]}"#;
+        let future_cfg: UserStudioConfig =
+            serde_json::from_str(future_json).expect("decode with unknown future tool");
+        assert_eq!(future_cfg.hidden_toolbar_tools, vec![ToolbarTool::Ruler]);
+
+        // Corrupt non-array values return an explicit error instead of silently resetting.
+        let corrupt = serde_json::from_str::<UserStudioConfig>(r#"{"hidden_toolbar_tools":42}"#);
+        assert!(corrupt.is_err());
+
+        // Default empty list is omitted on serialization.
+        let def_json = serde_json::to_string(&def).expect("serialize default config");
+        assert!(!def_json.contains("hidden_toolbar_tools"));
+    }
+
+    #[test]
     fn out_of_bounds_detection_handles_strokes_shapes_images_and_text() {
         let mut page = NotebookPage::new(800, 1000, PaperTemplate::Blank, PaperColor::PureWhite);
         assert!(!page.has_out_of_bounds_annotations());
@@ -13472,5 +14288,120 @@ mod tests {
             ..TextItem::default()
         }));
         assert!(p_text.has_out_of_bounds_annotations());
+    }
+
+    #[test]
+    fn sticky_note_style_sanitizes_computes_metrics_and_deserializes_legacy_text() {
+        // Legacy TextItem JSON without sticky_note defaults to None.
+        let legacy_json = r#"{"text":"Legacy","x":10.0,"y":20.0,"size":24.0,"angle_degrees":0.0,"color":{"r":0.0,"g":0.0,"b":0.0,"a":1.0},"font":"Sans","line_spacing":1.2,"letter_spacing":0.0}"#;
+        let legacy: TextItem = serde_json::from_str(legacy_json).expect("legacy text decodes");
+        assert!(legacy.sticky_note.is_none());
+        assert!(!legacy.is_sticky_note());
+        assert_eq!(legacy.sticky_note_padding(), 0.0);
+
+        // Hostile NaN/Inf/out-of-range values sanitize cleanly.
+        let dirty = StickyNoteStyle {
+            color: Color::new(f32::NAN, 0.5, f32::INFINITY, -1.0),
+            min_height: f32::NEG_INFINITY,
+            folded_corner: false,
+        };
+        let clean = dirty.sanitized();
+        assert_eq!(clean.color, StickyNoteStyle::default_color());
+        assert_eq!(clean.min_height, DEFAULT_STICKY_NOTE_HEIGHT);
+        assert!(!clean.folded_corner);
+
+        let clamped_low = StickyNoteStyle {
+            min_height: 4.0,
+            ..StickyNoteStyle::default()
+        }
+        .sanitized();
+        assert_eq!(clamped_low.min_height, MIN_STICKY_NOTE_HEIGHT);
+        let clamped_high = StickyNoteStyle {
+            min_height: 99999.0,
+            ..StickyNoteStyle::default()
+        }
+        .sanitized();
+        assert_eq!(clamped_high.min_height, MAX_STICKY_NOTE_HEIGHT);
+
+        // Pastel presets pick dark ink; dark custom fills pick light ink.
+        for (hex, _) in STICKY_NOTE_PRESET_COLORS {
+            let bg = Color::from_hex(hex).expect("valid preset hex");
+            let ink = StickyNoteStyle::ideal_ink_color(bg);
+            assert!(
+                0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b < 0.25,
+                "preset {hex} should pair with dark ink"
+            );
+        }
+        let dark_bg = Color::from_hex("#182032").expect("dark hex");
+        let light_ink = StickyNoteStyle::ideal_ink_color(dark_bg);
+        assert!(0.2126 * light_ink.r + 0.7152 * light_ink.g + 0.0722 * light_ink.b > 0.85);
+
+        // Box metrics account for padding and auto-grow past min_height.
+        let note = TextItem {
+            max_width: Some(220.0),
+            sticky_note: Some(StickyNoteStyle::default()),
+            ..TextItem::default()
+        };
+        assert_eq!(note.effective_max_width(800), 220.0 - STICKY_NOTE_PADDING * 2.0);
+        assert_eq!(note.sticky_note_box_metrics(800, 40.0), (220.0, 220.0, STICKY_NOTE_PADDING));
+        assert_eq!(
+            note.sticky_note_box_metrics(800, 260.0),
+            (220.0, 260.0 + STICKY_NOTE_PADDING * 2.0, STICKY_NOTE_PADDING)
+        );
+
+        // Blank sticky note extending beyond page bounds still counts as out-of-bounds.
+        let mut page = NotebookPage::new(400, 400, PaperTemplate::Blank, PaperColor::PureWhite);
+        page.texts.push(Arc::new(TextItem {
+            text: String::new(),
+            x: 250.0,
+            y: 250.0,
+            max_width: Some(220.0),
+            sticky_note: Some(StickyNoteStyle::default()),
+            ..TextItem::default()
+        }));
+        assert!(page.has_out_of_bounds_annotations());
+        assert_eq!(
+            ToolbarTool::from_serialized_name("StickyNote"),
+            Some(ToolbarTool::StickyNote)
+        );
+    }
+
+    #[test]
+    fn page_spaces_normalize_and_slice_backdrops_accurately() {
+        let spaces = vec![
+            PageSpaceBand {
+                y: 600.0,
+                height: 150.0,
+                color: Color::from_hex("#E0F2FE").expect("sky"),
+            },
+            PageSpaceBand {
+                y: 200.0,
+                height: 100.0,
+                color: PageSpaceBand::default_color(),
+            },
+        ];
+        let clean = normalize_page_spaces(&spaces, 1250);
+        assert_eq!(clean.len(), 2);
+        assert_eq!(clean[0].y, 200.0);
+        assert_eq!(clean[1].y, 600.0);
+        assert!((page_base_height(1250, &spaces) - 1000.0).abs() < 1e-6);
+
+        let slices = page_backdrop_slices(1250, &spaces);
+        assert_eq!(slices.len(), 3);
+        assert!((slices[0].dst_y0 - 0.0).abs() < 1e-6);
+        assert!((slices[0].dst_y1 - 200.0).abs() < 1e-6);
+        assert!((slices[0].src_v1 - 0.2).abs() < 1e-6);
+        assert!((slices[1].dst_y0 - 300.0).abs() < 1e-6);
+        assert!((slices[1].dst_y1 - 600.0).abs() < 1e-6);
+        assert!((slices[1].src_v0 - 0.2).abs() < 1e-6);
+        assert!((slices[1].src_v1 - 0.5).abs() < 1e-6);
+        assert!((slices[2].dst_y0 - 750.0).abs() < 1e-6);
+        assert!((slices[2].dst_y1 - 1250.0).abs() < 1e-6);
+        assert!((slices[2].src_v0 - 0.5).abs() < 1e-6);
+        assert!((slices[2].src_v1 - 1.0).abs() < 1e-6);
+        assert_eq!(
+            ToolbarTool::from_serialized_name("InsertSpace"),
+            Some(ToolbarTool::InsertSpace)
+        );
     }
 }

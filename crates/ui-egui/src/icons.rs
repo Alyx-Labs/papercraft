@@ -111,6 +111,8 @@ pub enum Icon {
     AlignRight,
     CheckList,
     Sticker,
+    StickyNote,
+    InsertSpace,
     LaserPointer,
     GripHorizontal,
     Text,
@@ -199,6 +201,8 @@ impl Icon {
                 | Self::Ruler
                 | Self::Image
                 | Self::Sticker
+                | Self::StickyNote
+                | Self::InsertSpace
                 | Self::Equation
         )
     }
@@ -320,6 +324,8 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::AlignRight => include_str!("../assets/icons/lucide/text-align-end.svg"),
         Icon::CheckList => include_str!("../assets/icons/lucide/list-todo.svg"),
         Icon::Sticker => include_str!("../assets/icons/tools/sticker.svg"),
+        Icon::StickyNote => include_str!("../assets/icons/tools/sticky-note.svg"),
+        Icon::InsertSpace => include_str!("../assets/icons/tools/insert-space.svg"),
         Icon::LaserPointer => include_str!("../assets/icons/tools/laser-pointer.svg"),
         Icon::GripHorizontal => include_str!("../assets/icons/lucide/grip-horizontal.svg"),
         Icon::Text => include_str!("../assets/icons/tools/text.svg"),
@@ -408,6 +414,8 @@ fn icon_outline_svg(icon: Icon) -> Option<&'static str> {
         Icon::Ruler => Some(include_str!("../assets/icons/tools/outline/ruler.svg")),
         Icon::Image => Some(include_str!("../assets/icons/tools/outline/image.svg")),
         Icon::Sticker => Some(include_str!("../assets/icons/tools/outline/sticker.svg")),
+        Icon::StickyNote => Some(include_str!("../assets/icons/tools/outline/sticky-note.svg")),
+        Icon::InsertSpace => Some(include_str!("../assets/icons/tools/outline/insert-space.svg")),
         Icon::Equation => Some(include_str!("../assets/icons/tools/outline/equation.svg")),
         _ => None,
     }
@@ -4483,6 +4491,8 @@ mod tests {
         assert!(Icon::FountainPen.is_multicolor());
         assert!(Icon::Select.is_multicolor());
         assert!(Icon::Sticker.is_multicolor());
+        assert!(Icon::StickyNote.is_multicolor());
+        assert!(Icon::InsertSpace.is_multicolor());
         assert!(!Icon::Undo.is_multicolor());
         assert!(!Icon::Settings.is_multicolor());
         assert!(!Icon::HighlighterStraight.is_multicolor());
@@ -4537,6 +4547,8 @@ mod tests {
             Icon::Ruler,
             Icon::Image,
             Icon::Sticker,
+            Icon::StickyNote,
+            Icon::InsertSpace,
             Icon::Equation,
             Icon::Undo,
             Icon::Settings,
@@ -4610,6 +4622,8 @@ mod tests {
             Icon::Ruler,
             Icon::Image,
             Icon::Sticker,
+            Icon::StickyNote,
+            Icon::InsertSpace,
             Icon::Equation,
         ] {
             let color_svg = icon_svg(icon);

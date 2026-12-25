@@ -185,54 +185,7 @@ Pre-built binaries are published on [GitHub Releases (`v0.14.6-beta`)](https://g
 
 ## Features
 
-PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together in one focused workspace.
-
-<p align="center">
-  <a href="https://web.papercraft.ink/"><img src="docs/images/cover.png" alt="PaperCraft writing workspace in dark theme with page thumbnails, writing toolbar, floating color dock, handwritten notes, and interactive ruler" width="100%"></a>
-  <br>
-  <sub>The notebook workspace, with the page sidebar, writing toolbar, floating color dock, and interactive ruler. · <a href="https://web.papercraft.ink/"><b>Try it live in your browser →</b></a></sub>
-</p>
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/home.png" alt="Notebooks Library in dark theme with folders sidebar, favorites, search bar, import and package actions, and notebook cards" width="100%">
-      <br>
-      <sub>Organize notebooks into folders, star favorites, and search across your local or synced library.</sub>
-      <h3>Organize your library</h3>
-      Search notebooks, file books into folders, open <code>.pcraft</code> files or import PDFs, and return to recent pages from their cards.
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/settings.png" alt="Writing workspace with Settings Pen drawer for touch palm rejection, scribble-to-erase, and stylus button shortcuts" width="100%">
-      <br>
-      <sub>Configure palm rejection, two/three-finger gestures, scribble-to-erase, and stylus barrel-button shortcuts.</sub>
-      <h3>Tune touch, scribble erase &amp; stylus shortcuts</h3>
-      Enable stylus-only drawing with palm rejection, toggle scribble-to-erase, and customize side-button and eraser-end shortcuts for connected styluses—while adjusting per-pen percentage smoothing right from the canvas tray.
-    </td>
-  </tr>
-</table>
-
-<h3>Customize covers, page sizes, and paper templates</h3>
-
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <img src="docs/images/notebook-flow-1.png" alt="Notebook Settings Details and Cover tab with notebook title, folder assignment, tags, and hardcover cover colors" width="100%">
-      <br>
-      <sub><b>1. Details &amp; Cover:</b> Rename notebooks, assign folders, star favorites, add tags, and choose a hardcover finish or custom color.</sub>
-    </td>
-    <td width="33%" valign="top">
-      <img src="docs/images/notebook-flow-2.png" alt="Notebook Settings Size and Orientation tab with Standard, A4, US Letter, A5 Compact, 9:16 Tall, Square, and custom page dimensions" width="100%">
-      <br>
-      <sub><b>2. Size &amp; Orientation:</b> Pick Standard, A4, US Letter, A5 Compact, 9:16 Tall, Square, or custom dimensions in Portrait or Landscape.</sub>
-    </td>
-    <td width="33%" valign="top">
-      <img src="docs/images/notebook-flow-3.png" alt="Notebook Settings Paper and Templates tab with Dark Slate, Pure White, and Warm Cream sheet tints plus eleven built-in rulings and custom image or PDF templates" width="100%">
-      <br>
-      <sub><b>3. Paper &amp; Templates:</b> Combine sheet tints with 11 built-in rulings and planners, or save any image or PDF as a reusable template.</sub>
-    </td>
-  </tr>
-</table>
+PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together in one focused workspace. · <a href="https://web.papercraft.ink/"><b>Try it live in your browser →</b></a>
 
 <table>
   <tr>
@@ -250,7 +203,7 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
   <tr>
     <td width="50%" valign="top">
       <h3>Paper, PDFs, and custom templates</h3>
-      Create multi-page notebooks with reusable cover, page size/orientation, and paper presets—including ruled, grid, dotted, Cornell, isometric, music staff, planner, checklist, or custom image/PDF templates.
+      Create multi-page notebooks with customizable covers, page sizes (Standard, A4, US Letter, A5 Compact, 9:16 Tall, Square, or custom dimensions in Portrait/Landscape), and sheet tints paired with 11 built-in rulings and planners—including lined, grid, dotted, Cornell, isometric, music staff, planner, checklist, or custom image/PDF templates.
       <br><br>
       Import PDFs as annotatable notebooks or insert PDF pages directly into an existing book with a protected background layer, and export back to vector PDF while preserving original PDF vectors.
     </td>
@@ -259,6 +212,16 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
       Add rich text boxes with offline <b>LaTeX math and <code>mhchem</code> chemistry formulas</b> (rendered to vector SVG via <code>RaTeX</code>), raster/SVG images, stickers, and geometric shapes—then group objects, snap to grid or alignment guides, use freeform lasso or box selection, and copy/paste across pages.
       <br><br>
       Work across open notebook tabs, lock pages in Read-Only mode, dock or auto-hide the toolbar on any screen edge, switch between Light, Dark, and custom-colored <b>Infinite</b> studio themes, and configure pen or stylus options in the Settings drawer.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Organize your library</h3>
+      Search notebooks, file books into nested folders, star favorites, add tags, open <code>.pcraft</code> files or import PDFs, and return to recent pages from their cards.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Touch, scribble erase &amp; stylus shortcuts</h3>
+      Enable stylus-only drawing with palm rejection, use two/three-finger undo/redo gestures, toggle scribble-to-erase, and customize side-button and eraser-end shortcuts for connected styluses.
     </td>
   </tr>
 </table>

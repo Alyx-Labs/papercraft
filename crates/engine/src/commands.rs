@@ -31,10 +31,11 @@ use papercraft_doc::{
     PaperTemplate, PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve,
     PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
     StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
-    StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme,
-    UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
+    StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, ToolbarTool,
+    UiTheme, UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
     folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
-    sanitize_infinite_preset_name, sanitize_library_folders, sanitize_link_url,
+    sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name, sanitize_library_folders,
+    sanitize_link_url,
     sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name,
     sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id, sanitize_preset_name,
     sanitize_template_id,
@@ -475,6 +476,26 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Toggle a checkbox paragraph inside a text box between unchecked and checked",
     },
     CommandSpec {
+        id: "space.insert",
+        label: "Insert Space Band",
+        description: "Split the active page horizontally and insert colored blank writing space",
+    },
+    CommandSpec {
+        id: "space.resize",
+        label: "Resize Space Band",
+        description: "Expand or shrink an inserted space band and shift lower content accordingly",
+    },
+    CommandSpec {
+        id: "space.setColor",
+        label: "Change Space Band Color",
+        description: "Change the background color of an inserted horizontal space band",
+    },
+    CommandSpec {
+        id: "space.remove",
+        label: "Remove Space Band",
+        description: "Delete an inserted space band and pull lower page content back upward",
+    },
+    CommandSpec {
         id: "selection.copy",
         label: "Copy or Cut Selection",
         description: "Copy or cut any selected strokes, shapes, text boxes, and images to the workspace clipboard",
@@ -562,7 +583,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "theme.set",
         label: "Set UI Theme, Infinite Tint, Scale, Contrast, Toolbar & Dock Preferences",
-        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock or auto-hide the toolbar on any screen edge, or pin floating dock presets open",
+        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock or auto-hide the toolbar on any screen edge, customize visible toolbar tools, or pin floating dock presets open",
     },
     CommandSpec {
         id: "theme.saveInfinitePreset",
@@ -740,6 +761,8 @@ struct InsertTextParams {
     spans: Option<Vec<TextSpan>>,
     #[serde(default)]
     replace_image_index: Option<usize>,
+    #[serde(default)]
+    sticky_note: Option<papercraft_doc::StickyNoteStyle>,
 }
 
 #[derive(Deserialize)]
@@ -767,6 +790,10 @@ struct UpdateTextParams {
     alignment: Option<TextAlignment>,
     #[serde(default)]
     spans: Option<Vec<TextSpan>>,
+    #[serde(default)]
+    sticky_note: Option<papercraft_doc::StickyNoteStyle>,
+    #[serde(default)]
+    clear_sticky_note: Option<bool>,
     #[serde(default)]
     record_history: Option<bool>,
 }
@@ -1175,6 +1202,8 @@ struct SetThemeParams {
     toolbar_auto_hide: Option<bool>,
     #[serde(default)]
     dock_presets_pinned: Option<bool>,
+    #[serde(default)]
+    hidden_toolbar_tools: Option<Vec<ToolbarTool>>,
     persist: Option<bool>,
 }
 
@@ -1581,6 +1610,10 @@ fn is_active_doc_edit_command(id: &str) -> bool {
             | "page.applyTemplateAll"
             | "page.batchDuplicate"
             | "page.batchRemove"
+            | "space.insert"
+            | "space.resize"
+            | "space.setColor"
+            | "space.remove"
     )
 }
 
@@ -1610,6 +1643,10 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
         "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
         "text.toggleCheckbox" => cmd_text_toggle_checkbox(session, id, params),
+        "space.insert" => cmd_space_insert(session, id, params),
+        "space.resize" => cmd_space_resize(session, id, params),
+        "space.setColor" => cmd_space_set_color(session, id, params),
+        "space.remove" => cmd_space_remove(session, id, params),
         "selection.copy" => cmd_selection_copy(session, id, params),
         "selection.paste" => cmd_selection_paste(session, id, params),
         "selection.duplicate" => cmd_selection_duplicate(session, id, params),
@@ -1869,6 +1906,325 @@ fn cmd_stroke_draw(session: &mut Session, id: &str, params: &Value) -> Result<Va
     Ok(json!({ "strokeId": stroke_id.0, "pointCount": point_count }))
 }
 
+#[derive(Deserialize)]
+struct InsertSpaceParams {
+    y: f64,
+    #[serde(default)]
+    height: Option<f64>,
+    #[serde(default)]
+    color: Option<Color>,
+}
+
+#[derive(Deserialize)]
+struct ResizeSpaceParams {
+    index: usize,
+    height: f64,
+    #[serde(default)]
+    record_history: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SetSpaceColorParams {
+    index: usize,
+    color: Color,
+    #[serde(default)]
+    record_history: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RemoveSpaceParams {
+    index: usize,
+}
+
+fn color_is_finite(c: Color) -> bool {
+    c.r.is_finite() && c.g.is_finite() && c.b.is_finite() && c.a.is_finite()
+}
+
+fn shift_page_elements_vertically(doc: &mut Document, split_y: f64, delta_y: f64) {
+    if delta_y.abs() <= 1e-6 {
+        return;
+    }
+    for stroke_arc in &mut doc.strokes {
+        let mid_y = stroke_arc.bounds.y + stroke_arc.bounds.h * 0.5;
+        if mid_y < split_y {
+            continue;
+        }
+        let mut s = (**stroke_arc).clone();
+        let raw: Vec<_> = s
+            .raw_points
+            .iter()
+            .map(|pt| {
+                let mut next = *pt;
+                next.y += delta_y;
+                next
+            })
+            .collect();
+        let smoothed: Vec<_> = s
+            .smoothed_points
+            .iter()
+            .map(|pt| {
+                let mut next = *pt;
+                next.y += delta_y;
+                next
+            })
+            .collect();
+        s.raw_points = Arc::new(raw);
+        s.smoothed_points = Arc::new(smoothed);
+        s.bounds = papercraft_doc::compute_stroke_bounds(&s.smoothed_points, s.pen.size);
+        *stroke_arc = Arc::new(s);
+    }
+    for shape_arc in &mut doc.shapes {
+        let mid_y = (shape_arc.y1 + shape_arc.y2) * 0.5;
+        if mid_y < split_y {
+            continue;
+        }
+        let mut sh = (**shape_arc).clone();
+        sh.y1 += delta_y;
+        sh.y2 += delta_y;
+        for pt in &mut sh.points {
+            pt.y += delta_y;
+        }
+        *shape_arc = Arc::new(sh.sanitized());
+    }
+    for text_arc in &mut doc.texts {
+        if text_arc.y < split_y {
+            continue;
+        }
+        let mut tx = (**text_arc).clone();
+        tx.y += delta_y;
+        *text_arc = Arc::new(tx.sanitized());
+    }
+    for img_arc in &mut doc.images {
+        let mid_y = img_arc.y + img_arc.height * 0.5;
+        if mid_y < split_y {
+            continue;
+        }
+        let mut im = (**img_arc).clone();
+        im.y += delta_y;
+        *img_arc = Arc::new(im.sanitized());
+    }
+}
+
+fn cmd_space_insert(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: InsertSpaceParams = parse_params(id, params)?;
+    if !p.y.is_finite() {
+        return Err(invalid(id, "space split coordinate must be finite"));
+    }
+    if p.height.is_some_and(|h| !h.is_finite()) {
+        return Err(invalid(id, "space height must be finite"));
+    }
+    if p.color.is_some_and(|c| !color_is_finite(c)) {
+        return Err(invalid(id, "space color channels must be finite"));
+    }
+    if session.doc.is_cover {
+        return Err(invalid(id, "cannot insert space on the notebook cover page"));
+    }
+    if session.doc.page_spaces.len() >= papercraft_doc::MAX_PAGE_SPACES_PER_PAGE {
+        return Err(invalid(id, "maximum number of space bands reached on this page"));
+    }
+    let old_h = f64::from(session.doc.height.clamp(64, 8192));
+    let max_add = (8192.0 - old_h).max(0.0);
+    if max_add < papercraft_doc::MIN_PAGE_SPACE_HEIGHT {
+        return Err(invalid(
+            id,
+            "active page is already at the maximum vertical height",
+        ));
+    }
+    let desired_h = p
+        .height
+        .unwrap_or(papercraft_doc::DEFAULT_PAGE_SPACE_HEIGHT)
+        .clamp(
+            papercraft_doc::MIN_PAGE_SPACE_HEIGHT,
+            papercraft_doc::MAX_PAGE_SPACE_HEIGHT,
+        )
+        .min(max_add);
+    let delta = desired_h.round().clamp(papercraft_doc::MIN_PAGE_SPACE_HEIGHT, max_add);
+    let split_y = p.y.clamp(0.0, old_h);
+    let color = p
+        .color
+        .unwrap_or_else(papercraft_doc::PageSpaceBand::default_color)
+        .sanitized();
+
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    let mut existing = papercraft_doc::normalize_page_spaces(&next.page_spaces, next.height);
+    // Avoid splitting inside an existing space band by snapping split to its nearest edge.
+    let split_y = existing
+        .iter()
+        .find(|b| split_y > b.y && split_y < b.bottom())
+        .map_or(split_y, |b| {
+            if split_y - b.y < b.bottom() - split_y {
+                b.y
+            } else {
+                b.bottom()
+            }
+        });
+    for band in &mut existing {
+        if band.y >= split_y - 0.5 {
+            band.y += delta;
+        }
+    }
+    let new_band = papercraft_doc::PageSpaceBand {
+        y: split_y,
+        height: delta,
+        color,
+    }
+    .sanitized();
+    existing.push(new_band.clone());
+    next.height = (old_h + delta).round().clamp(64.0, 8192.0) as u32;
+    next.page_spaces = papercraft_doc::normalize_page_spaces(&existing, next.height);
+    shift_page_elements_vertically(&mut next, split_y, delta);
+    let space_index = next
+        .page_spaces
+        .iter()
+        .position(|b| (b.y - split_y).abs() < 1.0 && (b.height - delta).abs() < 1.0)
+        .unwrap_or_else(|| next.page_spaces.len().saturating_sub(1));
+    next.sync_active_to_pages();
+    session.history.record("Insert Space", before);
+    let page_height = next.height;
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({
+        "spaceIndex": space_index,
+        "height": delta,
+        "pageHeight": page_height,
+    }))
+}
+
+fn cmd_space_resize(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ResizeSpaceParams = parse_params(id, params)?;
+    if !p.height.is_finite() {
+        return Err(invalid(id, "space height must be finite"));
+    }
+    let existing =
+        papercraft_doc::normalize_page_spaces(&session.doc.page_spaces, session.doc.height);
+    let Some(target) = existing.get(p.index).cloned() else {
+        return Err(invalid(id, "space band does not exist on the active page"));
+    };
+    let old_h = target.height;
+    let old_bottom = target.bottom();
+    let old_page_h = f64::from(session.doc.height.clamp(64, 8192));
+    let max_new_h = (old_h + (8192.0 - old_page_h)).min(papercraft_doc::MAX_PAGE_SPACE_HEIGHT);
+    let new_h = p
+        .height
+        .round()
+        .clamp(papercraft_doc::MIN_PAGE_SPACE_HEIGHT, max_new_h.max(papercraft_doc::MIN_PAGE_SPACE_HEIGHT));
+    let delta = new_h - old_h;
+    if delta.abs() <= 0.01 {
+        return Ok(json!({
+            "spaceIndex": p.index,
+            "height": old_h,
+            "pageHeight": session.doc.height,
+        }));
+    }
+
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    let mut bands = existing;
+    if let Some(slot) = bands.get_mut(p.index) {
+        slot.height = new_h;
+    }
+    for (i, band) in bands.iter_mut().enumerate() {
+        if i > p.index {
+            band.y += delta;
+        }
+    }
+    next.height = (old_page_h + delta).round().clamp(64.0, 8192.0) as u32;
+    next.page_spaces = papercraft_doc::normalize_page_spaces(&bands, next.height);
+    shift_page_elements_vertically(&mut next, old_bottom - 0.5, delta);
+    next.sync_active_to_pages();
+    if p.record_history.unwrap_or(true) {
+        session.history.record("Resize Space", before);
+    }
+    let page_height = next.height;
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({
+        "spaceIndex": p.index,
+        "height": new_h,
+        "pageHeight": page_height,
+    }))
+}
+
+fn cmd_space_set_color(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetSpaceColorParams = parse_params(id, params)?;
+    if !color_is_finite(p.color) {
+        return Err(invalid(id, "space color channels must be finite"));
+    }
+    let mut bands =
+        papercraft_doc::normalize_page_spaces(&session.doc.page_spaces, session.doc.height);
+    if p.index >= bands.len() {
+        return Err(invalid(id, "space band does not exist on the active page"));
+    }
+    let clean_color = p.color.sanitized();
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    if let Some(slot) = bands.get_mut(p.index) {
+        slot.color = clean_color;
+    }
+    next.page_spaces = bands;
+    next.sync_active_to_pages();
+    if p.record_history.unwrap_or(true) {
+        session.history.record("Change Space Color", before);
+    }
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({ "spaceIndex": p.index }))
+}
+
+fn cmd_space_remove(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: RemoveSpaceParams = parse_params(id, params)?;
+    let mut bands =
+        papercraft_doc::normalize_page_spaces(&session.doc.page_spaces, session.doc.height);
+    if p.index >= bands.len() {
+        return Err(invalid(id, "space band does not exist on the active page"));
+    }
+    let removed = bands.remove(p.index);
+    let old_page_h = f64::from(session.doc.height.clamp(64, 8192));
+    let delta = -removed.height;
+    let old_bottom = removed.bottom();
+
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    for (i, band) in bands.iter_mut().enumerate() {
+        if i >= p.index {
+            band.y = (band.y + delta).max(0.0);
+        }
+    }
+    next.height = (old_page_h + delta).round().clamp(64.0, 8192.0) as u32;
+    next.page_spaces = papercraft_doc::normalize_page_spaces(&bands, next.height);
+    shift_page_elements_vertically(&mut next, old_bottom - 0.5, delta);
+    next.sync_active_to_pages();
+    session.history.record("Remove Space", before);
+    let page_height = next.height;
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({
+        "removedIndex": p.index,
+        "pageHeight": page_height,
+    }))
+}
+
 fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: InsertTextParams = parse_params(id, params)?;
     if !p.x.is_finite() || !p.y.is_finite() {
@@ -1889,6 +2245,19 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
     if p.angle_degrees.is_some_and(|a| !a.is_finite()) {
         return Err(invalid(id, "text angle must be finite"));
     }
+    if let Some(ref sticky) = p.sticky_note
+        && (!sticky.color.r.is_finite()
+            || !sticky.color.g.is_finite()
+            || !sticky.color.b.is_finite()
+            || !sticky.color.a.is_finite()
+            || !sticky.min_height.is_finite())
+    {
+        return Err(invalid(
+            id,
+            "sticky note color and min_height must be finite",
+        ));
+    }
+    let clean_sticky = p.sticky_note.as_ref().map(papercraft_doc::StickyNoteStyle::sanitized);
     let link_url = match p.link_url.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             Some(sanitize_link_url(raw).ok_or_else(|| invalid(id, "invalid link URL"))?)
@@ -1898,25 +2267,38 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
     if p.text.chars().count() > MAX_TEXT_CHARS {
         return Err(invalid(id, "text exceeds the maximum character limit"));
     }
+    let default_size = if clean_sticky.is_some() {
+        papercraft_doc::DEFAULT_STICKY_NOTE_TEXT_SIZE
+    } else {
+        24.0
+    };
+    let default_color = clean_sticky
+        .as_ref()
+        .map(|s| papercraft_doc::StickyNoteStyle::ideal_ink_color(s.color))
+        .unwrap_or_else(|| session.active_pen().color);
+    let default_max_width = clean_sticky
+        .as_ref()
+        .map(|_| papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH);
     let mut item = TextItem {
         text: p.text,
         x: p.x,
         y: p.y,
-        size: p.size.unwrap_or(24.0),
+        size: p.size.unwrap_or(default_size),
         angle_degrees: p.angle_degrees.unwrap_or(0.0),
-        color: p.color.unwrap_or_else(|| session.active_pen().color),
+        color: p.color.unwrap_or(default_color),
         font: p.font.unwrap_or_default(),
         line_spacing: p.line_spacing.unwrap_or(DEFAULT_TEXT_LINE_SPACING),
         letter_spacing: p.letter_spacing.unwrap_or(DEFAULT_TEXT_LETTER_SPACING),
-        max_width: p.max_width,
+        max_width: p.max_width.or(default_max_width),
         link_url,
         alignment: p.alignment.unwrap_or_default(),
         spans: p.spans.unwrap_or_default(),
         z_order: 0,
         group_id: 0,
+        sticky_note: clean_sticky,
     }
     .sanitized();
-    if item.text.trim().is_empty() {
+    if item.text.trim().is_empty() && !item.is_sticky_note() {
         return Err(invalid(id, "text must not be empty"));
     }
     if session.doc.texts.len() >= MAX_PAGE_TEXT_ITEMS {
@@ -1950,11 +2332,14 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
     } else {
         item.z_order = next.alloc_z_order();
     }
+    let is_sticky = item.is_sticky_note();
     next.texts.push(Arc::new(item));
     next.sync_active_to_pages();
     let text_count = next.texts.len();
     let history_label = if p.replace_image_index.is_some() {
         "Edit Equation as Text"
+    } else if is_sticky {
+        "Insert Sticky Note"
     } else {
         "Insert Text"
     };
@@ -1992,11 +2377,28 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     if p.max_width.is_some_and(|v| !v.is_finite()) {
         return Err(invalid(id, "text max width must be finite"));
     }
+    if let Some(ref sticky) = p.sticky_note
+        && (!sticky.color.r.is_finite()
+            || !sticky.color.g.is_finite()
+            || !sticky.color.b.is_finite()
+            || !sticky.color.a.is_finite()
+            || !sticky.min_height.is_finite())
+    {
+        return Err(invalid(
+            id,
+            "sticky note color and min_height must be finite",
+        ));
+    }
+    let will_be_sticky = if p.clear_sticky_note.unwrap_or(false) {
+        false
+    } else {
+        p.sticky_note.is_some() || current.is_sticky_note()
+    };
     if let Some(text) = &p.text {
         if text.chars().count() > MAX_TEXT_CHARS {
             return Err(invalid(id, "text exceeds the maximum character limit"));
         }
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && !will_be_sticky {
             return Err(invalid(id, "text must not be empty"));
         }
         let other_chars = session
@@ -2056,6 +2458,11 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     if let Some(alignment) = p.alignment {
         item.alignment = alignment;
     }
+    if p.clear_sticky_note.unwrap_or(false) {
+        item.sticky_note = None;
+    } else if let Some(sticky) = p.sticky_note {
+        item.sticky_note = Some(sticky.sanitized());
+    }
     if let Some(spans) = p.spans {
         item.spans = spans;
     } else {
@@ -2077,10 +2484,18 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     let Some(target) = next.texts.get_mut(p.index) else {
         return Err(invalid(id, "text item does not exist on the active page"));
     };
+    let is_sticky = item.is_sticky_note() || current.is_sticky_note();
     *target = Arc::new(item);
     next.sync_active_to_pages();
     if p.record_history.unwrap_or(true) {
-        session.history.record("Edit Text", before);
+        session.history.record(
+            if is_sticky {
+                "Edit Sticky Note"
+            } else {
+                "Edit Text"
+            },
+            before,
+        );
     }
     session.doc = Arc::new(next);
     session.mark_active_dirty();
@@ -2919,6 +3334,230 @@ fn transform_point(
     )
 }
 
+struct SelectionTransformSpec {
+    pivot: Point,
+    translation: Point,
+    scale_x: f64,
+    scale_y: f64,
+    is_uniform_scale: bool,
+    rotation_degrees: f64,
+    angle_radians: f64,
+    object_count: usize,
+}
+
+fn scale_span_sizes(item: &mut TextItem, factor: f64) {
+    let min_s = f64::from(MIN_TEXT_SIZE);
+    let max_s = f64::from(MAX_TEXT_SIZE);
+    for span in &mut item.spans {
+        if let Some(span_size) = span.size {
+            span.size = Some((f64::from(span_size) * factor).clamp(min_s, max_s) as f32);
+        }
+    }
+}
+
+fn transform_text_target(item: &mut TextItem, tf: &SelectionTransformSpec) {
+    let scale_changed = (tf.scale_x - 1.0).abs() > 1e-6 || (tf.scale_y - 1.0).abs() > 1e-6;
+    if item.sticky_note.is_some() {
+        let min_w = f64::from(papercraft_doc::MIN_STICKY_NOTE_WIDTH);
+        let max_w = f64::from(papercraft_doc::MAX_TEXT_BOX_WIDTH);
+        let min_h = f64::from(papercraft_doc::MIN_STICKY_NOTE_HEIGHT);
+        let max_h = f64::from(papercraft_doc::MAX_STICKY_NOTE_HEIGHT);
+        let min_sz = f64::from(MIN_TEXT_SIZE);
+        let max_sz = f64::from(MAX_TEXT_SIZE);
+        let old_w = f64::from(item.sticky_note_card_width()).max(1.0);
+        let old_h = item
+            .sticky_note
+            .as_ref()
+            .map_or(f64::from(papercraft_doc::DEFAULT_STICKY_NOTE_HEIGHT), |s| {
+                f64::from(s.sanitized().min_height)
+            })
+            .max(1.0);
+        let old_size = f64::from(item.size).max(1.0);
+
+        if tf.is_uniform_scale && scale_changed {
+            let min_s = (min_w / old_w).max(min_h / old_h).max(min_sz / old_size);
+            let max_s = (max_w / old_w).min(max_h / old_h).min(max_sz / old_size);
+            let eff_s = if min_s <= max_s {
+                tf.scale_x.clamp(min_s, max_s)
+            } else {
+                1.0
+            };
+            let (ax, ay) = if tf.object_count == 1 {
+                (eff_s, eff_s)
+            } else {
+                (tf.scale_x, tf.scale_y)
+            };
+            let anchor = transform_point(
+                Point::new(item.x, item.y),
+                tf.pivot,
+                tf.translation,
+                ax,
+                ay,
+                tf.angle_radians,
+            );
+            item.x = anchor.x;
+            item.y = anchor.y;
+            item.size = (old_size * eff_s).clamp(min_sz, max_sz) as f32;
+            scale_span_sizes(item, eff_s);
+            item.max_width = Some((old_w * eff_s).clamp(min_w, max_w) as f32);
+            if let Some(ref mut sticky) = item.sticky_note {
+                sticky.min_height = (old_h * eff_s).clamp(min_h, max_h) as f32;
+            }
+        } else if scale_changed {
+            let new_w = (old_w * tf.scale_x).clamp(min_w, max_w);
+            let new_h = (old_h * tf.scale_y).clamp(min_h, max_h);
+            let (ax, ay) = if tf.object_count == 1 && item.angle_degrees.abs() <= 1e-6 {
+                (new_w / old_w, new_h / old_h)
+            } else {
+                (tf.scale_x, tf.scale_y)
+            };
+            let anchor = transform_point(
+                Point::new(item.x, item.y),
+                tf.pivot,
+                tf.translation,
+                ax,
+                ay,
+                tf.angle_radians,
+            );
+            item.x = anchor.x;
+            item.y = anchor.y;
+            if (tf.scale_x - 1.0).abs() > 1e-6 {
+                item.max_width = Some(new_w as f32);
+            }
+            if (tf.scale_y - 1.0).abs() > 1e-6
+                && let Some(ref mut sticky) = item.sticky_note
+            {
+                sticky.min_height = new_h as f32;
+            }
+        } else {
+            let anchor = transform_point(
+                Point::new(item.x, item.y),
+                tf.pivot,
+                tf.translation,
+                1.0,
+                1.0,
+                tf.angle_radians,
+            );
+            item.x = anchor.x;
+            item.y = anchor.y;
+        }
+        item.angle_degrees += tf.rotation_degrees;
+        return;
+    }
+
+    if tf.is_uniform_scale && scale_changed {
+        let old_size = f64::from(item.size);
+        let new_size =
+            (old_size * tf.scale_x).clamp(f64::from(MIN_TEXT_SIZE), f64::from(MAX_TEXT_SIZE));
+        let size_scale = if old_size > f64::EPSILON {
+            new_size / old_size
+        } else {
+            tf.scale_x
+        };
+        let (ax, ay) = if tf.object_count == 1 {
+            (size_scale, size_scale)
+        } else {
+            (tf.scale_x, tf.scale_y)
+        };
+        let anchor = transform_point(
+            Point::new(item.x, item.y),
+            tf.pivot,
+            tf.translation,
+            ax,
+            ay,
+            tf.angle_radians,
+        );
+        item.x = anchor.x;
+        item.y = anchor.y;
+        item.size = new_size as f32;
+        scale_span_sizes(item, size_scale);
+        item.max_width = item
+            .max_width
+            .map(|width| (f64::from(width) * size_scale) as f32);
+    } else {
+        let anchor = transform_point(
+            Point::new(item.x, item.y),
+            tf.pivot,
+            tf.translation,
+            tf.scale_x,
+            tf.scale_y,
+            tf.angle_radians,
+        );
+        item.x = anchor.x;
+        item.y = anchor.y;
+        if (tf.scale_x - 1.0).abs() > 1e-6 {
+            item.max_width = item
+                .max_width
+                .map(|width| (f64::from(width) * tf.scale_x) as f32);
+        }
+    }
+    item.angle_degrees += tf.rotation_degrees;
+}
+
+fn transform_image_target(image: &mut PageImage, tf: &SelectionTransformSpec) {
+    let old_w = image.width.clamp(8.0, 8192.0);
+    let old_h = image.height.clamp(8.0, 8192.0);
+    if tf.object_count == 1 && tf.is_uniform_scale && tf.angle_radians.abs() <= 1e-9 {
+        let min_s = (8.0 / old_w).max(8.0 / old_h);
+        let max_s = (8192.0 / old_w).min(8192.0 / old_h);
+        let eff_s = if min_s <= max_s {
+            tf.scale_x.clamp(min_s, max_s)
+        } else {
+            1.0
+        };
+        let transformed_center = transform_point(
+            image.center(),
+            tf.pivot,
+            tf.translation,
+            eff_s,
+            eff_s,
+            tf.angle_radians,
+        );
+        image.width = (old_w * eff_s).clamp(8.0, 8192.0);
+        image.height = (old_h * eff_s).clamp(8.0, 8192.0);
+        image.x = transformed_center.x - image.width * 0.5;
+        image.y = transformed_center.y - image.height * 0.5;
+    } else if tf.object_count == 1
+        && !tf.is_uniform_scale
+        && image.angle_degrees.abs() <= 1e-6
+        && tf.angle_radians.abs() <= 1e-9
+    {
+        let new_w = (old_w * tf.scale_x).clamp(8.0, 8192.0);
+        let new_h = (old_h * tf.scale_y).clamp(8.0, 8192.0);
+        let ax = new_w / old_w;
+        let ay = new_h / old_h;
+        let transformed_center = transform_point(
+            image.center(),
+            tf.pivot,
+            tf.translation,
+            ax,
+            ay,
+            tf.angle_radians,
+        );
+        image.width = new_w;
+        image.height = new_h;
+        image.x = transformed_center.x - image.width * 0.5;
+        image.y = transformed_center.y - image.height * 0.5;
+    } else {
+        let transformed_center = transform_point(
+            image.center(),
+            tf.pivot,
+            tf.translation,
+            tf.scale_x,
+            tf.scale_y,
+            tf.angle_radians,
+        );
+        let (sin, cos) = image.angle_degrees.to_radians().sin_cos();
+        let local_scale_x = (tf.scale_x * cos).hypot(tf.scale_y * sin);
+        let local_scale_y = (tf.scale_x * sin).hypot(tf.scale_y * cos);
+        image.width = (image.width * local_scale_x).clamp(8.0, 8192.0);
+        image.height = (image.height * local_scale_y).clamp(8.0, 8192.0);
+        image.x = transformed_center.x - image.width * 0.5;
+        image.y = transformed_center.y - image.height * 0.5;
+    }
+    image.angle_degrees += tf.rotation_degrees;
+}
+
 fn cmd_transform_selection(
     session: &mut Session,
     id: &str,
@@ -2993,6 +3632,16 @@ fn cmd_transform_selection(
     let rotation_degrees = p.rotation_degrees.rem_euclid(360.0);
     let angle_radians = rotation_degrees.to_radians();
     let object_count = p.targets.len();
+    let tf = SelectionTransformSpec {
+        pivot,
+        translation,
+        scale_x,
+        scale_y,
+        is_uniform_scale,
+        rotation_degrees,
+        angle_radians,
+        object_count,
+    };
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
     for target in p.targets {
@@ -3081,35 +3730,7 @@ fn cmd_transform_selection(
                     return Err(invalid(id, "text item does not exist on the active page"));
                 };
                 let mut item = current.as_ref().clone();
-                let anchor = transform_point(
-                    Point::new(item.x, item.y),
-                    pivot,
-                    translation,
-                    scale_x,
-                    scale_y,
-                    angle_radians,
-                );
-                item.x = anchor.x;
-                item.y = anchor.y;
-                if is_uniform_scale {
-                    let old_size = f64::from(item.size);
-                    let new_size = (old_size * scale_x)
-                        .clamp(f64::from(MIN_TEXT_SIZE), f64::from(MAX_TEXT_SIZE));
-                    let size_scale = if old_size > f64::EPSILON {
-                        new_size / old_size
-                    } else {
-                        scale_x
-                    };
-                    item.size = new_size as f32;
-                    item.max_width = item
-                        .max_width
-                        .map(|width| (f64::from(width) * size_scale) as f32);
-                } else if (scale_x - 1.0).abs() > 1e-6 {
-                    item.max_width = item
-                        .max_width
-                        .map(|width| (f64::from(width) * scale_x) as f32);
-                }
-                item.angle_degrees += rotation_degrees;
+                transform_text_target(&mut item, &tf);
                 if let Some(target) = next.texts.get_mut(index) {
                     *target = Arc::new(item.sanitized());
                 }
@@ -3119,22 +3740,7 @@ fn cmd_transform_selection(
                     return Err(invalid(id, "image does not exist on the active page"));
                 };
                 let mut image = current.as_ref().clone();
-                let transformed_center = transform_point(
-                    image.center(),
-                    pivot,
-                    translation,
-                    scale_x,
-                    scale_y,
-                    angle_radians,
-                );
-                let (sin, cos) = image.angle_degrees.to_radians().sin_cos();
-                let local_scale_x = (scale_x * cos).hypot(scale_y * sin);
-                let local_scale_y = (scale_x * sin).hypot(scale_y * cos);
-                image.width = (image.width * local_scale_x).clamp(8.0, 8192.0);
-                image.height = (image.height * local_scale_y).clamp(8.0, 8192.0);
-                image.x = transformed_center.x - image.width * 0.5;
-                image.y = transformed_center.y - image.height * 0.5;
-                image.angle_degrees += rotation_degrees;
+                transform_image_target(&mut image, &tf);
                 if let Some(target) = next.images.get_mut(index) {
                     *target = Arc::new(image.sanitized());
                 }
@@ -7689,6 +8295,7 @@ impl SetThemeParams {
             || self.toolbar_position.is_some()
             || self.toolbar_auto_hide.is_some()
             || self.dock_presets_pinned.is_some()
+            || self.hidden_toolbar_tools.is_some()
     }
 }
 
@@ -7731,6 +8338,7 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
     p.ui_scale.is_some()
         || p.toolbar_auto_hide.is_some()
         || p.dock_presets_pinned.is_some()
+        || p.hidden_toolbar_tools.is_some()
         || (session.is_sync_theme_enabled() && touches_appearance)
         || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
 }
@@ -7823,7 +8431,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, or `dock_presets_pinned`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, or `hidden_toolbar_tools`",
         ));
     }
     for (field, val) in [
@@ -7896,6 +8504,21 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(dock_presets_pinned) = p.dock_presets_pinned {
         session.prefs.dock_presets_pinned = dock_presets_pinned;
     }
+    if let Some(hidden) = &p.hidden_toolbar_tools {
+        if hidden.contains(&ToolbarTool::Select) {
+            return Err(invalid(
+                id,
+                "Select cannot be hidden from the toolbar",
+            ));
+        }
+        if ToolbarTool::PENS.iter().all(|pen| hidden.contains(pen)) {
+            return Err(invalid(
+                id,
+                "At least one pen type must remain visible in the toolbar",
+            ));
+        }
+        session.prefs.hidden_toolbar_tools = sanitize_hidden_toolbar_tools(hidden);
+    }
     if p.persist.unwrap_or(true) {
         session.persist_prefs_best_effort();
         session.bump_revision();
@@ -7909,6 +8532,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "toolbar_position_customized": session.prefs.toolbar_position_customized,
         "toolbar_auto_hide": session.prefs.toolbar_auto_hide,
         "dock_presets_pinned": session.prefs.dock_presets_pinned,
+        "hidden_toolbar_tools": session.prefs.hidden_toolbar_tools,
     }))
 }
 
@@ -11086,5 +11710,332 @@ mod tests {
             .expect("set explicit InfiniteFlow");
         assert_eq!(res2["mode"], "InfiniteFlow");
         assert_eq!(s.prefs.canvas_page_mode, CanvasPageMode::InfiniteFlow);
+    }
+
+    #[test]
+    fn theme_set_validates_and_updates_hidden_toolbar_tools() {
+        let mut s = Session::default();
+        s.sync.track_manifest = true;
+        assert!(s.prefs.hidden_toolbar_tools.is_empty());
+
+        // Reject hiding Select.
+        assert!(
+            s.execute(
+                "theme.set",
+                &json!({ "hidden_toolbar_tools": ["Select"] })
+            )
+            .is_err()
+        );
+        // Reject hiding all five pen types.
+        assert!(
+            s.execute(
+                "theme.set",
+                &json!({
+                    "hidden_toolbar_tools": [
+                        "FountainPen",
+                        "BallPen",
+                        "BrushPen",
+                        "Pencil",
+                        "Highlighter"
+                    ]
+                })
+            )
+            .is_err()
+        );
+        // Reject unknown tool string.
+        assert!(
+            s.execute(
+                "theme.set",
+                &json!({ "hidden_toolbar_tools": ["NotATool"] })
+            )
+            .is_err()
+        );
+        assert!(s.prefs.hidden_toolbar_tools.is_empty());
+        assert!(!s.sync.prefs_dirty_pending);
+
+        // Valid subset normalizes duplicates and marks prefs dirty without dirtying docs.
+        let res = s
+            .execute(
+                "theme.set",
+                &json!({
+                    "hidden_toolbar_tools": ["Stickers", "Ruler", "BrushPen", "Ruler"]
+                }),
+            )
+            .expect("set hidden toolbar tools");
+        let expected = vec![
+            ToolbarTool::BrushPen,
+            ToolbarTool::Ruler,
+            ToolbarTool::Stickers,
+        ];
+        assert_eq!(s.prefs.hidden_toolbar_tools, expected);
+        assert_eq!(
+            res["hidden_toolbar_tools"],
+            json!(["BrushPen", "Ruler", "Stickers"])
+        );
+        assert!(s.sync.prefs_dirty_pending);
+        assert!(!s.has_dirty_notebooks());
+
+        // Empty list restores default visibility.
+        let cleared = s
+            .execute("theme.set", &json!({ "hidden_toolbar_tools": [] }))
+            .expect("reset hidden toolbar tools");
+        assert!(s.prefs.hidden_toolbar_tools.is_empty());
+        assert_eq!(cleared["hidden_toolbar_tools"], json!([]));
+    }
+
+    #[test]
+    fn text_commands_support_blank_and_styled_sticky_notes() {
+        let mut s = Session::default();
+
+        // Plain empty text remains rejected.
+        assert!(
+            s.execute(
+                "text.insert",
+                &json!({ "text": "   ", "x": 40.0, "y": 40.0 })
+            )
+            .is_err()
+        );
+
+        // Blank sticky note inserts cleanly with default readable ink & card width.
+        let yellow = papercraft_doc::StickyNoteStyle::default_color();
+        let res = s
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": "",
+                    "x": 80.0,
+                    "y": 90.0,
+                    "sticky_note": { "color": yellow, "min_height": 220.0, "folded_corner": true }
+                }),
+            )
+            .expect("blank sticky note inserts");
+        let idx = res["textIndex"].as_u64().expect("textIndex") as usize;
+        let inserted = &s.doc.texts[idx];
+        assert!(inserted.is_sticky_note());
+        assert_eq!(inserted.max_width, Some(papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH));
+        assert_eq!(inserted.size, papercraft_doc::DEFAULT_STICKY_NOTE_TEXT_SIZE);
+        assert_eq!(
+            inserted.color,
+            papercraft_doc::StickyNoteStyle::ideal_ink_color(yellow)
+        );
+
+        // Updating sticky note text and clearing it back to blank preserves the card.
+        s.execute(
+            "text.update",
+            &json!({ "index": idx, "text": "Buy coffee" }),
+        )
+        .expect("set sticky text");
+        assert_eq!(s.doc.texts[idx].text, "Buy coffee");
+        s.execute(
+            "text.update",
+            &json!({ "index": idx, "text": "" }),
+        )
+        .expect("clear sticky text");
+        assert_eq!(s.doc.texts[idx].text, "");
+        assert!(s.doc.texts[idx].is_sticky_note());
+
+        // Non-finite sticky note parameters are rejected.
+        assert!(
+            s.execute(
+                "text.update",
+                &json!({
+                    "index": idx,
+                    "sticky_note": { "color": yellow, "min_height": 1e40, "folded_corner": true }
+                }),
+            )
+            .is_err()
+        );
+
+        // Converting a sticky note back to plain text works via clear_sticky_note.
+        s.execute(
+            "text.update",
+            &json!({ "index": idx, "text": "Plain again", "clear_sticky_note": true }),
+        )
+        .expect("clear sticky note style");
+        assert!(!s.doc.texts[idx].is_sticky_note());
+    }
+
+    #[test]
+    fn space_commands_insert_shift_resize_recolor_and_remove_cleanly() {
+        let mut s = Session::default();
+        let initial_h = s.doc.height;
+
+        // Place a text item above and below y = 300.
+        s.execute(
+            "text.insert",
+            &json!({ "text": "Above", "x": 40.0, "y": 100.0 }),
+        )
+        .expect("insert above");
+        s.execute(
+            "text.insert",
+            &json!({ "text": "Below", "x": 40.0, "y": 400.0 }),
+        )
+        .expect("insert below");
+
+        // Reject hostile non-finite parameters.
+        assert!(s.execute("space.insert", &json!({ "y": f64::NAN })).is_err());
+
+        let cream = Color::from_hex("#FDF6E7").expect("cream");
+        let res = s
+            .execute(
+                "space.insert",
+                &json!({ "y": 300.0, "height": 160.0, "color": cream }),
+            )
+            .expect("insert space");
+        let idx = res["spaceIndex"].as_u64().expect("spaceIndex") as usize;
+        assert_eq!(s.doc.height, initial_h + 160);
+        assert_eq!(s.doc.texts[0].y, 100.0);
+        assert_eq!(s.doc.texts[1].y, 560.0);
+
+        s.execute(
+            "space.resize",
+            &json!({ "index": idx, "height": 220.0 }),
+        )
+        .expect("resize space");
+        assert_eq!(s.doc.height, initial_h + 220);
+        assert_eq!(s.doc.texts[1].y, 620.0);
+
+        let mint = Color::from_hex("#E5F7E0").expect("mint");
+        s.execute(
+            "space.setColor",
+            &json!({ "index": idx, "color": mint }),
+        )
+        .expect("recolor space");
+        assert_eq!(s.doc.page_spaces[idx].color.to_rgba8(), mint.to_rgba8());
+
+        s.execute("space.remove", &json!({ "index": idx }))
+            .expect("remove space");
+        assert!(s.doc.page_spaces.is_empty());
+        assert_eq!(s.doc.height, initial_h);
+        assert_eq!(s.doc.texts[1].y, 400.0);
+    }
+
+    #[test]
+    fn sticky_note_and_image_corner_resize_preserves_opposite_corner_pivot() {
+        let mut s = Session::default();
+        let yellow = Color::from_hex("#FFF3A3").expect("yellow");
+
+        // 1. Unrotated sticky note scaled uniformly around bottom-right corner (320, 340).
+        let res = s
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": "Pin me",
+                    "x": 100.0,
+                    "y": 120.0,
+                    "size": 18.0,
+                    "max_width": 220.0,
+                    "sticky_note": { "color": yellow, "min_height": 220.0, "folded_corner": true }
+                }),
+            )
+            .expect("insert sticky note");
+        let idx = res["textIndex"].as_u64().expect("textIndex") as usize;
+
+        s.execute(
+            "selection.transform",
+            &json!({
+                "targets": [{ "kind": "text", "index": idx }],
+                "pivot": { "x": 320.0, "y": 340.0 },
+                "translation": { "x": 0.0, "y": 0.0 },
+                "scale_x": 1.5,
+                "scale_y": 1.5,
+                "rotation_degrees": 0.0
+            }),
+        )
+        .expect("scale sticky note up");
+        let up = &s.doc.texts[idx];
+        let up_w = up.sticky_note_card_width();
+        let up_h = up.sticky_note.as_ref().expect("sticky").min_height;
+        assert!((up_w - 330.0).abs() < 1e-3, "expected width 330, got {up_w}");
+        assert!((up_h - 330.0).abs() < 1e-3, "expected min_height 330, got {up_h}");
+        assert!((up.size - 27.0).abs() < 1e-3, "expected size 27, got {}", up.size);
+        assert!((up.x + f64::from(up_w) - 320.0).abs() < 1e-3);
+        assert!((up.y + f64::from(up_h) - 340.0).abs() < 1e-3);
+
+        // 2. Shrinking past MIN_STICKY_NOTE_WIDTH keeps bottom-right pivot pinned at (320, 340).
+        s.execute(
+            "selection.transform",
+            &json!({
+                "targets": [{ "kind": "text", "index": idx }],
+                "pivot": { "x": 320.0, "y": 340.0 },
+                "translation": { "x": 0.0, "y": 0.0 },
+                "scale_x": 0.1,
+                "scale_y": 0.1,
+                "rotation_degrees": 0.0
+            }),
+        )
+        .expect("shrink sticky note past min");
+        let small = &s.doc.texts[idx];
+        let small_w = small.sticky_note_card_width();
+        let small_h = small.sticky_note.as_ref().expect("sticky").min_height;
+        assert!((small_w - papercraft_doc::MIN_STICKY_NOTE_WIDTH).abs() < 1e-3);
+        assert!((small.x + f64::from(small_w) - 320.0).abs() < 1e-3);
+        assert!((small.y + f64::from(small_h) - 340.0).abs() < 1e-3);
+
+        // 3. Rotated sticky note (30 deg) scaled around rotated opposite corner stays pinned.
+        let res_rot = s
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": "Rotated",
+                    "x": 200.0,
+                    "y": 200.0,
+                    "size": 18.0,
+                    "max_width": 200.0,
+                    "angle_degrees": 30.0,
+                    "sticky_note": { "color": yellow, "min_height": 200.0, "folded_corner": true }
+                }),
+            )
+            .expect("insert rotated sticky note");
+        let rot_idx = res_rot["textIndex"].as_u64().expect("textIndex") as usize;
+        let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+        let rot_pivot = Point::new(200.0 + 200.0 * cos - 200.0 * sin, 200.0 + 200.0 * sin + 200.0 * cos);
+        s.execute(
+            "selection.transform",
+            &json!({
+                "targets": [{ "kind": "text", "index": rot_idx }],
+                "pivot": rot_pivot,
+                "translation": { "x": 0.0, "y": 0.0 },
+                "scale_x": 1.4,
+                "scale_y": 1.4,
+                "rotation_degrees": 0.0
+            }),
+        )
+        .expect("scale rotated sticky note");
+        let rot = &s.doc.texts[rot_idx];
+        let rw = f64::from(rot.sticky_note_card_width());
+        let rh = f64::from(rot.sticky_note.as_ref().expect("sticky").min_height);
+        let new_br_x = rot.x + rw * cos - rh * sin;
+        let new_br_y = rot.y + rw * sin + rh * cos;
+        assert!((new_br_x - rot_pivot.x).abs() < 1e-4, "rotated br x drifted: {new_br_x} vs {}", rot_pivot.x);
+        assert!((new_br_y - rot_pivot.y).abs() < 1e-4, "rotated br y drifted: {new_br_y} vs {}", rot_pivot.y);
+
+        // 4. Single image/sticker shrunk past minimum 8.0 keeps bottom-right pivot pinned.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50" fill="#000"/></svg>"##;
+        let img_res = s
+            .execute(
+                "image.insert",
+                &json!({ "bytes": svg.to_vec(), "x": 100.0, "y": 150.0, "width": 100.0, "height": 50.0 }),
+            )
+            .expect("insert image");
+        let img_idx = img_res["imageIndex"].as_u64().expect("imageIndex") as usize;
+        let orig_img = &s.doc.images[img_idx];
+        let img_br = Point::new(orig_img.x + orig_img.width, orig_img.y + orig_img.height);
+        s.execute(
+            "selection.transform",
+            &json!({
+                "targets": [{ "kind": "image", "index": img_idx }],
+                "pivot": img_br,
+                "translation": { "x": 0.0, "y": 0.0 },
+                "scale_x": 0.05,
+                "scale_y": 0.05,
+                "rotation_degrees": 0.0
+            }),
+        )
+        .expect("shrink image past min");
+        let small_img = &s.doc.images[img_idx];
+        assert!((small_img.height - 8.0).abs() < 1e-4);
+        assert!((small_img.x + small_img.width - img_br.x).abs() < 1e-4);
+        assert!((small_img.y + small_img.height - img_br.y).abs() < 1e-4);
     }
 }
