@@ -486,6 +486,7 @@ fn guard_path(dir: &Path) -> PathBuf {
     dir.join(GRAPHICS_GUARD_FILE)
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn read_cached_profile(dir: &Path, current_version: &str) -> Option<GraphicsProfile> {
     let raw = std::fs::read_to_string(cache_path(dir)).ok()?;
     let mut version: Option<&str> = None;
@@ -535,6 +536,7 @@ pub(crate) fn clear_startup_guard(dir: &Path) {
     let _ = std::fs::remove_file(guard_path(dir));
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn humanize_exit_code(code: u32) -> String {
     let label = match code {
         0xC000_0005 => "Access Violation",
