@@ -472,10 +472,10 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         crate::motion::MICRO_DURATION_S,
     );
 
-    let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
+    let shadow = t.popover_shadow();
     let frame = SquircleFrame::new()
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(16)
         .inner_margin(Margin::same(margin))
         .shadow(shadow);

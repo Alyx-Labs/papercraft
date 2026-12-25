@@ -229,7 +229,7 @@ pub(crate) fn show_illustrated_modal(
     let mut body_rect = Rect::NOTHING;
     let mut footer_rect = Rect::NOTHING;
 
-    let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
+    let shadow = crate::theme::Tokens::for_theme(app.session.prefs.theme).modal_shadow();
     let settle_offset = egui::vec2(
         0.0,
         ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),

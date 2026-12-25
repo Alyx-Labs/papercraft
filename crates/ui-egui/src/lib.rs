@@ -9549,7 +9549,7 @@ pub(crate) fn paint_sidebar_inner_edge(
     };
     ui.painter().line_segment(
         [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-        egui::Stroke::new(1.0, t.border),
+        egui::Stroke::new(1.0, t.hairline()),
     );
 }
 

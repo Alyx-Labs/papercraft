@@ -21,7 +21,7 @@ pub(crate) fn card_frame(t: &Tokens) -> crate::squircle::SquircleFrame {
         .fill(t.field_bg)
         .corner_radius(12)
         .inner_margin(Margin::same(10))
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
 }
 
 struct StylusButtonRowSpec<'a> {
@@ -45,7 +45,7 @@ fn draw_stylus_button_row(
         spec.active,
     );
     let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, act_t);
-    let border = crate::motion::lerp_color(t.border, t.accent, act_t);
+    let border = crate::motion::lerp_color(t.surface_rim(), t.accent, act_t);
     let stroke_w = crate::motion::lerp_f32(1.0, 1.5, act_t);
     let title_color = crate::motion::lerp_color(t.text, t.accent, act_t);
     let badge_label = if spec.active {
@@ -54,7 +54,7 @@ fn draw_stylus_button_row(
         spec.idle_badge
     };
     let badge_bg = crate::motion::lerp_color(t.field_bg, t.accent.gamma_multiply(0.16), act_t);
-    let badge_border = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.45), act_t);
+    let badge_border = crate::motion::lerp_color(t.hairline(), t.accent.gamma_multiply(0.45), act_t);
     let badge_fg = crate::motion::lerp_color(t.text_muted, t.accent, act_t);
 
     let mut chosen = None;
@@ -353,7 +353,7 @@ fn draw_pointer_style_tile(
     let tile_id = ui.make_persistent_id(("canvas_pointer_style_tile", style));
     let sel_t = crate::motion::hover_factor(ui.ctx(), tile_id.with("sel"), active);
     let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
-    let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+    let border = crate::motion::lerp_color(t.surface_rim(), t.accent, sel_t);
     let label_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
     let swatch_bg = if t.is_dark {
         t.canvas_bg
@@ -411,7 +411,7 @@ fn draw_pointer_style_tile(
                 p.rect_stroke(
                     swatch_rect,
                     CornerRadius::same(6),
-                    Stroke::new(1.0, t.border),
+                    Stroke::new(1.0, t.hairline()),
                     StrokeKind::Inside,
                 );
             }
@@ -512,7 +512,7 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         let none_id = ui.make_persistent_id(("canvas_pointer_style_tile", PenPointerStyle::None));
         let sel_t = crate::motion::hover_factor(ui.ctx(), none_id.with("sel"), none_active);
         let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
-        let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+        let border = crate::motion::lerp_color(t.surface_rim(), t.accent, sel_t);
         let title_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
         let icon_color = crate::motion::lerp_color(t.text_muted, t.accent, sel_t);
 
@@ -567,7 +567,7 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 Frame::new()
                     .fill(t.panel_bg)
-                    .stroke(Stroke::new(1.0, t.border))
+                    .stroke(Stroke::new(1.0, t.hairline()))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(Margin::symmetric(6, 1))
                     .show(ui, |ui| {
@@ -651,7 +651,7 @@ fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
 
         crate::squircle::SquircleFrame::new()
             .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.border))
+            .stroke(Stroke::new(1.0, t.hairline()))
             .corner_radius(10)
             .inner_margin(Margin::symmetric(9, 6))
             .show(ui, |ui| {
@@ -969,7 +969,7 @@ fn draw_infinite_preset_card(
     let card_id = ui.make_persistent_id(("infinite_preset_card", clean.id.as_str()));
     let sel_t = crate::motion::hover_factor(ui.ctx(), card_id.with("sel"), active);
     let fill = crate::motion::lerp_color(t.field_bg, t.accent_soft, sel_t);
-    let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+    let border = crate::motion::lerp_color(t.surface_rim(), t.accent, sel_t);
     let stroke_w = crate::motion::lerp_f32(1.0, 2.0, sel_t);
 
     let card = crate::squircle::SquircleFrame::new()
@@ -1209,7 +1209,7 @@ fn draw_appearance_controls(
 
         crate::squircle::SquircleFrame::new()
             .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.border))
+            .stroke(Stroke::new(1.0, t.hairline()))
             .corner_radius(10)
             .inner_margin(Margin::symmetric(10, 9))
             .show(ui, |ui| {
@@ -1477,7 +1477,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     })
                     .stroke(Stroke::new(
                         1.0,
-                        if is_default { t.border } else { t.accent },
+                        if is_default { t.hairline() } else { t.accent },
                     ))
                     .corner_radius(8)
                     .inner_margin(Margin::symmetric(10, 4))
@@ -1528,7 +1528,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         })
                         .stroke(Stroke::new(
                             1.0,
-                            if is_default { t.border } else { t.accent },
+                            if is_default { t.hairline() } else { t.accent },
                         ))
                         .corner_radius(8)
                         .inner_margin(Margin::symmetric(10, 4))
@@ -1673,7 +1673,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
         let draw_version_badges = |ui: &mut egui::Ui| {
             crate::squircle::SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.hairline()))
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
@@ -2098,7 +2098,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             .fill(t.panel_bg)
             .corner_radius(10)
             .inner_margin(Margin::symmetric(10, 8))
-            .stroke(Stroke::new(1.0, t.border))
+            .stroke(Stroke::new(1.0, t.hairline()))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 5.0;
@@ -2614,23 +2614,11 @@ pub(crate) fn show_home_overlay_on_edge(
                 let (rect, resp) = ui.allocate_exact_size(scrim_rect.size(), Sense::click());
                 ui.painter()
                     .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(scrim_alpha));
-                let shadow_alpha = ((if t.is_dark { 64.0 } else { 32.0 }) * reveal).round() as u8;
-                if shadow_alpha > 0 {
-                    let edge_shadow = match edge {
-                        crate::icons::SidebarEdge::Right => Rect::from_min_max(
-                            pos2((rect.right() - 6.0).max(rect.left()), rect.top()),
-                            rect.max,
-                        ),
-                        crate::icons::SidebarEdge::Left => Rect::from_min_max(
-                            rect.min,
-                            pos2((rect.left() + 6.0).min(rect.right()), rect.bottom()),
-                        ),
-                    };
-                    ui.painter().rect_filled(
-                        edge_shadow,
-                        0.0,
-                        egui::Color32::from_black_alpha(shadow_alpha),
-                    );
+                let edge_shadow = t.drawer_edge_shadow(reveal);
+                if edge_shadow.color.a() > 0 {
+                    ui.painter().add(egui::Shape::Rect(
+                        edge_shadow.as_shape(drawer_rect, CornerRadius::ZERO),
+                    ));
                 }
                 if resp.clicked() {
                     app.view.inspector_open = false;

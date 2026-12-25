@@ -770,7 +770,7 @@ fn menu_separator(ui: &mut egui::Ui, t: &Tokens) {
     ui.add_space(3.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.border));
+        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.hairline()));
     ui.add_space(3.0);
 }
 
@@ -1777,17 +1777,11 @@ pub(crate) fn show_sidebar_overlay(
                 let (rect, resp) = ui.allocate_exact_size(scrim_rect.size(), Sense::click());
                 ui.painter()
                     .rect_filled(rect, 0.0, Color32::from_black_alpha(scrim_alpha));
-                let shadow_alpha = ((if t.is_dark { 64.0 } else { 32.0 }) * reveal).round() as u8;
-                if shadow_alpha > 0 {
-                    let edge_shadow = Rect::from_min_max(
-                        rect.min,
-                        pos2((rect.left() + 6.0).min(rect.right()), rect.bottom()),
-                    );
-                    ui.painter().rect_filled(
-                        edge_shadow,
-                        0.0,
-                        Color32::from_black_alpha(shadow_alpha),
-                    );
+                let edge_shadow = t.drawer_edge_shadow(reveal);
+                if edge_shadow.color.a() > 0 {
+                    ui.painter().add(egui::Shape::Rect(
+                        edge_shadow.as_shape(drawer_rect, CornerRadius::ZERO),
+                    ));
                 }
                 if resp.clicked() {
                     app.view.library_sidebar_drawer_open = false;

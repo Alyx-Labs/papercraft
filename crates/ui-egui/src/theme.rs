@@ -219,6 +219,82 @@ impl Tokens {
         }
     }
 
+    /// Softest structural seam for internal dividers, separators, and sidebar edges.
+    #[inline]
+    #[must_use]
+    pub fn hairline(&self) -> Color32 {
+        let factor = if self.is_dark { 0.46 } else { 0.54 };
+        self.border.gamma_multiply(factor)
+    }
+
+    /// Subtle translucent perimeter for cards, nested panels, popovers, trays, and modal shells.
+    #[inline]
+    #[must_use]
+    pub fn surface_rim(&self) -> Color32 {
+        let factor = if self.is_dark { 0.56 } else { 0.62 };
+        self.border.gamma_multiply(factor)
+    }
+
+    /// Softened resting border for interactive inputs, combo boxes, and inactive controls.
+    #[inline]
+    #[must_use]
+    pub fn control_border(&self) -> Color32 {
+        let factor = if self.is_dark { 0.72 } else { 0.78 };
+        self.border.gamma_multiply(factor)
+    }
+
+    /// Centered soft ambient shadow for floating canvas controls.
+    #[inline]
+    #[must_use]
+    pub const fn floating_shadow(&self) -> egui::Shadow {
+        egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(if self.is_dark { 88 } else { 22 }),
+        }
+    }
+
+    /// Centered soft ambient shadow for menus and popovers.
+    #[inline]
+    #[must_use]
+    pub const fn popover_shadow(&self) -> egui::Shadow {
+        egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(if self.is_dark { 104 } else { 28 }),
+        }
+    }
+
+    /// Centered wide ambient shadow for centered modal dialogs.
+    #[inline]
+    #[must_use]
+    pub const fn modal_shadow(&self) -> egui::Shadow {
+        egui::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(if self.is_dark { 128 } else { 36 }),
+        }
+    }
+
+    /// Smooth feathered edge shadow for sliding overlay drawers, scaled by `reveal` in `0.0..=1.0`.
+    #[inline]
+    #[must_use]
+    pub fn drawer_edge_shadow(&self, reveal: f32) -> egui::Shadow {
+        let base = if self.is_dark { 104.0 } else { 40.0 };
+        let alpha = (base * crate::motion::clamp01(reveal))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        egui::Shadow {
+            offset: [0, 0],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(alpha),
+        }
+    }
+
     /// Applies Infinite Theme customization to UI chrome tokens while optionally enforcing
     /// perceptual WCAG contrast and applying an optional manual icon color override.
     #[must_use]
@@ -1089,6 +1165,11 @@ pub fn apply_visuals_with_infinite(
     infinite: InfiniteThemeConfig,
 ) {
     let t = Tokens::for_theme_with_infinite(theme, infinite);
+    let hairline = t.hairline();
+    let surface_rim = t.surface_rim();
+    let control_border = t.control_border();
+    let modal_shadow = t.modal_shadow();
+    let popover_shadow = t.popover_shadow();
     let egui_theme = match theme {
         UiTheme::Light => egui::Theme::Light,
         UiTheme::Dark => egui::Theme::Dark,
@@ -1103,7 +1184,11 @@ pub fn apply_visuals_with_infinite(
         || active_style.visuals.selection.bg_fill != t.accent_soft
         || active_style.visuals.selection.stroke.color != t.accent
         || active_style.visuals.widgets.active.fg_stroke.color != t.on_accent
-        || active_style.visuals.widgets.noninteractive.bg_stroke.color != t.border
+        || active_style.visuals.widgets.noninteractive.bg_stroke.color != hairline
+        || active_style.visuals.widgets.inactive.bg_stroke.color != control_border
+        || active_style.visuals.window_stroke.color != surface_rim
+        || active_style.visuals.window_shadow != modal_shadow
+        || active_style.visuals.popup_shadow != popover_shadow
         || active_style.interaction.selectable_labels
         || (active_style.animation_time - crate::motion::STANDARD_DURATION_S).abs() > 1e-4
         || (active_style.interaction.tooltip_delay - crate::motion::TOOLTIP_DELAY_S).abs() > 1e-4
@@ -1124,7 +1209,9 @@ pub fn apply_visuals_with_infinite(
     visuals.override_text_color = Some(t.text);
     visuals.panel_fill = t.panel_bg;
     visuals.window_fill = t.field_bg;
-    visuals.window_stroke = egui::Stroke::new(1.0, t.border);
+    visuals.window_stroke = egui::Stroke::new(1.0, surface_rim);
+    visuals.window_shadow = modal_shadow;
+    visuals.popup_shadow = popover_shadow;
     visuals.faint_bg_color = t.toolbar_bg;
     visuals.extreme_bg_color = t.field_bg;
     visuals.selection.bg_fill = t.accent_soft;
@@ -1134,13 +1221,13 @@ pub fn apply_visuals_with_infinite(
 
     visuals.widgets.noninteractive.bg_fill = t.panel_bg;
     visuals.widgets.noninteractive.weak_bg_fill = t.toolbar_bg;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, t.border);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, hairline);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, t.text);
     visuals.widgets.noninteractive.corner_radius = control_radius;
 
     visuals.widgets.inactive.bg_fill = t.field_bg;
     visuals.widgets.inactive.weak_bg_fill = t.field_bg;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.border);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, control_border);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, t.text);
     visuals.widgets.inactive.corner_radius = control_radius;
 
@@ -2210,6 +2297,99 @@ mod tests {
                 contrast_ratio(t.primary_btn_bg, t.panel_bg) >= 1.28,
                 "{name}: primary_btn_bg blends into panel_bg"
             );
+        }
+    }
+
+    #[test]
+    fn soft_edge_tiers_preserve_monotonic_hierarchy_across_light_dark_and_infinite() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let cases = [
+            Tokens::light(),
+            Tokens::dark(),
+            Tokens::for_theme_with_infinite(
+                UiTheme::Dark,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    hue_degrees: 140.0,
+                    saturation_percent: 165.0,
+                    ..InfiniteThemeConfig::default()
+                },
+            ),
+            Tokens::for_theme_with_infinite(
+                UiTheme::Light,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(Color::from_hex("#245F7C").unwrap()),
+                    tint_intensity: 75.0,
+                    ..InfiniteThemeConfig::default()
+                },
+            ),
+        ];
+
+        for t in cases {
+            let hairline_a = t.hairline().a();
+            let rim_a = t.surface_rim().a();
+            let ctrl_a = t.control_border().a();
+            let border_a = t.border.a();
+            assert!(
+                0 < hairline_a && hairline_a < rim_a && rim_a < ctrl_a && ctrl_a < border_a,
+                "expected 0 < hairline ({hairline_a}) < surface_rim ({rim_a}) < control_border ({ctrl_a}) < border ({border_a})"
+            );
+
+            let floating = t.floating_shadow();
+            let popover = t.popover_shadow();
+            let modal = t.modal_shadow();
+            for shadow in [floating, popover, modal] {
+                assert_eq!(shadow.offset[0], 0);
+                assert!(shadow.blur > 0);
+                assert!(shadow.color.a() > 0);
+            }
+            assert!(floating.blur < popover.blur && popover.blur < modal.blur);
+
+            assert_eq!(t.drawer_edge_shadow(0.0).color.a(), 0);
+            assert_eq!(t.drawer_edge_shadow(-1.0).color.a(), 0);
+            assert_eq!(t.drawer_edge_shadow(f32::NAN).color.a(), 0);
+            assert_eq!(t.drawer_edge_shadow(f32::INFINITY).color.a(), 0);
+            let full = t.drawer_edge_shadow(1.0);
+            assert_eq!(full.offset, [0, 0]);
+            assert!(full.blur > 0);
+            assert!(full.color.a() > 0);
+            assert_eq!(t.drawer_edge_shadow(2.0).color.a(), full.color.a());
+        }
+    }
+
+    #[test]
+    fn apply_visuals_wires_soft_strokes_and_unified_shadows() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let ctx = egui::Context::default();
+        let cases = [
+            (UiTheme::Light, InfiniteThemeConfig::default(), egui::Theme::Light),
+            (UiTheme::Dark, InfiniteThemeConfig::default(), egui::Theme::Dark),
+            (
+                UiTheme::Dark,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(Color::from_hex("#10B981").unwrap()),
+                    tint_intensity: 65.0,
+                    ..InfiniteThemeConfig::default()
+                },
+                egui::Theme::Dark,
+            ),
+        ];
+
+        for (ui_theme, infinite, egui_theme) in cases {
+            super::apply_visuals_with_infinite(&ctx, ui_theme, infinite);
+            let t = Tokens::for_theme_with_infinite(ui_theme, infinite);
+            let visuals = &ctx.style_of(egui_theme).visuals;
+            assert_eq!(visuals.window_stroke.color, t.surface_rim());
+            assert_eq!(visuals.widgets.noninteractive.bg_stroke.color, t.hairline());
+            assert_eq!(visuals.widgets.inactive.bg_stroke.color, t.control_border());
+            assert_eq!(visuals.window_shadow, t.modal_shadow());
+            assert_eq!(visuals.popup_shadow, t.popover_shadow());
         }
     }
 }

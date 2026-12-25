@@ -1131,10 +1131,10 @@ fn show_dialog(
     let mut body_rect = egui::Rect::NOTHING;
     let mut footer_rect = egui::Rect::NOTHING;
 
-    let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
+    let shadow = t.modal_shadow();
     let modal_frame = crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
-        .stroke(egui::Stroke::new(1.0, t.border))
+        .stroke(egui::Stroke::new(1.0, t.surface_rim()))
         .corner_radius(18)
         .inner_margin(margin)
         .shadow(shadow);
@@ -1304,7 +1304,7 @@ fn draw_modal_divider(ui: &mut egui::Ui, inner_w: f32, t: &Tokens) {
     ui.painter().hline(
         sep_rect.x_range(),
         sep_rect.center().y,
-        egui::Stroke::new(1.0, t.border),
+        egui::Stroke::new(1.0, t.hairline()),
     );
 }
 

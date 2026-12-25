@@ -274,10 +274,10 @@ fn show_mode_with_flow(
 
     let mut outcome = LayoutOutcome::default();
 
-    let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
+    let shadow = t.modal_shadow();
     let modal_frame = crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(18)
         .inner_margin(Margin::ZERO)
         .shadow(shadow);
@@ -426,7 +426,7 @@ fn draw_split_layout(
         },
         t.panel_bg,
     );
-    p.vline(sep_x + 0.5, full_rect.y_range(), Stroke::new(1.0, t.border));
+    p.vline(sep_x + 0.5, full_rect.y_range(), Stroke::new(1.0, t.hairline()));
 
     // Left sidebar: title, name field, Cover & Paper switcher cards, and bottom-docked Folder/Favorite/Tags.
     let mut left_ui = ui.new_child(
@@ -824,7 +824,7 @@ fn draw_left_sidebar(
                     ui.painter().hline(
                         sep_rect.x_range(),
                         sep_rect.center().y,
-                        Stroke::new(1.0, t.border),
+                        Stroke::new(1.0, t.hairline()),
                     );
                     ui.add_space(10.0);
 
@@ -873,7 +873,7 @@ fn draw_title_input_block(
     let stroke = if has_focus {
         Stroke::new(1.6, t.accent)
     } else {
-        Stroke::new(1.0, t.border)
+        Stroke::new(1.0, t.control_border())
     };
 
     egui::Frame::NONE
@@ -3283,7 +3283,7 @@ fn fit_proportional_rect(container: Rect, width: u32, height: u32) -> Rect {
 }
 
 fn draw_hline(painter: &egui::Painter, left: f32, right: f32, y: f32, t: &Tokens) {
-    painter.hline(left..=right, y, Stroke::new(1.0, t.border));
+    painter.hline(left..=right, y, Stroke::new(1.0, t.hairline()));
 }
 
 #[cfg(test)]
