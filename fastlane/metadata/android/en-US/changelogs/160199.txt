@@ -1,0 +1,3 @@
+Bug Fixes:
+- Number-key tool shortcuts (1-9), tooltips, and the Keyboard Shortcuts modal now follow your custom toolbar visibility and order, including Text Box and Shapes.
+- Fixed the sticker Pack import button and document pickers on Android release builds by keeping the full picker signature under R8 and surfacing picker errors.
