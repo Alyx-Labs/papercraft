@@ -6405,6 +6405,7 @@ pub fn sanitize_template_id(raw: &str) -> String {
 /// Visual grouping of built-in notebook covers in the cover gallery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CoverCategory {
+    NoCover,
     Classic,
     Studio,
     Bindings,
@@ -6415,6 +6416,7 @@ pub enum CoverCategory {
 
 impl CoverCategory {
     pub const ALL: &[Self] = &[
+        Self::NoCover,
         Self::Classic,
         Self::Studio,
         Self::Bindings,
@@ -6426,6 +6428,7 @@ impl CoverCategory {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::NoCover => "No Cover",
             Self::Classic => "Classic Hardcovers",
             Self::Studio => "Studio & Labels",
             Self::Bindings => "Specialty Bindings",
@@ -6438,6 +6441,7 @@ impl CoverCategory {
     #[must_use]
     pub const fn id_key(self) -> &'static str {
         match self {
+            Self::NoCover => "cover_none",
             Self::Classic => "cover_classic",
             Self::Studio => "cover_studio",
             Self::Bindings => "cover_bindings",
@@ -6450,6 +6454,7 @@ impl CoverCategory {
     #[must_use]
     pub const fn covers(self) -> &'static [NotebookCover] {
         match self {
+            Self::NoCover => NotebookCover::NO_COVER,
             Self::Classic => NotebookCover::CLASSIC,
             Self::Studio => NotebookCover::STUDIO,
             Self::Bindings => NotebookCover::BINDINGS,
@@ -6520,6 +6525,8 @@ pub enum NotebookCover {
 }
 
 impl NotebookCover {
+    pub const NO_COVER: &[Self] = &[Self::NoCover];
+
     pub const CLASSIC: &[Self] = &[
         Self::ClassicNavy,
         Self::SageGreen,
@@ -6527,7 +6534,6 @@ impl NotebookCover {
         Self::SlateGraphite,
         Self::WarmSand,
         Self::PlumStudio,
-        Self::NoCover,
     ];
 
     pub const EDITORIAL: &[Self] = &[
@@ -6640,13 +6646,13 @@ impl NotebookCover {
     #[must_use]
     pub const fn category(self) -> Option<CoverCategory> {
         match self {
+            Self::NoCover => Some(CoverCategory::NoCover),
             Self::ClassicNavy
             | Self::SageGreen
             | Self::Terracotta
             | Self::SlateGraphite
             | Self::WarmSand
-            | Self::PlumStudio
-            | Self::NoCover => Some(CoverCategory::Classic),
+            | Self::PlumStudio => Some(CoverCategory::Classic),
             Self::StudioClassicLabel
             | Self::StudioRibbonBand
             | Self::StudioArchivalIndex
@@ -9659,6 +9665,72 @@ impl ToolbarPosition {
     }
 }
 
+/// Visual style of the canvas cursor when using writing pen tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PenPointerStyle {
+    /// Dynamic nib-size ring with fine-nib locator ticks and center accent dot (default).
+    #[default]
+    NibRing,
+    /// Clean open ring matching the active pen width without center dot or locator ticks.
+    HollowRing,
+    /// Compact fixed-size high-contrast dot at the tip for minimal distraction.
+    Dot,
+    /// Precision open-center crosshair for diagrams, math, and aligned handwriting.
+    Crosshair,
+    /// No custom canvas pointer; falls back to the native mouse cursor and standard stylus hover.
+    None,
+}
+
+impl PenPointerStyle {
+    pub const ALL: &'static [Self] = &[
+        Self::NibRing,
+        Self::HollowRing,
+        Self::Dot,
+        Self::Crosshair,
+        Self::None,
+    ];
+
+    pub const CUSTOM_STYLES: &'static [Self] =
+        &[Self::NibRing, Self::HollowRing, Self::Dot, Self::Crosshair];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NibRing => "Nib Ring",
+            Self::HollowRing => "Hollow Ring",
+            Self::Dot => "Dot",
+            Self::Crosshair => "Crosshair",
+            Self::None => "None",
+        }
+    }
+
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::NibRing => {
+                "Shows a true-to-size ring matching your pen width and ink color, with fine-tip locator ticks and a center dot."
+            }
+            Self::HollowRing => {
+                "Shows a clean open ring matching your pen width with no center dot or ticks, keeping the tip unobstructed."
+            }
+            Self::Dot => {
+                "Shows a compact, fixed-size precision dot that stays clean and consistent at every pen thickness."
+            }
+            Self::Crosshair => {
+                "Shows an open-center precision crosshair for aligning handwriting, math, grids, and diagrams."
+            }
+            Self::None => {
+                "Hides the custom canvas pointer and falls back to the native mouse cursor or standard system stylus hover."
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn uses_custom_canvas_pointer(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
 /// Customizable tool or accessory entry in the main editor toolbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ToolbarTool {
@@ -11312,6 +11384,10 @@ pub struct UserStudioConfig {
     pub draw_and_hold_delay_ms: u16,
     #[serde(default = "default_scribble_to_erase_enabled")]
     pub scribble_to_erase_enabled: bool,
+    #[serde(default)]
+    pub pen_pointer_style: PenPointerStyle,
+    #[serde(default)]
+    pub hide_pointer_while_writing: bool,
     #[serde(default = "default_snap_to_grid")]
     pub snap_to_grid: bool,
     #[serde(default = "default_snap_to_alignment_guides")]
@@ -11370,6 +11446,8 @@ impl Default for UserStudioConfig {
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
             draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
             scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
+            pen_pointer_style: PenPointerStyle::default(),
+            hide_pointer_while_writing: false,
             snap_to_grid: default_snap_to_grid(),
             snap_to_alignment_guides: default_snap_to_alignment_guides(),
             lock_proportions_on_resize: default_lock_proportions_on_resize(),
@@ -11956,6 +12034,8 @@ impl UserStudioConfig {
                 self.draw_and_hold_delay_ms,
             ),
             scribble_to_erase_enabled: self.scribble_to_erase_enabled,
+            pen_pointer_style: self.pen_pointer_style,
+            hide_pointer_while_writing: self.hide_pointer_while_writing,
             snap_to_grid: self.snap_to_grid,
             snap_to_alignment_guides: self.snap_to_alignment_guides,
             lock_proportions_on_resize: self.lock_proportions_on_resize,
@@ -12773,12 +12853,18 @@ mod tests {
         let json = serde_json::to_string(&parsed).expect("serialize custom cover");
         let restored: NotebookCover = serde_json::from_str(&json).expect("deserialize custom");
         assert_eq!(restored, parsed);
+        assert_eq!(parsed.category(), None);
+    }
 
+    #[test]
+    fn cover_categories_place_no_cover_first_and_group_all_covers() {
         // Every built-in cover belongs to a category, has a unique label, and round-trips JSON.
         let mut labels = std::collections::HashSet::new();
+        assert_eq!(CoverCategory::ALL[0], CoverCategory::NoCover);
         for &category in CoverCategory::ALL {
             let expected_len = match category {
-                CoverCategory::Classic => 7,
+                CoverCategory::NoCover => 1,
+                CoverCategory::Classic => 6,
                 CoverCategory::Studio => 6,
                 CoverCategory::Bindings => 5,
                 CoverCategory::Editorial => 14,
@@ -12793,9 +12879,8 @@ mod tests {
         assert_eq!(NotebookCover::ALL.len(), 48);
         assert_eq!(
             NotebookCover::NoCover.category(),
-            Some(CoverCategory::Classic)
+            Some(CoverCategory::NoCover)
         );
-        assert_eq!(parsed.category(), None);
         for &cover in NotebookCover::ALL {
             assert!(
                 labels.insert(cover.label()),
@@ -14410,6 +14495,34 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize studio config");
         assert!(!decoded.scribble_to_erase_enabled);
         assert!(!decoded.sanitized().scribble_to_erase_enabled);
+    }
+
+    #[test]
+    fn pen_pointer_style_and_hide_while_writing_default_and_roundtrip() {
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert_eq!(legacy.pen_pointer_style, PenPointerStyle::NibRing);
+        assert!(!legacy.hide_pointer_while_writing);
+
+        for &style in PenPointerStyle::CUSTOM_STYLES {
+            assert!(style.uses_custom_canvas_pointer());
+        }
+        assert!(!PenPointerStyle::None.uses_custom_canvas_pointer());
+
+        for &style in PenPointerStyle::ALL {
+            let custom = UserStudioConfig {
+                pen_pointer_style: style,
+                hide_pointer_while_writing: true,
+                ..UserStudioConfig::default()
+            };
+            let encoded = serde_json::to_string(&custom).expect("serialize studio config");
+            let decoded: UserStudioConfig =
+                serde_json::from_str(&encoded).expect("deserialize studio config");
+            assert_eq!(decoded.pen_pointer_style, style);
+            assert!(decoded.hide_pointer_while_writing);
+            let sanitized = decoded.sanitized();
+            assert_eq!(sanitized.pen_pointer_style, style);
+            assert!(sanitized.hide_pointer_while_writing);
+        }
     }
 
     #[test]

@@ -384,8 +384,23 @@ mod tests {
 
     #[test]
     fn defaults_match_initial_protocol_and_min_server_version() {
-        assert_eq!(PROTOCOL_VERSION, 11);
+        assert_eq!(PROTOCOL_VERSION, 12);
         assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.11.0");
+    }
+
+    #[test]
+    fn v11_server_is_blocked_by_v12_client() {
+        let info = info_with("0.15.0", 11);
+        let status = ServerCompatibilityStatus::evaluate(&info, "0.15.0");
+        assert!(status.is_blocked());
+        assert_eq!(
+            status,
+            ServerCompatibilityStatus::ServerProtocolOutdated {
+                server_version: "0.15.0".to_string(),
+                server_protocol: 11,
+                client_protocol: 12,
+            }
+        );
     }
 
     #[test]

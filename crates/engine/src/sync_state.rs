@@ -4609,6 +4609,8 @@ pub(crate) fn merge_studio_prefs(
         target.draw_and_hold_enabled = incoming.draw_and_hold_enabled;
         target.draw_and_hold_delay_ms = incoming.draw_and_hold_delay_ms;
         target.scribble_to_erase_enabled = incoming.scribble_to_erase_enabled;
+        target.pen_pointer_style = incoming.pen_pointer_style;
+        target.hide_pointer_while_writing = incoming.hide_pointer_while_writing;
         target.snap_to_grid = incoming.snap_to_grid;
         target.snap_to_alignment_guides = incoming.snap_to_alignment_guides;
         target.lock_proportions_on_resize = incoming.lock_proportions_on_resize;
@@ -6365,6 +6367,8 @@ mod tests {
             papercraft_doc::ToolbarTool::BrushPen,
             papercraft_doc::ToolbarTool::FountainPen,
         ]);
+        incoming.pen_pointer_style = papercraft_doc::PenPointerStyle::Crosshair;
+        incoming.hide_pointer_while_writing = true;
         super::merge_studio_prefs(&mut target, incoming.clone(), false);
         assert_eq!(
             target.canvas_page_mode,
@@ -6372,6 +6376,11 @@ mod tests {
         );
         assert!(target.hidden_toolbar_tools.is_empty());
         assert!(target.toolbar_tool_order.is_empty());
+        assert_eq!(
+            target.pen_pointer_style,
+            papercraft_doc::PenPointerStyle::NibRing
+        );
+        assert!(!target.hide_pointer_while_writing);
         super::merge_studio_prefs(&mut target, incoming.clone(), true);
         assert_eq!(
             target.canvas_page_mode,
@@ -6385,6 +6394,11 @@ mod tests {
             ]
         );
         assert_eq!(target.toolbar_tool_order, incoming.toolbar_tool_order);
+        assert_eq!(
+            target.pen_pointer_style,
+            papercraft_doc::PenPointerStyle::Crosshair
+        );
+        assert!(target.hide_pointer_while_writing);
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].preset(),
             papercraft_doc::StabilizationPreset::CurvedBezier

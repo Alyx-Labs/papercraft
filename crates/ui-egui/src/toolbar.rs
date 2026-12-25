@@ -2425,35 +2425,25 @@ fn draw_toolbar_overflow_button(
         ui.make_persistent_id(("toolbar_overflow_arrow_btn", vertical)),
         hovered,
     );
+    let menu_open_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id(("toolbar_overflow_arrow_open", vertical)),
+        menu_open,
+    );
     let active_t = crate::motion::hover_factor(
         ui.ctx(),
         ui.make_persistent_id(("toolbar_overflow_arrow_active", vertical)),
         highlight,
     );
-    let bg = if active_t > 0.01 || hover_t > 0.01 {
+    let bg = if menu_open_t > 0.01 || hover_t > 0.01 {
         let base = crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
-        crate::motion::lerp_color(base, t.header_active_bg, active_t)
+        crate::motion::lerp_color(base, t.header_active_bg, menu_open_t)
     } else {
         Color32::TRANSPARENT
     };
     let p = ui.painter();
     if bg.a() > 0 {
         paint_squircle_filled(p, rect, 9.0, bg);
-    }
-    if active_t > 0.01 {
-        let border_col = if t.is_dark {
-            t.accent
-        } else {
-            t.header_active_fg
-        }
-        .gamma_multiply(active_t * 0.65);
-        paint_squircle(
-            p,
-            rect,
-            9.0,
-            Color32::TRANSPARENT,
-            Stroke::new(1.0, border_col),
-        );
     }
 
     let icon_fg = crate::motion::lerp_color(
@@ -2470,7 +2460,12 @@ fn draw_toolbar_overflow_button(
     );
     if active_inside {
         let dot_center = egui::pos2(rect.right() - 5.0, rect.top() + 5.0);
-        paint_aa_disc(p, dot_center, 2.8, t.accent);
+        let dot_col = if t.is_dark {
+            t.accent
+        } else {
+            t.header_active_fg
+        };
+        paint_aa_disc(p, dot_center, 2.8, dot_col);
     }
 
     app.view.toolbar_overflow_popover_anchor = Some(rect);
@@ -12019,14 +12014,15 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     ),
                                     StrokeKind::Inside,
                                 );
-                                paint_icon(
+                                paint_icon_with_active(
                                     ui.painter(),
                                     egui::Rect::from_center_size(
                                         badge_rect.center(),
-                                        Vec2::splat(18.0),
+                                        Vec2::splat(20.0),
                                     ),
-                                    Icon::Preset,
+                                    Icon::Sticker,
                                     t.accent_icon_fg(),
+                                    true,
                                 );
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
@@ -25685,6 +25681,275 @@ mod tests {
                 ToolbarTool::Shapes,
             ]),
             vec![0]
+        );
+    }
+
+    #[test]
+    fn overflow_button_active_hidden_tool_shows_dot_and_chevron_without_border_or_fill() {
+        fn collect_flat_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_flat_shapes(s, out);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+
+        fn render_overflow_btn(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            t: &Tokens,
+            frames: usize,
+            time: &mut f64,
+        ) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+            let mut shapes = Vec::new();
+            let viewport = Vec2::new(320.0, 120.0);
+            for _ in 0..frames {
+                *time += 0.05;
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        time: Some(*time),
+                        predicted_dt: 0.05,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        draw_toolbar_overflow_button(app, ui, false, t);
+                    },
+                );
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let rect = app
+                .view
+                .toolbar_overflow_popover_anchor
+                .expect("overflow button anchor");
+            (rect, shapes)
+        }
+
+        fn has_visible_stroke(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Path(p) => {
+                    p.stroke.width > 0.0
+                        && match p.stroke.color {
+                            egui::epaint::ColorMode::Solid(c) => c.a() > 0,
+                            egui::epaint::ColorMode::UV(_) => true,
+                        }
+                }
+                egui::Shape::Rect(r) => r.stroke.width > 0.0 && r.stroke.color.a() > 0,
+                _ => false,
+            }
+        }
+
+        for theme_name in ["Dark", "Light"] {
+            let mut app = PaperCraftApp::default();
+            let ctx = egui::Context::default();
+            let mut time = 0.0_f64;
+            app.session
+                .execute(
+                    "theme.set",
+                    &json!({
+                        "theme": theme_name,
+                        "hidden_toolbar_tools": ["Eraser"],
+                    }),
+                )
+                .unwrap();
+            app.session
+                .execute("tool.select", &json!({ "tool": "Eraser" }))
+                .unwrap();
+            let t = Tokens::for_prefs(&app.session.prefs);
+            let expected_dot_col = if t.is_dark {
+                t.accent
+            } else {
+                t.header_active_fg
+            };
+
+            // Closed popover with hidden active tool: no border stroke, no filled bg pill, dot kept.
+            let (rect, shapes) = render_overflow_btn(&ctx, &mut app, &t, 12, &mut time);
+            let mut flat = Vec::new();
+            for cs in &shapes {
+                collect_flat_shapes(&cs.shape, &mut flat);
+            }
+            let has_stroke = flat.iter().any(|s| has_visible_stroke(s));
+            assert!(
+                !has_stroke,
+                "{theme_name}: overflow button must not draw an outline border when a hidden tool is active"
+            );
+            let has_bg_fill = flat.iter().any(|s| match s {
+                egui::Shape::Path(p) => p.fill.a() > 0,
+                egui::Shape::Rect(r) => r.fill.a() > 0,
+                _ => false,
+            });
+            assert!(
+                !has_bg_fill,
+                "{theme_name}: overflow button must not draw an active background fill when popover is closed"
+            );
+            let expected_dot = egui::pos2(rect.right() - 5.0, rect.top() + 5.0);
+            let has_dot = flat.iter().any(|s| {
+                let egui::Shape::Mesh(m) = s else {
+                    return false;
+                };
+                m.vertices.len() == 129
+                    && m.vertices[0].pos.distance(expected_dot) < 0.25
+                    && m.vertices[0].color == expected_dot_col
+            });
+            assert!(
+                has_dot,
+                "{theme_name}: overflow button must render the active indicator dot"
+            );
+            let has_active_chevron = flat.iter().any(|s| match s {
+                egui::Shape::Mesh(m) => {
+                    m.vertices.len() != 129
+                        && m.vertices.iter().any(|v| v.color == t.header_active_fg)
+                }
+                _ => false,
+            });
+            assert!(
+                has_active_chevron,
+                "{theme_name}: overflow button must tint the chevron with header_active_fg when a hidden tool is active"
+            );
+
+            // Open popover with hidden active tool: filled header_active_bg allowed, still no outline border, dot kept.
+            app.view.toolbar_overflow_popover_open = true;
+            let (rect_open, shapes_open) = render_overflow_btn(&ctx, &mut app, &t, 12, &mut time);
+            let mut flat_open = Vec::new();
+            for cs in &shapes_open {
+                collect_flat_shapes(&cs.shape, &mut flat_open);
+            }
+            let has_open_stroke = flat_open.iter().any(|s| has_visible_stroke(s));
+            assert!(
+                !has_open_stroke,
+                "{theme_name}: overflow button must not draw an outline border when popover is open"
+            );
+            let has_open_fill = flat_open.iter().any(|s| match s {
+                egui::Shape::Path(p) => p.fill == t.header_active_bg,
+                egui::Shape::Rect(r) => r.fill == t.header_active_bg,
+                _ => false,
+            });
+            assert!(
+                has_open_fill,
+                "{theme_name}: overflow button should show active background fill while popover is open"
+            );
+            let expected_dot_open = egui::pos2(rect_open.right() - 5.0, rect_open.top() + 5.0);
+            let has_open_dot = flat_open.iter().any(|s| {
+                let egui::Shape::Mesh(m) = s else {
+                    return false;
+                };
+                m.vertices.len() == 129
+                    && m.vertices[0].pos.distance(expected_dot_open) < 0.25
+                    && m.vertices[0].color == expected_dot_col
+            });
+            assert!(
+                has_open_dot,
+                "{theme_name}: overflow button should retain the dot while popover is open and a hidden tool is active"
+            );
+
+            // Visible tool selected and popover closed: no border, no fill, no dot.
+            app.view.toolbar_overflow_popover_open = false;
+            app.session
+                .execute("tool.select", &json!({ "tool": "FountainPen" }))
+                .unwrap();
+            let (_, shapes_idle) = render_overflow_btn(&ctx, &mut app, &t, 12, &mut time);
+            let mut flat_idle = Vec::new();
+            for cs in &shapes_idle {
+                collect_flat_shapes(&cs.shape, &mut flat_idle);
+            }
+            let has_idle_dot = flat_idle
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Mesh(m) if m.vertices.len() == 129));
+            assert!(
+                !has_idle_dot,
+                "{theme_name}: overflow button must not show indicator dot when active tool is visible"
+            );
+        }
+    }
+
+    #[test]
+    fn elements_popover_header_uses_full_color_sticker_icon() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.elements_popover_open = true;
+        app.view.elements_popover_anchor = Some(egui::Rect::from_min_size(
+            egui::pos2(600.0, 8.0),
+            Vec2::splat(34.0),
+        ));
+        app.view.stickers_tab = crate::StickersTab::Starter;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut yellow_textures = std::collections::HashSet::new();
+        let mut shapes = Vec::new();
+        for i in 0..4 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(i as f64 * 0.05),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |ui| {
+                    show_elements_popover(&mut app, ui);
+                },
+            );
+            for (tex_id, deltas) in &out.textures_delta.set {
+                for delta in deltas {
+                    let egui::ImageData::Color(img) = &delta.image;
+                    let has_sticker_yellow = img
+                        .pixels
+                        .iter()
+                        .any(|p| p.a() > 200 && p.r() > 230 && p.g() > 200 && p.b() < 110);
+                    if has_sticker_yellow {
+                        yellow_textures.insert(*tex_id);
+                    }
+                }
+            }
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+
+        fn collect_header_badge_and_meshes<'a>(
+            shape: &'a egui::Shape,
+            accent_soft: Color32,
+            badges: &mut Vec<egui::Rect>,
+            meshes: &mut Vec<&'a egui::Mesh>,
+        ) {
+            match shape {
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_header_badge_and_meshes(s, accent_soft, badges, meshes);
+                    }
+                }
+                egui::Shape::Rect(r)
+                    if r.fill == accent_soft
+                        && (r.rect.width() - 34.0).abs() < 0.5
+                        && (r.rect.height() - 34.0).abs() < 0.5 =>
+                {
+                    badges.push(r.rect);
+                }
+                egui::Shape::Mesh(m) => meshes.push(m),
+                _ => {}
+            }
+        }
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut badges = Vec::new();
+        let mut meshes = Vec::new();
+        for cs in &shapes {
+            collect_header_badge_and_meshes(&cs.shape, t.accent_soft, &mut badges, &mut meshes);
+        }
+        let header_badge = badges
+            .first()
+            .copied()
+            .expect("Stickers & Elements header icon badge");
+        let badge_has_yellow_sticker = meshes.iter().any(|m| {
+            yellow_textures.contains(&m.texture_id)
+                && m.vertices.iter().any(|v| header_badge.contains(v.pos))
+        });
+        assert!(
+            badge_has_yellow_sticker,
+            "Stickers & Elements header badge must render the full-color Sticker icon"
         );
     }
 

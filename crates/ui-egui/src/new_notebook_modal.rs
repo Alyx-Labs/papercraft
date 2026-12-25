@@ -2421,159 +2421,31 @@ fn draw_custom_covers_section(
     }
 }
 
-fn draw_cover_gallery(
+#[allow(clippy::too_many_arguments)]
+fn draw_cover_category_section(
     app: &mut PaperCraftApp,
     mode: NotebookModalMode,
     ui: &mut egui::Ui,
+    category: papercraft_doc::CoverCategory,
+    has_custom_cover: bool,
+    dims: (u32, u32),
+    cols: usize,
     t: &Tokens,
 ) {
-    let cols = gallery_columns(ui.available_width());
-    let dims = paper_effective_dims(app, mode);
-
-    draw_custom_covers_section(app, mode, ui, dims, cols, t);
-    ui.add_space(GALLERY_SECTION_GAP);
-
-    let has_custom_cover = active_custom_cover_preview(app, mode).is_some();
-    for (cat_idx, &category) in papercraft_doc::CoverCategory::ALL.iter().enumerate() {
-        if cat_idx > 0 {
-            ui.add_space(GALLERY_SECTION_GAP);
-        }
-        draw_collapsible_category(
-            ui,
-            (mode.id_salt(), category.id_key()),
-            category.label(),
-            true,
-            t,
-            |ui| {
-                if category == papercraft_doc::CoverCategory::Classic {
-                    let mut items: Vec<Option<NotebookCover>> =
-                        category.covers().iter().copied().map(Some).collect();
-                    // Append the multicolor Custom Color card right inside Classic Hardcovers.
-                    items.push(None);
-                    draw_card_grid(ui, &items, cols, |col_ui, &entry| match entry {
-                        Some(cand) => {
-                            let selected = !has_custom_cover && cover(app, mode) == cand;
-                            let tile_id = col_ui.make_persistent_id((
-                                mode.id_salt(),
-                                category.id_key(),
-                                cand.label(),
-                            ));
-                            if draw_gallery_card(
-                                col_ui,
-                                tile_id,
-                                cand.label(),
-                                cand.description(),
-                                selected,
-                                t,
-                                |ui, thumb_rect, border_col| {
-                                    let book = crate::cover_art::adaptive_notebook_cover_rect(
-                                        thumb_rect, dims, false, 0.0,
-                                    );
-                                    crate::cover_art::paint_notebook_cover(
-                                        ui.painter(),
-                                        book,
-                                        cand,
-                                        border_col,
-                                    );
-                                },
-                            )
-                            .clicked()
-                            {
-                                clear_custom_cover_selection(app, mode);
-                                *cover_mut(app, mode) = cand;
-                                app.view.cover_color_draft.set_color(cand.primary_color());
-                                collapse_custom_color_studio(app);
-                            }
-                        }
-                        None => {
-                            let current = cover(app, mode);
-                            let selected = !has_custom_cover && current.is_custom();
-                            let tip = if selected {
-                                format!(
-                                    "{} — click to open or hide the custom color picker",
-                                    current.display_label()
-                                )
-                            } else {
-                                "Pick any solid cover color — click to open the HSV/Hex color picker"
-                                    .to_string()
-                            };
-                            let tile_id = col_ui.make_persistent_id((
-                                mode.id_salt(),
-                                category.id_key(),
-                                "custom_color_picker_card",
-                            ));
-                            if draw_gallery_card(
-                                col_ui,
-                                tile_id,
-                                "Custom Color",
-                                &tip,
-                                selected,
-                                t,
-                                |ui, thumb_rect, border_col| {
-                                    let book = crate::cover_art::adaptive_notebook_cover_rect(
-                                        thumb_rect, dims, false, 0.0,
-                                    );
-                                    crate::cover_art::paint_custom_color_cover_card(
-                                        ui.painter(),
-                                        book,
-                                        border_col,
-                                    );
-                                    if selected {
-                                        let dot_c = pos2(book.right() - 6.0, book.bottom() - 6.0);
-                                        let dot_fill =
-                                            crate::theme::to_color32(current.primary_color());
-                                        ui.painter().circle_filled(dot_c, 6.0, t.panel_bg);
-                                        ui.painter().circle_filled(dot_c, 4.5, dot_fill);
-                                        ui.painter().circle_stroke(
-                                            dot_c,
-                                            4.5,
-                                            Stroke::new(0.8, t.border),
-                                        );
-                                    }
-                                },
-                            )
-                            .clicked()
-                            {
-                                clear_custom_cover_selection(app, mode);
-                                if selected && app.view.cover_color_draft.open {
-                                    app.view.cover_color_draft.open = false;
-                                } else {
-                                    let picked = app.view.cover_color_draft.current_color();
-                                    *cover_mut(app, mode) = NotebookCover::from_color(picked);
-                                    app.view.cover_color_draft.open = true;
-                                }
-                            }
-                        }
-                    });
-
-                    if app.view.cover_color_draft.open {
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(
-                                "Pick any solid cover color with HSV sliders, quick swatches, or a #RRGGBB hex code.",
-                            )
-                            .size(11.0)
-                            .color(t.text_muted),
-                        );
-                        ui.add_space(6.0);
-                        let prev_cover = cover(app, mode);
-                        let mut cover_val = prev_cover;
-                        let done_clicked = draw_inline_custom_cover_studio(
-                            ui,
-                            &mut cover_val,
-                            &mut app.view.cover_color_draft,
-                            t,
-                        );
-                        if cover_val != prev_cover {
-                            clear_custom_cover_selection(app, mode);
-                            *cover_mut(app, mode) = cover_val;
-                        }
-                        if done_clicked {
-                            app.view.cover_color_draft.open = false;
-                        }
-                    }
-                } else {
-                    draw_card_grid(ui, category.covers(), cols, |col_ui, &cand| {
+    draw_collapsible_category(
+        ui,
+        (mode.id_salt(), category.id_key()),
+        category.label(),
+        true,
+        t,
+        |ui| {
+            if category == papercraft_doc::CoverCategory::Classic {
+                let mut items: Vec<Option<NotebookCover>> =
+                    category.covers().iter().copied().map(Some).collect();
+                // Append the multicolor Custom Color card right inside Classic Hardcovers.
+                items.push(None);
+                draw_card_grid(ui, &items, cols, |col_ui, &entry| match entry {
+                    Some(cand) => {
                         let selected = !has_custom_cover && cover(app, mode) == cand;
                         let tile_id = col_ui.make_persistent_id((
                             mode.id_salt(),
@@ -2606,10 +2478,164 @@ fn draw_cover_gallery(
                             app.view.cover_color_draft.set_color(cand.primary_color());
                             collapse_custom_color_studio(app);
                         }
-                    });
+                    }
+                    None => {
+                        let current = cover(app, mode);
+                        let selected = !has_custom_cover && current.is_custom();
+                        let tip = if selected {
+                            format!(
+                                "{} — click to open or hide the custom color picker",
+                                current.display_label()
+                            )
+                        } else {
+                            "Pick any solid cover color — click to open the HSV/Hex color picker"
+                                .to_string()
+                        };
+                        let tile_id = col_ui.make_persistent_id((
+                            mode.id_salt(),
+                            category.id_key(),
+                            "custom_color_picker_card",
+                        ));
+                        if draw_gallery_card(
+                            col_ui,
+                            tile_id,
+                            "Custom Color",
+                            &tip,
+                            selected,
+                            t,
+                            |ui, thumb_rect, border_col| {
+                                let book = crate::cover_art::adaptive_notebook_cover_rect(
+                                    thumb_rect, dims, false, 0.0,
+                                );
+                                crate::cover_art::paint_custom_color_cover_card(
+                                    ui.painter(),
+                                    book,
+                                    border_col,
+                                );
+                                if selected {
+                                    let dot_c = pos2(book.right() - 6.0, book.bottom() - 6.0);
+                                    let dot_fill =
+                                        crate::theme::to_color32(current.primary_color());
+                                    ui.painter().circle_filled(dot_c, 6.0, t.panel_bg);
+                                    ui.painter().circle_filled(dot_c, 4.5, dot_fill);
+                                    ui.painter().circle_stroke(
+                                        dot_c,
+                                        4.5,
+                                        Stroke::new(0.8, t.border),
+                                    );
+                                }
+                            },
+                        )
+                        .clicked()
+                        {
+                            clear_custom_cover_selection(app, mode);
+                            if selected && app.view.cover_color_draft.open {
+                                app.view.cover_color_draft.open = false;
+                            } else {
+                                let picked = app.view.cover_color_draft.current_color();
+                                *cover_mut(app, mode) = NotebookCover::from_color(picked);
+                                app.view.cover_color_draft.open = true;
+                            }
+                        }
+                    }
+                });
+
+                if app.view.cover_color_draft.open {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(
+                            "Pick any solid cover color with HSV sliders, quick swatches, or a #RRGGBB hex code.",
+                        )
+                        .size(11.0)
+                        .color(t.text_muted),
+                    );
+                    ui.add_space(6.0);
+                    let prev_cover = cover(app, mode);
+                    let mut cover_val = prev_cover;
+                    let done_clicked = draw_inline_custom_cover_studio(
+                        ui,
+                        &mut cover_val,
+                        &mut app.view.cover_color_draft,
+                        t,
+                    );
+                    if cover_val != prev_cover {
+                        clear_custom_cover_selection(app, mode);
+                        *cover_mut(app, mode) = cover_val;
+                    }
+                    if done_clicked {
+                        app.view.cover_color_draft.open = false;
+                    }
                 }
-            },
-        );
+            } else {
+                draw_card_grid(ui, category.covers(), cols, |col_ui, &cand| {
+                    let selected = !has_custom_cover && cover(app, mode) == cand;
+                    let tile_id = col_ui.make_persistent_id((
+                        mode.id_salt(),
+                        category.id_key(),
+                        cand.label(),
+                    ));
+                    if draw_gallery_card(
+                        col_ui,
+                        tile_id,
+                        cand.label(),
+                        cand.description(),
+                        selected,
+                        t,
+                        |ui, thumb_rect, border_col| {
+                            let book = crate::cover_art::adaptive_notebook_cover_rect(
+                                thumb_rect, dims, false, 0.0,
+                            );
+                            crate::cover_art::paint_notebook_cover(
+                                ui.painter(),
+                                book,
+                                cand,
+                                border_col,
+                            );
+                        },
+                    )
+                    .clicked()
+                    {
+                        clear_custom_cover_selection(app, mode);
+                        *cover_mut(app, mode) = cand;
+                        app.view.cover_color_draft.set_color(cand.primary_color());
+                        collapse_custom_color_studio(app);
+                    }
+                });
+            }
+        },
+    );
+}
+
+fn draw_cover_gallery(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) {
+    let cols = gallery_columns(ui.available_width());
+    let dims = paper_effective_dims(app, mode);
+    let has_custom_cover = active_custom_cover_preview(app, mode).is_some();
+
+    draw_cover_category_section(
+        app,
+        mode,
+        ui,
+        papercraft_doc::CoverCategory::NoCover,
+        has_custom_cover,
+        dims,
+        cols,
+        t,
+    );
+    ui.add_space(GALLERY_SECTION_GAP);
+
+    draw_custom_covers_section(app, mode, ui, dims, cols, t);
+
+    for &category in papercraft_doc::CoverCategory::ALL {
+        if category == papercraft_doc::CoverCategory::NoCover {
+            continue;
+        }
+        ui.add_space(GALLERY_SECTION_GAP);
+        draw_cover_category_section(app, mode, ui, category, has_custom_cover, dims, cols, t);
     }
 }
 
@@ -3283,6 +3309,66 @@ mod tests {
         }
     }
 
+    fn find_all_label_centers(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Vec<Pos2> {
+        fn visit(shape: &egui::Shape, needle: &str, out: &mut Vec<Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    out.push(t.pos + t.galley.rect.center().to_vec2());
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, needle, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in shapes {
+            visit(&c.shape, needle, &mut out);
+        }
+        out
+    }
+
+    fn click_last_label(ctx: &egui::Context, app: &mut PaperCraftApp, label: &str, base_time: f64) {
+        let mut shapes = Vec::new();
+        for i in 0..4 {
+            shapes = run_frame(ctx, app, Vec::new(), base_time + f64::from(i) * 0.03);
+        }
+        let pos = find_all_label_centers(&shapes, label)
+            .into_iter()
+            .last()
+            .unwrap_or_else(|| panic!("expected label {label:?} in modal"));
+        let _ = run_frame(
+            ctx,
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            base_time + 0.14,
+        );
+        let _ = run_frame(
+            ctx,
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            base_time + 0.16,
+        );
+    }
+
     fn find_label_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<Pos2> {
         fn visit(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
             match shape {
@@ -3355,6 +3441,66 @@ mod tests {
         );
     }
 
+    fn assert_no_cover_category_first(ctx: &egui::Context, app: &mut PaperCraftApp) {
+        let mut initial_shapes = Vec::new();
+        for i in 0..4 {
+            initial_shapes = run_frame(ctx, app, Vec::new(), 0.12 + f64::from(i) * 0.02);
+        }
+        let no_cover_positions = find_all_label_centers(&initial_shapes, "No Cover");
+        assert!(
+            no_cover_positions.len() >= 2,
+            "expected separate No Cover category header and card, got {no_cover_positions:?}"
+        );
+        let custom_covers_pos = find_label_center(&initial_shapes, "Custom Covers")
+            .expect("expected Custom Covers heading");
+        let classic_pos = find_label_center(&initial_shapes, "Classic Hardcovers")
+            .expect("expected Classic Hardcovers heading");
+        assert!(
+            no_cover_positions[0].y < no_cover_positions[1].y
+                && no_cover_positions[1].y < custom_covers_pos.y
+                && custom_covers_pos.y < classic_pos.y,
+            "expected No Cover (header+card) before Custom Covers before Classic Hardcovers: {no_cover_positions:?}, {custom_covers_pos:?}, {classic_pos:?}"
+        );
+    }
+
+    fn scroll_until_label_visible(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        label: &str,
+        delta_y: f32,
+        base_time: f64,
+    ) {
+        let mut last_shapes = Vec::new();
+        let mut t = base_time;
+        for _ in 0..32 {
+            let events = vec![
+                egui::Event::PointerMoved(pos2(800.0, 420.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta_y * 0.5),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            t += 0.02;
+            last_shapes = run_frame(ctx, app, events, t);
+            if let Some(pos) = find_all_label_centers(&last_shapes, label)
+                .into_iter()
+                .last()
+                && (120.0..=680.0).contains(&pos.y)
+            {
+                return;
+            }
+        }
+        let mut seen = Vec::new();
+        collect_texts(&last_shapes, &mut seen);
+        panic!(
+            "could not scroll {label:?} into view (delta_y={delta_y}); visible: {}",
+            seen.join(" | ")
+        );
+    }
+
     #[test]
     fn split_pane_new_notebook_modal_switches_between_cover_and_paper_galleries_and_creates_notebook()
      {
@@ -3418,13 +3564,10 @@ mod tests {
             let _ = scroll_gallery(0.0, 0.54);
         }
 
+        assert_no_cover_category_first(&ctx, &mut app);
+
         let joined = texts.join(" | ");
-        for expected in [
-            "New Notebook",
-            "Classic Hardcovers",
-            "Studio & Labels",
-            "Create Notebook",
-        ] {
+        for expected in ["New Notebook", "No Cover", "Classic Hardcovers", "Create Notebook"] {
             assert!(
                 joined.contains(expected),
                 "missing {expected:?} in: {joined}"
@@ -3432,62 +3575,39 @@ mod tests {
         }
         scroll_and_collect(&ctx, &mut app, &joined);
 
-        fn scroll_until_label_visible(
-            ctx: &egui::Context,
-            app: &mut PaperCraftApp,
-            label: &str,
-            delta_y: f32,
-            base_time: f64,
-        ) {
-            for step in 0..10 {
-                let events = vec![
-                    egui::Event::PointerMoved(pos2(800.0, 420.0)),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: vec2(0.0, delta_y),
-                        phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Wheel,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ];
-                let shapes = run_frame(ctx, app, events, base_time + f64::from(step) * 0.02);
-                if find_label_center(&shapes, label).is_some() {
-                    return;
-                }
-            }
-        }
-
         // Pick an illustrated cover from Artistic & Editorial and verify Square format adapts preview.
         app.view
             .new_notebook_format
             .select_preset(PageResolutionPreset::Square);
         let _ = run_frame(&ctx, &mut app, Vec::new(), 0.56);
         scroll_until_label_visible(&ctx, &mut app, "Risograph Arch", -240.0, 0.58);
-        click_label(&ctx, &mut app, "Risograph Arch", 0.80);
+        click_label(&ctx, &mut app, "Risograph Arch", 1.30);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::RisographArch);
 
         // Pick a cover from Classic Hardcovers.
-        scroll_until_label_visible(&ctx, &mut app, "Sage Green", 240.0, 1.00);
-        click_label(&ctx, &mut app, "Sage Green", 1.25);
+        scroll_until_label_visible(&ctx, &mut app, "Sage Green", 240.0, 1.55);
+        click_label(&ctx, &mut app, "Sage Green", 2.30);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::SageGreen);
 
-        // Click the multicolor Custom Color card to open the inline color picker, then pick No Cover.
-        click_label(&ctx, &mut app, "Custom Color", 1.50);
+        // Click the multicolor Custom Color card to open the inline color picker, then scroll back up to pick No Cover.
+        click_label(&ctx, &mut app, "Custom Color", 2.55);
         assert!(app.view.cover_color_draft.open);
         assert!(app.view.new_notebook_cover.is_custom());
-        click_label(&ctx, &mut app, "No Cover", 1.75);
+        scroll_until_label_visible(&ctx, &mut app, "No Cover", 240.0, 2.80);
+        click_last_label(&ctx, &mut app, "No Cover", 3.55);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::NoCover);
         assert!(!app.view.cover_color_draft.open);
-        click_label(&ctx, &mut app, "Sage Green", 2.00);
+        scroll_until_label_visible(&ctx, &mut app, "Sage Green", -240.0, 3.80);
+        click_label(&ctx, &mut app, "Sage Green", 4.55);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::SageGreen);
 
         // Switch to Paper gallery via the left Paper preview card.
-        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 2.25);
+        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 4.80);
         assert_eq!(app.view.new_notebook_step, 1);
 
         let mut paper_texts = Vec::new();
         for i in 0..4 {
-            let shapes = run_frame(&ctx, &mut app, Vec::new(), 2.50 + f64::from(i) * 0.03);
+            let shapes = run_frame(&ctx, &mut app, Vec::new(), 5.05 + f64::from(i) * 0.03);
             paper_texts.clear();
             collect_texts(&shapes, &mut paper_texts);
         }
@@ -3500,14 +3620,14 @@ mod tests {
         }
 
         // Select Cornell paper template, add favorite/tags/custom title, and create in 1 click.
-        click_label(&ctx, &mut app, PaperTemplate::Cornell.label(), 2.75);
+        click_label(&ctx, &mut app, PaperTemplate::Cornell.label(), 5.30);
         assert_eq!(app.view.new_notebook_template, PaperTemplate::Cornell);
 
         app.view.new_notebook_title = "Linear Algebra".to_string();
         app.view.new_notebook_folder = "University/Fall".to_string();
         app.view.new_notebook_favorite = true;
         app.view.new_notebook_tag_input = "math, notes".to_string();
-        click_label(&ctx, &mut app, "+#exam", 3.00);
+        click_label(&ctx, &mut app, "+#exam", 5.55);
         app.view
             .new_notebook_format
             .select_preset(PageResolutionPreset::A4);
@@ -3515,7 +3635,7 @@ mod tests {
             .new_notebook_format
             .set_orientation(PageOrientation::Landscape);
 
-        click_label(&ctx, &mut app, "Create Notebook", 3.30);
+        click_label(&ctx, &mut app, "Create Notebook", 5.85);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.doc.title, "Linear Algebra");
         assert_eq!(app.session.doc.cover, NotebookCover::SageGreen);
@@ -3555,8 +3675,9 @@ mod tests {
         }
         let joined = texts.join(" | ");
         assert!(joined.contains("Notebook Settings"), "got: {joined}");
+        assert!(joined.contains("No Cover"), "got: {joined}");
+        assert!(joined.contains("Custom Covers"), "got: {joined}");
         assert!(joined.contains("Classic Hardcovers"), "got: {joined}");
-        assert!(joined.contains("Studio & Labels"), "got: {joined}");
         assert!(!joined.contains("Move to Trash"), "got: {joined}");
         assert!(!joined.contains("Merge..."), "got: {joined}");
         assert!(!joined.contains("Rotate 90°"), "got: {joined}");

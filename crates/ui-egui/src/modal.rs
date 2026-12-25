@@ -9,7 +9,7 @@
 use egui::Color32;
 use egui::emath::GuiRounding as _;
 
-use crate::icons::{Icon, icon_button, paint_icon};
+use crate::icons::{Icon, icon_button, paint_icon, paint_icon_with_active};
 use crate::theme::Tokens;
 use crate::{PaperCraftApp, customization_modals, export_modal, folder_modals};
 
@@ -1588,11 +1588,12 @@ fn draw_dialog_header(
             let (badge_rect, _) =
                 ui.allocate_exact_size(egui::vec2(badge_w, badge_w), egui::Sense::hover());
             ui.painter().rect_filled(badge_rect, 8.0, t.accent_soft);
-            paint_icon(
+            paint_icon_with_active(
                 ui.painter(),
                 badge_rect.shrink(if compact_height { 4.5 } else { 6.0 }),
                 spec.icon,
                 t.accent_icon_fg(),
+                spec.icon.is_multicolor(),
             );
             ui.add_space(gap);
 
@@ -3136,6 +3137,94 @@ mod tests {
             failures.is_empty(),
             "Found Unaligned warnings:\n{}",
             failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn save_sticker_modal_header_renders_full_color_sticker_icon() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        let ctx = egui::Context::default();
+        let viewport = egui::vec2(1280.0, 800.0);
+        let mut yellow_textures = std::collections::HashSet::new();
+
+        fn collect_badge_and_meshes<'a>(
+            shape: &'a egui::Shape,
+            accent_soft: Color32,
+            badges: &mut Vec<egui::Rect>,
+            meshes: &mut Vec<&'a egui::Mesh>,
+        ) {
+            match shape {
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_badge_and_meshes(s, accent_soft, badges, meshes);
+                    }
+                }
+                egui::Shape::Rect(r)
+                    if r.fill == accent_soft
+                        && (r.rect.width() - 32.0).abs() < 0.5
+                        && (r.rect.height() - 32.0).abs() < 0.5 =>
+                {
+                    badges.push(r.rect);
+                }
+                egui::Shape::Mesh(m) => meshes.push(m),
+                _ => {}
+            }
+        }
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut render_step = |step: crate::SaveStickerStep, base_time: f64| -> bool {
+            app.view.save_sticker_step = step;
+            let mut shapes = Vec::new();
+            for i in 0..4 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        time: Some(base_time + i as f64 * 0.05),
+                        predicted_dt: 0.05,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = show_inner(&mut app, ui, ActiveModal::SaveSticker);
+                    },
+                );
+                for (tex_id, deltas) in &out.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(img) = &delta.image;
+                        if img
+                            .pixels
+                            .iter()
+                            .any(|p| p.a() > 200 && p.r() > 230 && p.g() > 200 && p.b() < 110)
+                        {
+                            yellow_textures.insert(*tex_id);
+                        }
+                    }
+                }
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let mut badges = Vec::new();
+            let mut meshes = Vec::new();
+            for cs in &shapes {
+                collect_badge_and_meshes(&cs.shape, t.accent_soft, &mut badges, &mut meshes);
+            }
+            let header_badge = badges
+                .first()
+                .copied()
+                .expect("SaveSticker modal header badge");
+            meshes.iter().any(|m| {
+                yellow_textures.contains(&m.texture_id)
+                    && m.vertices.iter().any(|v| header_badge.contains(v.pos))
+            })
+        };
+
+        assert!(
+            render_step(crate::SaveStickerStep::ChooseCollection, 0.0),
+            "SaveSticker step 1 header badge must render the full-color Sticker icon"
+        );
+        assert!(
+            !render_step(crate::SaveStickerStep::CreateCollection, 0.5),
+            "SaveSticker step 2 (CreateCollection) header badge must render monochrome FolderPlus"
         );
     }
 }

@@ -2853,3 +2853,99 @@ fn map_storage_err(e: redb::StorageError) -> DbError {
 fn map_commit_err(e: redb::CommitError) -> DbError {
     DbError::Storage(e.to_string())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use papercraft_doc::PenPointerStyle;
+
+    struct TempDbDir(std::path::PathBuf);
+
+    impl TempDbDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "papercraft_server_db_{label}_{}_{}",
+                std::process::id(),
+                Uuid::new_v4()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp db dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDbDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn studio_prefs_pointer_style_roundtrips_and_legacy_row_defaults() {
+        let legacy_row_json = serde_json::json!({
+            "version": 1,
+            "updated_at_ms": 1_700_000_000_000_i64,
+            "content_hash": "abc",
+            "prefs": {}
+        })
+        .to_string();
+        let legacy_row: StoredPrefsRow =
+            from_json(&legacy_row_json).expect("legacy StoredPrefsRow should deserialize");
+        assert_eq!(legacy_row.prefs.pen_pointer_style, PenPointerStyle::NibRing);
+        assert!(!legacy_row.prefs.hide_pointer_while_writing);
+
+        let temp = TempDbDir::new("pointer_style_prefs");
+        let db = ServerDb::open(&temp.0.join("sync.redb")).expect("open temp db");
+        let auth = db
+            .register_user(
+                "pointeruser",
+                "strong-password-1",
+                Some("Pointer User"),
+                Some("TestDesktop"),
+                true,
+                TokenTtls {
+                    access_ttl_ms: 60_000,
+                    refresh_ttl_ms: 600_000,
+                },
+            )
+            .expect("register user");
+
+        let custom_prefs = UserStudioConfig {
+            pen_pointer_style: PenPointerStyle::Crosshair,
+            hide_pointer_while_writing: true,
+            ..UserStudioConfig::default()
+        };
+        let push_resp = db
+            .push_changes(
+                &auth.user.user_id,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "TestDesktop".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: Some(LocalPrefsPush {
+                        base_version: 0,
+                        content_hash: canonical_prefs_hash(&custom_prefs),
+                        prefs: custom_prefs,
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect("push studio prefs");
+        assert_eq!(push_resp.prefs_version, 1);
+        assert!(push_resp.prefs_conflict.is_none());
+
+        let pulled = db
+            .pull_changes(&auth.user.user_id, 0)
+            .expect("pull studio prefs");
+        let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
+        assert_eq!(remote_prefs.version, 1);
+        assert_eq!(
+            remote_prefs.prefs.pen_pointer_style,
+            PenPointerStyle::Crosshair
+        );
+        assert!(remote_prefs.prefs.hide_pointer_while_writing);
+    }
+}

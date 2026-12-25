@@ -9,9 +9,9 @@ use egui::{
 };
 use papercraft_doc::{
     Document, GeometricShape, InkStroke, ListItemKind, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PageImage,
-    PagePaintStep, PaperColor, PaperTemplate, PenKind, PenSettings, ShapeKind, ShapeLineStyle,
-    StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan, TextStyleAttr, UiTheme,
-    normalize_text_spans, parse_list_line_prefix,
+    PagePaintStep, PaperColor, PaperTemplate, PenKind, PenPointerStyle, PenSettings, ShapeKind,
+    ShapeLineStyle, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan,
+    TextStyleAttr, UiTheme, normalize_text_spans, parse_list_line_prefix,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::{Affine2, Point};
@@ -6272,6 +6272,11 @@ fn contrast_halo(ring: Color32, paper_bg: Color32) -> Color32 {
     }
 }
 
+/// Shared halo contrast helper so canvas pointers and settings previews stay consistent.
+pub(crate) fn pointer_contrast_halo(ring: Color32, paper_bg: Color32) -> Color32 {
+    contrast_halo(ring, paper_bg)
+}
+
 fn live_pointer_screen_pos(app: &PaperCraftApp, xf: Affine2) -> Option<Pos2> {
     let pt = match app.session.active_tool {
         ToolKind::Pen(_) => app
@@ -6419,6 +6424,15 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
     {
+        egui::CursorIcon::Default
+    } else if matches!(app.session.active_tool, ToolKind::Pen(_))
+        && !app
+            .session
+            .prefs
+            .pen_pointer_style
+            .uses_custom_canvas_pointer()
+    {
+        // Fall back to the native OS mouse cursor and standard system stylus hover behavior.
         egui::CursorIcon::Default
     } else {
         // Hide the OS arrow over the canvas so only the low-clutter nib/eraser reticle appears.
@@ -16188,6 +16202,89 @@ fn draw_locator_ticks(p: &egui::Painter, center: Pos2, r: f32, fg: Color32, halo
     }
 }
 
+/// Color triple used when painting a custom writing-pen pointer or its preview swatch.
+#[derive(Clone, Copy)]
+pub(crate) struct PenPointerPalette {
+    pub ring: Color32,
+    pub halo: Color32,
+    pub accent: Color32,
+}
+
+/// Draws the procedural geometry for a custom writing-pen canvas pointer centered at `center`.
+pub(crate) fn paint_pen_pointer_geometry(
+    p: &egui::Painter,
+    center: Pos2,
+    style: PenPointerStyle,
+    nib_radius: f32,
+    is_pencil: bool,
+    palette: PenPointerPalette,
+) {
+    match style {
+        PenPointerStyle::NibRing => {
+            let r = nib_radius.clamp(2.0, 120.0);
+            p.circle_stroke(center, r, Stroke::new(2.6, palette.halo));
+            p.circle_stroke(center, r, Stroke::new(1.3, palette.ring));
+            if is_pencil {
+                let off = (r + 3.0).clamp(5.0, 14.0);
+                for [dx, dy] in [[-1.0_f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] {
+                    p.circle_filled(
+                        center + Vec2::new(dx * off * 0.7, dy * off * 0.7),
+                        1.1,
+                        palette.ring,
+                    );
+                }
+            }
+            if r < 6.5 {
+                draw_locator_ticks(p, center, r, palette.ring, palette.halo);
+            }
+            p.circle_filled(center, 2.1, palette.halo);
+            p.circle_filled(center, 1.35, palette.accent);
+        }
+        PenPointerStyle::HollowRing => {
+            let r = nib_radius.clamp(3.0, 120.0);
+            p.circle_stroke(center, r, Stroke::new(2.5, palette.halo));
+            p.circle_stroke(center, r, Stroke::new(1.35, palette.ring));
+        }
+        PenPointerStyle::Dot => {
+            let dot_fg = Color32::from_rgba_unmultiplied(
+                palette.ring.r(),
+                palette.ring.g(),
+                palette.ring.b(),
+                palette.ring.a().max(230),
+            );
+            p.circle_filled(center, 3.8, palette.halo);
+            p.circle_filled(center, 2.4, dot_fg);
+        }
+        PenPointerStyle::Crosshair => {
+            let fg = Color32::from_rgba_unmultiplied(
+                palette.ring.r(),
+                palette.ring.g(),
+                palette.ring.b(),
+                palette.ring.a().max(225),
+            );
+            let inner = 2.8_f32;
+            let outer = 8.8_f32;
+            let offsets = [
+                (Vec2::new(inner, 0.0), Vec2::new(outer, 0.0)),
+                (Vec2::new(-inner, 0.0), Vec2::new(-outer, 0.0)),
+                (Vec2::new(0.0, inner), Vec2::new(0.0, outer)),
+                (Vec2::new(0.0, -inner), Vec2::new(0.0, -outer)),
+            ];
+            for (a, b) in offsets {
+                p.line_segment([center + a, center + b], Stroke::new(2.4, palette.halo));
+                p.line_segment([center + a, center + b], Stroke::new(1.2, fg));
+            }
+        }
+        PenPointerStyle::None => {}
+    }
+}
+
+fn is_actively_writing_pen_stroke(app: &PaperCraftApp) -> bool {
+    app.session.live_stroke.is_some()
+        || (matches!(app.session.active_tool, ToolKind::Pen(_))
+            && (app.view.active_pointer_stroke || app.view.active_touch_id.is_some()))
+}
+
 fn draw_pen_cursor(
     app: &PaperCraftApp,
     p: &egui::Painter,
@@ -16223,19 +16320,18 @@ fn draw_pen_cursor(
     let ring = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), base.a().max(210));
     let halo = contrast_halo(ring, paper_bg);
 
-    p.circle_stroke(hover, r, Stroke::new(2.6, halo));
-    p.circle_stroke(hover, r, Stroke::new(1.3, ring));
-    if pen.kind == PenKind::Pencil {
-        let off = (r + 3.0).clamp(5.0, 14.0);
-        for [dx, dy] in [[-1.0_f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] {
-            p.circle_filled(hover + Vec2::new(dx * off * 0.7, dy * off * 0.7), 1.1, ring);
-        }
-    }
-    if r < 6.5 {
-        draw_locator_ticks(p, hover, r, ring, halo);
-    }
-    p.circle_filled(hover, 2.1, halo);
-    p.circle_filled(hover, 1.35, t.accent);
+    paint_pen_pointer_geometry(
+        p,
+        hover,
+        app.session.prefs.pen_pointer_style,
+        r,
+        pen.kind == PenKind::Pencil,
+        PenPointerPalette {
+            ring,
+            halo,
+            accent: t.accent,
+        },
+    );
 }
 
 fn draw_cursor_and_tether(
@@ -16305,7 +16401,15 @@ fn draw_cursor_and_tether(
     }
 
     match app.session.active_tool {
-        ToolKind::Pen(_) => draw_pen_cursor(app, p, hover, paper_bg, t),
+        ToolKind::Pen(_) => {
+            let style = app.session.prefs.pen_pointer_style;
+            if style.uses_custom_canvas_pointer()
+                && !(app.session.prefs.hide_pointer_while_writing
+                    && is_actively_writing_pen_stroke(app))
+            {
+                draw_pen_cursor(app, p, hover, paper_bg, t);
+            }
+        }
         ToolKind::Eraser => {
             let r = (app.session.eraser_size * 0.5 * app.view.zoom).clamp(3.0, 140.0);
             let ring = if app.session.eraser_highlighter_only {
@@ -19304,6 +19408,401 @@ mod tests {
             "expected same-frame live stroke mesh without 1-frame delay"
         );
         out_draw.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn pen_pointer_style_none_uses_native_cursor_and_draws_no_custom_reticle() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute(
+                "page.setTemplate",
+                &serde_json::json!({ "template": "Blank" }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setPointerStyle",
+                &serde_json::json!({ "style": "None", "persist": false }),
+            )
+            .unwrap();
+
+        let hover_pos = pos2(640.0, 400.0);
+        let out_pen = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![egui::Event::PointerMoved(hover_pos)],
+        );
+        assert_eq!(
+            out_pen.platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+        assert!(out_pen.platform_output.cursor_image.is_none());
+        let mut circles = Vec::new();
+        let mut segments = Vec::new();
+        for cs in &out_pen.shapes {
+            collect_circles(&cs.shape, &mut circles);
+            collect_line_segments(&cs.shape, &mut segments);
+        }
+        assert!(
+            !circles.iter().any(|c| c.center.distance(hover_pos) < 1.0),
+            "None style must not draw custom circles at hover position"
+        );
+        assert!(
+            !segments
+                .iter()
+                .any(|[a, b]| a.distance(hover_pos) < 16.0 && b.distance(hover_pos) < 16.0),
+            "None style must not draw custom crosshair/tick segments at hover position"
+        );
+        out_pen.drop_without_applying_deltas();
+
+        // Eraser keeps its dedicated reticle and hides the OS cursor.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Eraser" }))
+            .unwrap();
+        let out_eraser = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![egui::Event::PointerMoved(hover_pos)],
+        );
+        assert_eq!(
+            out_eraser.platform_output.cursor_icon,
+            egui::CursorIcon::None
+        );
+        let mut eraser_circles = Vec::new();
+        for cs in &out_eraser.shapes {
+            collect_circles(&cs.shape, &mut eraser_circles);
+        }
+        assert!(
+            eraser_circles
+                .iter()
+                .any(|c| c.center.distance(hover_pos) < 0.5)
+        );
+        out_eraser.drop_without_applying_deltas();
+
+        // LaserPointer keeps its dedicated indicator and hides the OS cursor.
+        app.session
+            .execute(
+                "tool.select",
+                &serde_json::json!({ "tool": "LaserPointer" }),
+            )
+            .unwrap();
+        let out_laser = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![egui::Event::PointerMoved(hover_pos)],
+        );
+        assert_eq!(
+            out_laser.platform_output.cursor_icon,
+            egui::CursorIcon::None
+        );
+        out_laser.drop_without_applying_deltas();
+
+        // Switch back to Pen and confirm panning still shows Grab/Grabbing.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let out_space = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(hover_pos),
+            ],
+        );
+        assert_eq!(
+            out_space.platform_output.cursor_icon,
+            egui::CursorIcon::Grab
+        );
+        out_space.drop_without_applying_deltas();
+
+        let out_pan_down = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: hover_pos,
+                    button: egui::PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        out_pan_down.drop_without_applying_deltas();
+
+        let out_pan_move = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.096,
+            vec![egui::Event::PointerMoved(pos2(675.0, 420.0))],
+        );
+        assert_eq!(
+            out_pan_move.platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
+        out_pan_move.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn pen_pointer_styles_render_distinct_curated_geometry() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute(
+                "page.setTemplate",
+                &serde_json::json!({ "template": "Blank" }),
+            )
+            .unwrap();
+        let active_kind = app.session.active_pen().kind;
+        app.session
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "kind": active_kind, "size": 20.0 }),
+            )
+            .unwrap();
+        // Set 1:1 zoom so NibRing radius (10.0 pt) stays above the 6.5 pt fine-nib tick threshold.
+        app.view.zoom = 1.0;
+        app.view.pan = [40.0, 0.0];
+        let hover_pos = pos2(640.0, 400.0);
+
+        let inspect_style = |app: &mut PaperCraftApp, style: &str, t: f64| {
+            app.session
+                .execute(
+                    "pen.setPointerStyle",
+                    &serde_json::json!({ "style": style, "persist": false }),
+                )
+                .unwrap();
+            let out = run_editor_frame_with_hooks(
+                &ctx,
+                app,
+                t,
+                vec![egui::Event::PointerMoved(hover_pos)],
+            );
+            assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::None);
+            let mut circles = Vec::new();
+            let mut segments = Vec::new();
+            for cs in &out.shapes {
+                collect_circles(&cs.shape, &mut circles);
+                collect_line_segments(&cs.shape, &mut segments);
+            }
+            out.drop_without_applying_deltas();
+            let near_circles: Vec<_> = circles
+                .into_iter()
+                .filter(|c| c.center.distance(hover_pos) < 1.0)
+                .collect();
+            let near_segments = segments
+                .into_iter()
+                .filter(|[a, b]| a.distance(hover_pos) < 16.0 && b.distance(hover_pos) < 16.0)
+                .count();
+            (near_circles, near_segments)
+        };
+
+        // NibRing: outer halo + inner ring strokes + 2 center dots.
+        let (nib_circles, nib_segs) = inspect_style(&mut app, "NibRing", 0.016);
+        assert!(nib_circles.iter().any(|c| c.stroke.width > 0.0));
+        assert!(nib_circles.iter().any(|c| c.fill.a() > 0 && c.radius < 3.0));
+        assert_eq!(nib_segs, 0);
+
+        // HollowRing: outer halo + inner ring strokes, no center dot or ticks.
+        let (hollow_circles, hollow_segs) = inspect_style(&mut app, "HollowRing", 0.032);
+        assert_eq!(hollow_circles.len(), 2);
+        assert!(hollow_circles.iter().all(|c| c.stroke.width > 0.0));
+        assert_eq!(hollow_segs, 0);
+
+        // Dot: compact filled halo + dot, no ring stroke or ticks.
+        let (dot_circles, dot_segs) = inspect_style(&mut app, "Dot", 0.048);
+        assert_eq!(dot_circles.len(), 2);
+        assert!(
+            dot_circles
+                .iter()
+                .all(|c| c.fill.a() > 0 && c.stroke.width == 0.0)
+        );
+        assert_eq!(dot_segs, 0);
+
+        // Crosshair: 8 segments (4 halo + 4 foreground arms), no circles.
+        let (cross_circles, cross_segs) = inspect_style(&mut app, "Crosshair", 0.064);
+        assert!(cross_circles.is_empty());
+        assert_eq!(cross_segs, 8);
+    }
+
+    #[test]
+    fn hide_pointer_while_writing_shows_pointer_on_hover_and_hides_during_stroke() {
+        for style in ["NibRing", "Dot"] {
+            let ctx = egui::Context::default();
+            let mut app = setup_editor_app(&ctx);
+            app.session
+                .execute(
+                    "page.setTemplate",
+                    &serde_json::json!({ "template": "Blank" }),
+                )
+                .unwrap();
+            app.session
+                .execute(
+                    "pen.setPointerStyle",
+                    &serde_json::json!({
+                        "style": style,
+                        "hide_while_writing": true,
+                        "persist": false
+                    }),
+                )
+                .unwrap();
+
+            let hover_pos = pos2(640.0, 400.0);
+            let out_hover = run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                0.016,
+                vec![egui::Event::PointerMoved(hover_pos)],
+            );
+            assert_eq!(
+                out_hover.platform_output.cursor_icon,
+                egui::CursorIcon::None
+            );
+            let mut hover_circles = Vec::new();
+            for cs in &out_hover.shapes {
+                collect_circles(&cs.shape, &mut hover_circles);
+            }
+            assert!(
+                hover_circles
+                    .iter()
+                    .any(|c| c.center.distance(hover_pos) < 1.0),
+                "{style}: expected custom pointer on hover before writing"
+            );
+            out_hover.drop_without_applying_deltas();
+
+            // Active mouse/pointer stroke hides the custom pointer without revealing the OS arrow.
+            let write_pos = pos2(580.0, 380.0);
+            let out_write = run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                0.032,
+                vec![
+                    egui::Event::PointerButton {
+                        pos: pos2(520.0, 350.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerMoved(write_pos),
+                ],
+            );
+            assert!(app.session.live_stroke.is_some());
+            assert_eq!(
+                out_write.platform_output.cursor_icon,
+                egui::CursorIcon::None
+            );
+            let live_meshes: usize = out_write
+                .shapes
+                .iter()
+                .map(|cs| count_meshes(&cs.shape))
+                .sum();
+            assert!(live_meshes >= 1);
+            let mut write_circles = Vec::new();
+            for cs in &out_write.shapes {
+                collect_circles(&cs.shape, &mut write_circles);
+            }
+            assert!(
+                !write_circles
+                    .iter()
+                    .any(|c| c.center.distance(write_pos) < 1.0),
+                "{style}: custom pointer must stay hidden during active pointer stroke"
+            );
+            out_write.drop_without_applying_deltas();
+
+            // Releasing immediately restores the custom pointer at hover position.
+            let out_lift = run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                0.048,
+                vec![egui::Event::PointerButton {
+                    pos: write_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(app.session.live_stroke.is_none());
+            assert_eq!(out_lift.platform_output.cursor_icon, egui::CursorIcon::None);
+            let mut lift_circles = Vec::new();
+            for cs in &out_lift.shapes {
+                collect_circles(&cs.shape, &mut lift_circles);
+            }
+            assert!(
+                lift_circles
+                    .iter()
+                    .any(|c| c.center.distance(write_pos) < 1.0),
+                "{style}: custom pointer must reappear immediately on hover after lift"
+            );
+            out_lift.drop_without_applying_deltas();
+
+            // Active stylus touch stroke also hides the custom pointer without revealing the OS arrow.
+            let dev = egui::TouchDeviceId(1);
+            let pen_id = egui::TouchId(9);
+            let stylus_pos = pos2(610.0, 420.0);
+            let out_stylus = run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                0.064,
+                vec![
+                    egui::Event::Touch {
+                        device_id: dev,
+                        id: pen_id,
+                        phase: egui::TouchPhase::Start,
+                        pos: pos2(590.0, 410.0),
+                        force: Some(0.5),
+                    },
+                    egui::Event::PointerMoved(pos2(590.0, 410.0)),
+                    egui::Event::PointerButton {
+                        pos: pos2(590.0, 410.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::Touch {
+                        device_id: dev,
+                        id: pen_id,
+                        phase: egui::TouchPhase::Move,
+                        pos: stylus_pos,
+                        force: Some(0.6),
+                    },
+                    egui::Event::PointerMoved(stylus_pos),
+                ],
+            );
+            assert!(app.session.live_stroke.is_some());
+            assert_eq!(
+                out_stylus.platform_output.cursor_icon,
+                egui::CursorIcon::None
+            );
+            let mut stylus_circles = Vec::new();
+            for cs in &out_stylus.shapes {
+                collect_circles(&cs.shape, &mut stylus_circles);
+            }
+            assert!(
+                !stylus_circles
+                    .iter()
+                    .any(|c| c.center.distance(stylus_pos) < 1.0),
+                "{style}: custom pointer must stay hidden during active stylus stroke"
+            );
+            out_stylus.drop_without_applying_deltas();
+        }
     }
 
     #[test]

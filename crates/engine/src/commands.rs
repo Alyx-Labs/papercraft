@@ -28,8 +28,8 @@ use papercraft_doc::{
     MAX_POLYGON_VERTICES, MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MAX_TEXT_SIZE,
     MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage, NotebookPreset, PageImage,
     PageOrientation, PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor,
-    PaperTemplate, PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve,
-    PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    PaperTemplate, PdfPageBackdrop, PenKind, PenPointerStyle, PenPreset, PenSettings,
+    PressureCurve, PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
     StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
     StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, ToolbarTool,
     UiTheme, UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
@@ -623,6 +623,11 @@ const COMMANDS: &[CommandSpec] = &[
         id: "pen.setScribbleToErase",
         label: "Set Scribble to Erase",
         description: "Enable or disable erasing existing ink by scribbling over it with a pen tool",
+    },
+    CommandSpec {
+        id: "pen.setPointerStyle",
+        label: "Set Pen Pointer Style",
+        description: "Choose the canvas pointer style for writing pens and whether to hide the custom pointer while actively writing",
     },
     CommandSpec {
         id: "canvas.setSnapSettings",
@@ -1755,6 +1760,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "stylus.setInputMode" => cmd_stylus_set_input_mode(session, id, params),
         "pen.setDrawAndHold" => cmd_pen_set_draw_and_hold(session, id, params),
         "pen.setScribbleToErase" => cmd_pen_set_scribble_to_erase(session, id, params),
+        "pen.setPointerStyle" => cmd_pen_set_pointer_style(session, id, params),
         "canvas.setSnapSettings" => cmd_canvas_set_snap_settings(session, id, params),
         "canvas.setPageMode" => cmd_canvas_set_page_mode(session, id, params),
         "updates.setAutoCheck" => cmd_updates_set_auto_check(session, id, params),
@@ -1785,6 +1791,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             | "theme.deleteInfinitePreset" => session.is_sync_theme_enabled(),
             "pen.setDrawAndHold"
             | "pen.setScribbleToErase"
+            | "pen.setPointerStyle"
             | "palette.setWildcard"
             | "palette.setColor"
             | "text.recordRecentFont" => params
@@ -1815,6 +1822,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "stylus.setInputMode"
                 || id == "pen.setDrawAndHold"
                 || id == "pen.setScribbleToErase"
+                || id == "pen.setPointerStyle"
                 || id == "canvas.setSnapSettings"
                 || id == "canvas.setPageMode"
                 || id == "selection.setLockProportions"
@@ -1841,6 +1849,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "stylus.setInputMode"
                     | "pen.setDrawAndHold"
                     | "pen.setScribbleToErase"
+                    | "pen.setPointerStyle"
                     | "canvas.setSnapSettings"
                     | "canvas.setPageMode"
                     | "selection.setLockProportions"
@@ -9015,6 +9024,47 @@ fn cmd_pen_set_scribble_to_erase(
     session.bump_revision();
     Ok(json!({
         "enabled": session.prefs.scribble_to_erase_enabled,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetPenPointerStyleParams {
+    style: Option<PenPointerStyle>,
+    hide_while_writing: Option<bool>,
+    #[serde(default)]
+    reset: bool,
+    persist: Option<bool>,
+}
+
+fn cmd_pen_set_pointer_style(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetPenPointerStyleParams = parse_params(id, params)?;
+    if !p.reset && p.style.is_none() && p.hide_while_writing.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `style`, `hide_while_writing`, or `reset: true`",
+        ));
+    }
+    if p.reset {
+        session.prefs.pen_pointer_style = PenPointerStyle::default();
+        session.prefs.hide_pointer_while_writing = false;
+    }
+    if let Some(style) = p.style {
+        session.prefs.pen_pointer_style = style;
+    }
+    if let Some(hide_while_writing) = p.hide_while_writing {
+        session.prefs.hide_pointer_while_writing = hide_while_writing;
+    }
+    if p.persist.unwrap_or(true) {
+        session.persist_prefs_best_effort();
+    }
+    session.bump_revision();
+    Ok(json!({
+        "style": session.prefs.pen_pointer_style,
+        "hide_while_writing": session.prefs.hide_pointer_while_writing,
     }))
 }
 

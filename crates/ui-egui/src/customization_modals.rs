@@ -2278,7 +2278,7 @@ mod tests {
             }
         };
 
-        // Cover gallery renders Classic Hardcovers (including No Cover & Custom Color)
+        // Cover gallery renders No Cover first, then Custom Covers & Classic Hardcovers (including Custom Color)
         // with the inline color studio open, and omits the removed Studio Palette group.
         let mut joined = String::new();
         for _ in 0..3 {
@@ -2288,10 +2288,10 @@ mod tests {
             &joined,
             &[
                 "New Notebook",
-                "Classic Hardcovers",
                 "No Cover",
+                "Custom Covers",
+                "Classic Hardcovers",
                 "Custom Color",
-                "Quick cover colors",
             ],
         );
         assert_omits_all(&joined, &["Studio Palette", "Essentials"]);
@@ -2300,6 +2300,7 @@ mod tests {
         assert_contains_all(
             &scrolled_joined,
             &[
+                "Quick cover colors",
                 "Artistic & Editorial",
                 "Technical & Precision",
                 "Textured & Pattern",
@@ -2344,9 +2345,12 @@ mod tests {
             if step == 0 {
                 assert_contains_all(
                     &joined_settings,
-                    &["Classic Hardcovers", "Custom Color", "Quick cover colors"],
+                    &["No Cover", "Custom Covers", "Classic Hardcovers"],
                 );
-                assert_omits_all(&joined_settings, &["Studio Palette"]);
+                let scrolled_settings =
+                    scroll_gallery_texts(&ctx, &mut app, &mut time_s, false, true);
+                assert_contains_all(&scrolled_settings, &["Custom Color", "Quick cover colors"]);
+                assert_omits_all(&scrolled_settings, &["Studio Palette"]);
             } else {
                 assert_contains_all(&joined_settings, &["Essentials", "Planners"]);
             }

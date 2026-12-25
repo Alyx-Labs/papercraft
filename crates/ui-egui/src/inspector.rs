@@ -4,8 +4,8 @@ use egui::{
     Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
 use papercraft_doc::{
-    InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, StylusButtonAction, StylusButtonConfig,
-    ToolbarPosition, UiTheme, UserStudioConfig,
+    InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, PenPointerStyle, StylusButtonAction,
+    StylusButtonConfig, ToolbarPosition, UiTheme, UserStudioConfig,
 };
 use serde_json::json;
 
@@ -212,6 +212,213 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
             .wrap(),
         );
     });
+}
+
+fn draw_pointer_style_tile(
+    ui: &mut egui::Ui,
+    style: PenPointerStyle,
+    active: bool,
+    t: &Tokens,
+) -> bool {
+    let tile_id = ui.make_persistent_id(("canvas_pointer_style_tile", style));
+    let sel_t = crate::motion::hover_factor(ui.ctx(), tile_id.with("sel"), active);
+    let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
+    let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+    let stroke_w = crate::motion::lerp_f32(1.0, 1.8, sel_t);
+    let label_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
+    let swatch_bg = if t.is_dark {
+        t.canvas_bg
+    } else {
+        Color32::WHITE
+    };
+
+    let card = crate::squircle::SquircleFrame::new()
+        .fill(fill)
+        .stroke(Stroke::new(stroke_w, border))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(7, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let preview_w = ui.available_width().max(48.0);
+            let (swatch_rect, _) =
+                ui.allocate_exact_size(Vec2::new(preview_w, 28.0), Sense::hover());
+            if ui.is_rect_visible(swatch_rect) && swatch_rect.is_positive() {
+                let p = ui.painter();
+                p.rect_filled(swatch_rect, CornerRadius::same(6), swatch_bg);
+                let rule_color = t.border.gamma_multiply(0.42);
+                for frac in [0.34_f32, 0.68] {
+                    let y = swatch_rect.top() + swatch_rect.height() * frac;
+                    p.hline(
+                        (swatch_rect.left() + 6.0)..=(swatch_rect.right() - 6.0),
+                        y,
+                        Stroke::new(1.0, rule_color),
+                    );
+                }
+                let ring = if active { t.accent } else { t.text };
+                let halo = crate::canvas::pointer_contrast_halo(ring, swatch_bg);
+                let nib_radius = match style {
+                    PenPointerStyle::NibRing => 5.4,
+                    PenPointerStyle::HollowRing => 6.6,
+                    _ => 5.4,
+                };
+                crate::canvas::paint_pen_pointer_geometry(
+                    p,
+                    swatch_rect.center(),
+                    style,
+                    nib_radius,
+                    false,
+                    crate::canvas::PenPointerPalette {
+                        ring,
+                        halo,
+                        accent: t.accent,
+                    },
+                );
+                p.rect_stroke(
+                    swatch_rect,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0, t.border),
+                    StrokeKind::Inside,
+                );
+            }
+            ui.add_space(3.0);
+            let mut label = RichText::new(style.label()).size(11.5).color(label_color);
+            if active {
+                label = label.strong();
+            }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(label).selectable(false).truncate());
+            });
+        });
+
+    ui.interact(card.response.rect, tile_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(style.description())
+        .clicked()
+}
+
+fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let current_style = app.session.prefs.pen_pointer_style;
+    let custom_active = current_style.uses_custom_canvas_pointer();
+    let mut next_style: Option<PenPointerStyle> = None;
+
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            Icon::PrecisionEraser,
+            "Canvas Pointer",
+            "Choose how your pen cursor appears over the page. Eraser and laser pointer keep their dedicated tool indicators.",
+            t,
+        );
+
+        for (row_idx, pair) in PenPointerStyle::CUSTOM_STYLES.chunks(2).enumerate() {
+            if row_idx > 0 {
+                ui.add_space(5.0);
+            }
+            ui.columns(2, |columns| {
+                for (col, &style) in columns.iter_mut().zip(pair.iter()) {
+                    if draw_pointer_style_tile(col, style, style == current_style, t)
+                        && style != current_style
+                    {
+                        next_style = Some(style);
+                    }
+                }
+            });
+        }
+
+        ui.add_space(5.0);
+        let none_active = current_style == PenPointerStyle::None;
+        let none_id = ui.make_persistent_id(("canvas_pointer_style_tile", PenPointerStyle::None));
+        let sel_t = crate::motion::hover_factor(ui.ctx(), none_id.with("sel"), none_active);
+        let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
+        let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+        let stroke_w = crate::motion::lerp_f32(1.0, 1.8, sel_t);
+        let title_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
+        let icon_color = crate::motion::lerp_color(t.text_muted, t.accent, sel_t);
+
+        let none_card = crate::squircle::SquircleFrame::new()
+            .fill(fill)
+            .stroke(Stroke::new(stroke_w, border))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                    paint_icon(ui.painter(), icon_rect, Icon::EyeOff, icon_color);
+                    let mut title = RichText::new(PenPointerStyle::None.label())
+                        .size(12.0)
+                        .color(title_color);
+                    if none_active {
+                        title = title.strong();
+                    }
+                    ui.add(egui::Label::new(title).selectable(false));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Native mouse cursor or standard stylus hover")
+                                .size(10.5)
+                                .color(t.text_muted),
+                        )
+                        .selectable(false)
+                        .wrap(),
+                    );
+                });
+            });
+        if ui
+            .interact(none_card.response.rect, none_id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(PenPointerStyle::None.description())
+            .clicked()
+            && !none_active
+        {
+            next_style = Some(PenPointerStyle::None);
+        }
+
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(current_style.description())
+                    .size(10.8)
+                    .color(t.text_muted),
+            )
+            .selectable(false)
+            .wrap(),
+        );
+
+        ui.add_space(6.0);
+        let mut hide_while_writing = app.session.prefs.hide_pointer_while_writing;
+        let hide_resp = crate::icons::toggle_switch_row_enabled(
+            ui,
+            "settings_hide_pointer_while_writing_switch",
+            "Hide pointer while writing",
+            "Hide the custom canvas pointer during active pen strokes so it only appears while hovering.",
+            &mut hide_while_writing,
+            custom_active,
+            t,
+        );
+        if hide_resp.changed() {
+            let _ = app.session.execute(
+                "pen.setPointerStyle",
+                &json!({ "hide_while_writing": hide_while_writing }),
+            );
+        }
+        let hide_subtitle = if custom_active {
+            "Shows your custom pointer only while hovering and hides it the moment ink starts flowing."
+        } else {
+            "Applies only to custom pointer styles; None uses your native OS cursor and standard stylus hover behavior."
+        };
+        ui.add(
+            egui::Label::new(RichText::new(hide_subtitle).size(10.8).color(t.text_muted))
+                .selectable(false)
+                .wrap(),
+        );
+    });
+
+    if let Some(style) = next_style {
+        let _ = app
+            .session
+            .execute("pen.setPointerStyle", &json!({ "style": style }));
+    }
 }
 
 fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
@@ -1977,7 +2184,7 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             SettingsTab::Pen,
             Icon::FountainPen,
             "Pen",
-            "Touch palm rejection, scribble to erase, and stylus shortcuts",
+            "Touch palm rejection, scribble to erase, canvas pointer style, and stylus shortcuts",
         ),
         (
             SettingsTab::Appearance,
@@ -2282,6 +2489,8 @@ pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     ui.add_space(8.0);
                     draw_scribble_to_erase_card(app, ui, t);
                     ui.add_space(8.0);
+                    draw_canvas_pointer_card(app, ui, t);
+                    ui.add_space(8.0);
                     if app.is_stylus_connected() {
                         draw_stylus_shortcuts_card(app, ui, t);
                     } else {
@@ -2526,15 +2735,43 @@ mod auto_contrast_ui_tests {
         app.view.inspector_open = true;
         app.view.settings_tab = SettingsTab::Pen;
 
+        let tall_input = || RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1300.0))),
+            ..Default::default()
+        };
+        let click_tall =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: Pos2, time_s: &mut f64| {
+                let mut down = tall_input();
+                down.events.push(egui::Event::PointerMoved(pos));
+                down.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = run_editor_frame(ctx, app, down, time_s);
+                let mut up = tall_input();
+                up.events.push(egui::Event::PointerMoved(pos));
+                up.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = run_editor_frame(ctx, app, up, time_s);
+                run_editor_frame(ctx, app, tall_input(), time_s)
+            };
+
         let mut time_s = 1.0_f64;
-        let _ = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-        let shapes_pen = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
+        let _ = run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes_pen = run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        assert!(find_text_rect_in_shapes(&shapes_pen, "Canvas Pointer").is_some());
         assert!(find_text_rect_in_shapes(&shapes_pen, "Stylus detection").is_some());
         assert!(find_text_rect_in_shapes(&shapes_pen, "Input stabilization").is_none());
 
         let appearance_tab = find_text_rect_in_shapes(&shapes_pen, "Appearance")
             .expect("Appearance tab should be rendered in 3-way switch");
-        let shapes_app = click_at(&ctx, &mut app, appearance_tab.center(), &mut time_s);
+        let shapes_app = click_tall(&ctx, &mut app, appearance_tab.center(), &mut time_s);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert!(
             find_text_rect_in_shapes(&shapes_app, "Auto-adapt canvas colors to theme").is_some()
@@ -2543,7 +2780,7 @@ mod auto_contrast_ui_tests {
 
         let system_tab = find_text_rect_in_shapes(&shapes_app, "System")
             .expect("System tab should be rendered in 3-way switch");
-        let shapes_sys = click_at(&ctx, &mut app, system_tab.center(), &mut time_s);
+        let shapes_sys = click_tall(&ctx, &mut app, system_tab.center(), &mut time_s);
         assert_eq!(app.view.settings_tab, SettingsTab::System);
         assert!(find_text_rect_in_shapes(&shapes_sys, "System Info").is_some());
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -2551,8 +2788,9 @@ mod auto_contrast_ui_tests {
 
         let pen_tab = find_text_rect_in_shapes(&shapes_sys, "Pen")
             .expect("Pen tab should be rendered in 3-way switch");
-        let shapes_back = click_at(&ctx, &mut app, pen_tab.center(), &mut time_s);
+        let shapes_back = click_tall(&ctx, &mut app, pen_tab.center(), &mut time_s);
         assert_eq!(app.view.settings_tab, SettingsTab::Pen);
+        assert!(find_text_rect_in_shapes(&shapes_back, "Canvas Pointer").is_some());
         assert!(find_text_rect_in_shapes(&shapes_back, "Stylus detection").is_some());
     }
 
@@ -3666,6 +3904,122 @@ mod tests {
         let _ =
             auto_contrast_ui_tests::click_at(&ctx, &mut app, switch_rect_off.center(), &mut time_s);
         assert!(app.session.prefs.scribble_to_erase_enabled);
+    }
+
+    #[test]
+    fn canvas_pointer_card_renders_under_scribble_to_erase_and_updates_prefs() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Pen;
+        assert_eq!(
+            app.session.prefs.pen_pointer_style,
+            PenPointerStyle::NibRing
+        );
+        assert!(!app.session.prefs.hide_pointer_while_writing);
+
+        let tall_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 1300.0),
+            )),
+            ..Default::default()
+        };
+        let click_tall =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: egui::Pos2, time_s: &mut f64| {
+                let mut down = tall_input();
+                down.events.push(egui::Event::PointerMoved(pos));
+                down.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+                let mut up = tall_input();
+                up.events.push(egui::Event::PointerMoved(pos));
+                up.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s);
+                auto_contrast_ui_tests::run_editor_frame(ctx, app, tall_input(), time_s)
+            };
+
+        let mut time_s = 1.0_f64;
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+
+        let scribble_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Scribble to Erase")
+                .expect("Scribble to Erase card should render");
+        let pointer_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Canvas Pointer")
+                .expect("Canvas Pointer card should render");
+        let stylus_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Stylus detection")
+                .expect("Stylus detection card should render");
+        assert!(scribble_rect.bottom() < pointer_rect.top());
+        assert!(pointer_rect.bottom() < stylus_rect.top());
+
+        for label in ["Nib Ring", "Hollow Ring", "Dot", "Crosshair", "None"] {
+            assert!(
+                auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes, label).is_some(),
+                "expected pointer style option `{label}` to render"
+            );
+        }
+        let dot_rect = auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes, "Dot")
+            .expect("Dot option");
+        let shapes_dot = click_tall(&ctx, &mut app, dot_rect.center(), &mut time_s);
+        assert_eq!(app.session.prefs.pen_pointer_style, PenPointerStyle::Dot);
+
+        let hide_rect = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes_dot,
+            "Hide pointer while writing",
+        )
+        .expect("Hide pointer while writing switch");
+        let shapes_hide = click_tall(&ctx, &mut app, hide_rect.center(), &mut time_s);
+        assert!(app.session.prefs.hide_pointer_while_writing);
+
+        let none_rect =
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_hide, "None")
+                .expect("None option");
+        let shapes_none = click_tall(&ctx, &mut app, none_rect.center(), &mut time_s);
+        assert_eq!(app.session.prefs.pen_pointer_style, PenPointerStyle::None);
+
+        // Hide-while-writing toggle is disabled when None is selected.
+        let hide_disabled_rect = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes_none,
+            "Hide pointer while writing",
+        )
+        .expect("Hide pointer while writing switch remains visible when None is selected");
+        let shapes_still_hidden =
+            click_tall(&ctx, &mut app, hide_disabled_rect.center(), &mut time_s);
+        assert!(app.session.prefs.hide_pointer_while_writing);
+
+        // Switching back to a custom style re-enables the toggle.
+        let crosshair_rect = auto_contrast_ui_tests::find_exact_text_rect_in_shapes(
+            &shapes_still_hidden,
+            "Crosshair",
+        )
+        .expect("Crosshair option");
+        let shapes_cross = click_tall(&ctx, &mut app, crosshair_rect.center(), &mut time_s);
+        assert_eq!(
+            app.session.prefs.pen_pointer_style,
+            PenPointerStyle::Crosshair
+        );
+        let hide_reenabled_rect = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes_cross,
+            "Hide pointer while writing",
+        )
+        .expect("Hide pointer while writing switch re-enabled");
+        let _ = click_tall(&ctx, &mut app, hide_reenabled_rect.center(), &mut time_s);
+        assert!(!app.session.prefs.hide_pointer_while_writing);
     }
 
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]

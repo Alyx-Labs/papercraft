@@ -4941,6 +4941,66 @@ mod tests {
     }
 
     #[test]
+    fn pen_set_pointer_style_validates_updates_and_resets() {
+        let mut s = Session::default();
+        s.sync.track_manifest = true;
+        let initial_modified = s.doc.updated_at_ms;
+        assert_eq!(
+            s.prefs.pen_pointer_style,
+            papercraft_doc::PenPointerStyle::NibRing
+        );
+        assert!(!s.prefs.hide_pointer_while_writing);
+        assert!(!s.sync.prefs_dirty_pending);
+
+        assert!(
+            s.execute("pen.setPointerStyle", &serde_json::json!({}))
+                .is_err()
+        );
+        assert!(
+            s.execute(
+                "pen.setPointerStyle",
+                &serde_json::json!({ "style": "InvalidPointerStyle" })
+            )
+            .is_err()
+        );
+
+        for &style in papercraft_doc::PenPointerStyle::ALL {
+            let res = s
+                .execute(
+                    "pen.setPointerStyle",
+                    &serde_json::json!({ "style": style, "persist": false }),
+                )
+                .unwrap();
+            assert_eq!(s.prefs.pen_pointer_style, style);
+            assert_eq!(res["style"], serde_json::json!(style));
+            assert!(!s.sync.prefs_dirty_pending);
+        }
+
+        let res_hide = s
+            .execute(
+                "pen.setPointerStyle",
+                &serde_json::json!({ "hide_while_writing": true, "persist": true }),
+            )
+            .unwrap();
+        assert_eq!(res_hide["hide_while_writing"], true);
+        assert!(s.prefs.hide_pointer_while_writing);
+        assert!(s.sync.prefs_dirty_pending);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+
+        let res_reset = s
+            .execute("pen.setPointerStyle", &serde_json::json!({ "reset": true }))
+            .unwrap();
+        assert_eq!(
+            s.prefs.pen_pointer_style,
+            papercraft_doc::PenPointerStyle::NibRing
+        );
+        assert!(!s.prefs.hide_pointer_while_writing);
+        assert_eq!(res_reset["style"], serde_json::json!("NibRing"));
+        assert_eq!(res_reset["hide_while_writing"], false);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
     fn pen_set_scribble_to_erase_and_command_erasure_with_undo_redo() {
         let mut s = Session::default();
         let initial_modified = s.doc.updated_at_ms;
