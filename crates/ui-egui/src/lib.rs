@@ -22,6 +22,7 @@ pub mod data_privacy_modal;
 mod emoji_keycaps;
 pub mod export_modal;
 pub mod folder_modals;
+pub(crate) mod font_picker;
 pub(crate) mod gpu_ink;
 pub mod home;
 pub mod icons;
@@ -38,6 +39,7 @@ pub mod page_format_picker;
 pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_drawer;
+pub(crate) mod scrollbar;
 pub(crate) mod selection_popup;
 pub mod shortcuts_modal;
 pub(crate) mod snap;
@@ -45,6 +47,7 @@ pub(crate) mod squircle;
 pub mod sticker_modal;
 pub mod stylus;
 pub mod sync_worker;
+pub(crate) mod system_fonts;
 pub mod tab_strip;
 pub mod theme;
 pub(crate) mod time_format;
@@ -72,6 +75,9 @@ use papercraft_engine::{PdfExportJob, PdfExportStep, Session};
 use papercraft_paint::RibbonMesh;
 use serde_json::json;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use gpu_ink::probe_gpu_ink_pipelines;
+pub use gpu_ink::{compatible_wgpu_device_descriptor, compatible_wgpu_limits};
 pub use pdf_view::{WebPdfRenderRequest, WebPdfRenderResult, WebPdfWorkerHooks};
 
 /// Official PaperCraft website URL displayed in the Home sidebar footer.
@@ -595,6 +601,14 @@ pub struct PrintProgressView {
     pub cancelling: bool,
 }
 
+/// Identifies which text target the floating font picker mutates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontPickerTarget {
+    #[default]
+    Draft,
+    SelectedText(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewState {
     pub screen: AppScreen,
@@ -622,6 +636,7 @@ pub struct ViewState {
     pub text_size_draft: f32,
     pub text_color_draft: papercraft_color::Color,
     pub text_font_draft: papercraft_doc::TextFont,
+    pub text_font_family_draft: Option<String>,
     pub text_line_spacing_draft: f32,
     pub text_letter_spacing_draft: f32,
     pub text_max_width_draft: Option<f32>,
@@ -819,6 +834,14 @@ pub struct ViewState {
     pub elements_popover_anchor: Option<egui::Rect>,
     pub smoothing_popover_open: bool,
     pub smoothing_popover_anchor: Option<egui::Rect>,
+    pub font_popover_open: bool,
+    pub font_popover_anchor: Option<egui::Rect>,
+    pub font_picker_target: FontPickerTarget,
+    pub font_browser_open: bool,
+    pub font_browser_anchor: Option<egui::Rect>,
+    pub font_browser_search: String,
+    pub font_browser_focus_search: bool,
+    pub font_browser_recents_snapshot: Vec<String>,
     pub snap_popover_open: bool,
     pub snap_popover_anchor: Option<egui::Rect>,
     pub toolbar_overflow_popover_open: bool,
@@ -863,6 +886,7 @@ pub struct ViewState {
     pub last_tray_rect: Option<egui::Rect>,
     pub last_mobile_tool_dock_rect: Option<egui::Rect>,
     pub(crate) last_bottom_hud_rect: Option<egui::Rect>,
+    pub(crate) last_canvas_scrollbar_rects: [Option<egui::Rect>; 2],
     pub(crate) last_pages_rect: Option<egui::Rect>,
     pub(crate) last_inspector_rect: Option<egui::Rect>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
@@ -905,6 +929,7 @@ impl Default for ViewState {
             text_size_draft: 24.0,
             text_color_draft: papercraft_color::INK_PALETTE[1].color,
             text_font_draft: papercraft_doc::TextFont::Sans,
+            text_font_family_draft: None,
             text_line_spacing_draft: papercraft_doc::DEFAULT_TEXT_LINE_SPACING,
             text_letter_spacing_draft: papercraft_doc::DEFAULT_TEXT_LETTER_SPACING,
             text_max_width_draft: None,
@@ -1090,6 +1115,14 @@ impl Default for ViewState {
             elements_popover_anchor: None,
             smoothing_popover_open: false,
             smoothing_popover_anchor: None,
+            font_popover_open: false,
+            font_popover_anchor: None,
+            font_picker_target: FontPickerTarget::default(),
+            font_browser_open: false,
+            font_browser_anchor: None,
+            font_browser_search: String::new(),
+            font_browser_focus_search: false,
+            font_browser_recents_snapshot: Vec::new(),
             snap_popover_open: false,
             snap_popover_anchor: None,
             toolbar_overflow_popover_open: false,
@@ -1134,6 +1167,7 @@ impl Default for ViewState {
             last_tray_rect: None,
             last_mobile_tool_dock_rect: None,
             last_bottom_hud_rect: None,
+            last_canvas_scrollbar_rects: [None, None],
             last_pages_rect: None,
             last_inspector_rect: None,
             desktop_shortcut_feedback: None,
@@ -1510,6 +1544,7 @@ pub type SmallestScreenWidthDpFn = Box<dyn Fn() -> u32>;
 pub type FullscreenSupportedFn = Box<dyn Fn() -> bool>;
 pub type IsFullscreenFn = Box<dyn Fn() -> bool>;
 pub type SetFullscreenFn = Box<dyn FnMut(bool)>;
+pub type FirstFrameCallbackFn = Box<dyn FnOnce()>;
 
 #[derive(Default)]
 pub struct PlatformHooks {
@@ -1572,6 +1607,7 @@ pub struct PlatformHooks {
     pub fullscreen_supported: Option<FullscreenSupportedFn>,
     pub is_fullscreen: Option<IsFullscreenFn>,
     pub set_fullscreen: Option<SetFullscreenFn>,
+    pub on_first_frame: Option<FirstFrameCallbackFn>,
 }
 
 use papercraft_engine::AutosaveJob;
@@ -2012,6 +2048,7 @@ pub struct PaperCraftApp {
     pub mesh_cache: HashMap<StrokeId, (Arc<InkStroke>, f32, RibbonMesh)>,
     pub(crate) image_textures: HashMap<usize, canvas::CachedPageImageTexture>,
     pub(crate) canvas_cache: canvas::CanvasRenderCache,
+    pub(crate) system_fonts: system_fonts::SystemFontUiManager,
     autosave: Option<BackgroundAutosave>,
     pub(crate) sync_worker: sync_worker::BackgroundSyncWorker,
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -2142,6 +2179,7 @@ impl PaperCraftApp {
             mesh_cache: HashMap::new(),
             image_textures: HashMap::new(),
             canvas_cache: canvas::CanvasRenderCache::default(),
+            system_fonts: system_fonts::SystemFontUiManager::default(),
             autosave: None,
             sync_worker: sync_worker::BackgroundSyncWorker::new(),
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -5172,6 +5210,8 @@ impl PaperCraftApp {
         let any_open = self.view.color_picker.open
             || self.view.elements_popover_open
             || self.view.smoothing_popover_open
+            || self.view.font_popover_open
+            || self.view.font_browser_open
             || self.view.snap_popover_open
             || self.view.toolbar_overflow_popover_open
             || self.view.text_style_open
@@ -5182,6 +5222,8 @@ impl PaperCraftApp {
         self.view.color_picker.close();
         self.view.elements_popover_open = false;
         self.view.smoothing_popover_open = false;
+        self.view.font_popover_open = false;
+        self.view.font_browser_open = false;
         self.view.snap_popover_open = false;
         self.view.toolbar_overflow_popover_open = false;
         self.view.text_style_open = false;
@@ -5205,6 +5247,8 @@ impl PaperCraftApp {
         let popover_handles_escape = self.view.color_picker.open
             || self.view.elements_popover_open
             || self.view.smoothing_popover_open
+            || self.view.font_popover_open
+            || self.view.font_browser_open
             || self.view.snap_popover_open
             || self.view.toolbar_overflow_popover_open;
         if popover_handles_escape && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -5514,6 +5558,8 @@ impl PaperCraftApp {
                     self.view.shape_insert_mode = false;
                     self.view.clear_shape_drag();
                     self.view.smoothing_popover_open = false;
+                    self.view.font_popover_open = false;
+                    self.view.font_browser_open = false;
                     self.view.elements_popover_open = false;
                     self.view.snap_popover_open = false;
                     self.view.toolbar_overflow_popover_open = false;
@@ -6040,9 +6086,71 @@ impl PaperCraftApp {
             egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into()),
             folder_emoji_chain,
         );
+        let post_fallback_prop = fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        self.system_fonts
+            .set_base_fonts(ctx, fonts.clone(), post_fallback_prop);
         ctx.set_fonts(fonts);
         emoji_keycaps::install(ctx);
         self.view.rich_fonts_installed = true;
+    }
+
+    pub(crate) fn install_system_fonts_and_invalidate(
+        &mut self,
+        ctx: &egui::Context,
+        requested: &[String],
+    ) -> bool {
+        if self.system_fonts.ensure_families_installed(ctx, requested) {
+            self.canvas_cache.invalidate_text_caches();
+            return true;
+        }
+        false
+    }
+
+    fn sync_active_system_fonts(&mut self, ctx: &egui::Context) {
+        self.system_fonts.catalog.poll_catalog();
+        let mut needed: Vec<String> = Vec::new();
+        let mut push_unique = |raw: &str| {
+            if !needed.iter().any(|prev| prev.eq_ignore_ascii_case(raw)) {
+                needed.push(raw.to_string());
+            }
+        };
+        if let Some(ref fam) = self.view.text_font_family_draft {
+            push_unique(fam);
+        }
+        for sp in &self.view.text_spans_draft {
+            if let Some(ref fam) = sp.font_family {
+                push_unique(fam);
+            }
+        }
+        for item in &self.session.doc.texts {
+            if let Some(ref fam) = item.font_family {
+                push_unique(fam);
+            }
+            for sp in &item.spans {
+                if let Some(ref fam) = sp.font_family {
+                    push_unique(fam);
+                }
+            }
+        }
+        for page in &self.session.doc.pages {
+            for item in &page.texts {
+                if let Some(ref fam) = item.font_family {
+                    push_unique(fam);
+                }
+                for sp in &item.spans {
+                    if let Some(ref fam) = sp.font_family {
+                        push_unique(fam);
+                    }
+                }
+            }
+        }
+        if !needed.is_empty() {
+            let _ = self.install_system_fonts_and_invalidate(ctx, &needed);
+        }
     }
 
     /// Renders one complete UI frame including screen, sidebar, canvas, and modal transitions.
@@ -6071,6 +6179,7 @@ impl PaperCraftApp {
             );
         });
         self.install_rich_fonts_if_needed(&ctx);
+        self.sync_active_system_fonts(&ctx);
         self.sync_ui_scale_before_render(&ctx);
         self.sync_fullscreen_pending(&ctx);
         self.sync_writing_activity(&ctx);
@@ -6290,6 +6399,8 @@ impl PaperCraftApp {
                 color_picker::show_popover(self, ui);
                 toolbar::show_elements_popover(self, ui);
                 toolbar::show_smoothing_popover(self, ui);
+                font_picker::show_font_popover(self, ui);
+                font_picker::show_font_browser_popover(self, ui);
                 toolbar::show_snap_popover(self, ui);
                 toolbar::show_overflow_popover(self, ui);
             }
@@ -6341,6 +6452,9 @@ impl PaperCraftApp {
         pdf_view::dispatch_pending_web_worker_job(&ctx, self.hooks.web_pdf_worker.as_mut());
         self.sync_platform_ime_session(&ctx);
         self.flush_web_cache_if_needed();
+        if let Some(cb) = self.hooks.on_first_frame.take() {
+            cb();
+        }
     }
 
     fn handle_page_clipboard_events(&mut self, ctx: &egui::Context, events: &[egui::Event]) {
@@ -7461,6 +7575,8 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
+    app.view.font_popover_open = false;
+    app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
     app.view.color_picker.close();
@@ -7534,6 +7650,8 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
+    app.view.font_popover_open = false;
+    app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
     app.view.ruler_active = false;
@@ -8030,6 +8148,7 @@ fn centered_paste_text_geometry(app: &PaperCraftApp, cleaned: &str) -> (f64, f64
         size: app.view.text_size_draft,
         color: app.view.text_color_draft,
         font: app.view.text_font_draft,
+        font_family: app.view.text_font_family_draft.clone(),
         line_spacing: app.view.text_line_spacing_draft,
         letter_spacing: app.view.text_letter_spacing_draft,
         max_width: Some(wrap_cap),
@@ -8140,6 +8259,7 @@ pub(crate) fn insert_text_on_page(
             "size": app.view.text_size_draft,
             "color": app.view.text_color_draft,
             "font": app.view.text_font_draft,
+            "font_family": app.view.text_font_family_draft,
             "line_spacing": app.view.text_line_spacing_draft,
             "letter_spacing": app.view.text_letter_spacing_draft,
         });
@@ -8490,6 +8610,8 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
+    app.view.font_popover_open = false;
+    app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
     app.view.ruler_active = false;
@@ -9198,6 +9320,8 @@ pub(crate) fn apply_toolbar_position(
     }
     app.view.elements_popover_open = false;
     app.view.smoothing_popover_open = false;
+    app.view.font_popover_open = false;
+    app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
     app.view.color_picker.close();

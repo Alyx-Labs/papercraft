@@ -167,6 +167,7 @@ struct CommittedTextKey {
     text_digest: u64,
     text_count: usize,
     doc_width: u32,
+    font_generation: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -179,7 +180,7 @@ struct CachedCommittedTextItem {
     mixed_layout: Option<Arc<papercraft_engine::MixedTextLayout>>,
     mixed_galleys: Vec<Arc<egui::Galley>>,
     mixed_galley_upscales: Vec<f32>,
-    mixed_galleys_key: Option<(u32, u32)>,
+    mixed_galleys_key: Option<(u32, u32, u64)>,
     baked_job: Option<Arc<egui::text::LayoutJob>>,
     baked_wrap_width: f32,
     baked_upscale: f32,
@@ -325,6 +326,16 @@ pub(crate) struct CanvasRenderCache {
     pub(crate) gpu_overlay_ink: Option<Arc<crate::gpu_ink::GpuByteMesh>>,
     selection_bounds: Option<SelectionBoundsCache>,
     sibling_pages: SiblingPageRenderCache,
+}
+
+impl CanvasRenderCache {
+    /// Clears active and continuous-page cached text layouts so newly installed OS fonts take effect.
+    pub(crate) fn invalidate_text_caches(&mut self) {
+        self.texts = CommittedTextCache::default();
+        for entry in self.sibling_pages.entries.values_mut() {
+            entry.texts = CommittedTextCache::default();
+        }
+    }
 }
 
 fn append_dot_hex(mesh: &mut Mesh, center: Pos2, r: f32, color: Color32) {
@@ -3251,6 +3262,7 @@ fn can_start_on_canvas(
 ) -> bool {
     !crate::bottom_hud::blocks_canvas_at(app, pos)
         && !crate::toolbar::blocks_canvas_at(app, pos)
+        && !crate::scrollbar::blocks_canvas_at(app, pos)
         && resp.rect.contains(pos)
         && ui
             .ctx()
@@ -4539,6 +4551,7 @@ pub(crate) fn start_editing_text_item(app: &mut PaperCraftApp, index: usize, ite
     app.view.text_size_draft = item.size;
     app.view.text_color_draft = item.color;
     app.view.text_font_draft = item.font;
+    app.view.text_font_family_draft = item.font_family.clone();
     app.view.text_line_spacing_draft = item.line_spacing;
     app.view.text_letter_spacing_draft = item.letter_spacing;
     app.view.text_max_width_draft = item.max_width;
@@ -6419,18 +6432,15 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
     }
 }
 
-fn text_font_id_styled(font: TextFont, size: f32, bold: bool, italic: bool) -> FontId {
-    let family = match (font, bold, italic) {
-        (TextFont::Sans, false, false) => egui::FontFamily::Name("RichSansRegular".into()),
-        (TextFont::Sans, true, false) => egui::FontFamily::Name("RichSansBold".into()),
-        (TextFont::Sans, false, true) => egui::FontFamily::Name("RichSansItalic".into()),
-        (TextFont::Sans, true, true) => egui::FontFamily::Name("RichSansBoldItalic".into()),
-        (TextFont::Monospace, false, false) => egui::FontFamily::Monospace,
-        (TextFont::Monospace, true, false) => egui::FontFamily::Name("RichMonoBold".into()),
-        (TextFont::Monospace, false, true) => egui::FontFamily::Name("RichMonoItalic".into()),
-        (TextFont::Monospace, true, true) => egui::FontFamily::Name("RichMonoBoldItalic".into()),
-    };
-    FontId::new(size, family)
+fn text_font_id_styled(
+    registered: &std::collections::HashSet<String>,
+    font: TextFont,
+    font_family: Option<&str>,
+    size: f32,
+    bold: bool,
+    italic: bool,
+) -> FontId {
+    crate::system_fonts::resolve_font_id(registered, font, font_family, size, bold, italic)
 }
 
 #[derive(Clone, Copy)]
@@ -6443,6 +6453,8 @@ struct TextInkResolveCtx {
 #[derive(Clone)]
 struct TextLayoutSpec {
     font: TextFont,
+    font_family: Option<String>,
+    registered_system_fonts: Arc<std::collections::HashSet<String>>,
     size_px: f32,
     zoom: f32,
     line_spacing: f32,
@@ -6588,7 +6600,9 @@ fn apply_inline_math_highlight(
     )],
     pal: crate::math_highlight::LatexHighlightPalette,
     user_hl: Option<papercraft_color::Color>,
+    registered_system_fonts: &std::collections::HashSet<String>,
     eff_font: TextFont,
+    eff_font_family: Option<&str>,
     eff_size_px: f32,
     italic: bool,
     eff_color: Color32,
@@ -6611,7 +6625,14 @@ fn apply_inline_math_highlight(
     };
     match kind {
         crate::math_highlight::LatexHighlightKind::Delimiter => {
-            fmt.font_id = text_font_id_styled(eff_font, eff_size_px, true, italic);
+            fmt.font_id = text_font_id_styled(
+                registered_system_fonts,
+                eff_font,
+                eff_font_family,
+                eff_size_px,
+                true,
+                italic,
+            );
             fmt.color =
                 crate::math_highlight::token_foreground(*kind, *flavor, &active_pal, eff_color);
         }
@@ -6648,6 +6669,7 @@ struct SectionSpanStyle {
     underline: bool,
     highlight: Option<papercraft_color::Color>,
     font: Option<TextFont>,
+    font_family: Option<String>,
     size: Option<f32>,
     color: Option<papercraft_color::Color>,
 }
@@ -6664,6 +6686,7 @@ fn resolve_section_span_style(
         underline: is_link,
         highlight: None,
         font: None,
+        font_family: None,
         size: None,
         color: None,
     };
@@ -6675,8 +6698,12 @@ fn resolve_section_span_style(
             if sp.highlight.is_some() {
                 style.highlight = sp.highlight;
             }
-            if sp.font.is_some() {
+            if let Some(ref family) = sp.font_family {
+                style.font_family = Some(family.clone());
                 style.font = sp.font;
+            } else if sp.font.is_some() {
+                style.font = sp.font;
+                style.font_family = None;
             }
             if sp.size.is_some() {
                 style.size = sp.size;
@@ -6858,7 +6885,14 @@ fn build_text_layout_job_scaled(
     let font_size = quantize_layout_font_size(spec.size_px * safe_scale);
     let line_spacing = spec.line_spacing.clamp(0.8, 3.0);
     let base_format = egui::TextFormat {
-        font_id: text_font_id_styled(spec.font, font_size, false, false),
+        font_id: text_font_id_styled(
+            &spec.registered_system_fonts,
+            spec.font,
+            spec.font_family.as_deref(),
+            font_size,
+            false,
+            false,
+        ),
         color: spec.color,
         extra_letter_spacing: spec.letter_spacing_px * safe_scale,
         line_height: Some((font_size * line_spacing).max(1.0)),
@@ -6926,7 +6960,13 @@ fn build_text_layout_job_scaled(
                 .iter()
                 .any(|&(ls, le)| ls <= start && end <= le);
             let span_style = resolve_section_span_style(start, end, &norm_spans, is_link);
-            let eff_font = span_style.font.unwrap_or(spec.font);
+            let (eff_font, eff_font_family) = if let Some(ref fam) = span_style.font_family {
+                (span_style.font.unwrap_or(spec.font), Some(fam.as_str()))
+            } else if let Some(f) = span_style.font {
+                (f, None)
+            } else {
+                (spec.font, spec.font_family.as_deref())
+            };
             let eff_size_px = span_style.size.map_or(font_size, |s| {
                 quantize_layout_font_size(
                     s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * spec.zoom.max(0.05) * safe_scale,
@@ -6936,8 +6976,14 @@ fn build_text_layout_job_scaled(
                 .color
                 .map_or(spec.color, |c| resolve_span_ink_color(spec, c));
             let mut fmt = base_format.clone();
-            fmt.font_id =
-                text_font_id_styled(eff_font, eff_size_px, span_style.bold, span_style.italic);
+            fmt.font_id = text_font_id_styled(
+                &spec.registered_system_fonts,
+                eff_font,
+                eff_font_family,
+                eff_size_px,
+                span_style.bold,
+                span_style.italic,
+            );
             fmt.color = eff_color;
             fmt.line_height = Some((eff_size_px * line_spacing).max(1.0));
             if span_style.underline {
@@ -6959,7 +7005,9 @@ fn build_text_layout_job_scaled(
                     &math_highlights,
                     pal,
                     span_style.highlight,
+                    &spec.registered_system_fonts,
                     eff_font,
+                    eff_font_family,
                     eff_size_px,
                     span_style.italic,
                     eff_color,
@@ -7646,6 +7694,8 @@ fn build_text_layout_job_for_item_scaled(
         .collect();
     let spec = TextLayoutSpec {
         font: item.font,
+        font_family: item.font_family.clone(),
+        registered_system_fonts: crate::system_fonts::registered_families_from_ctx(p.ctx()),
         size_px,
         zoom: zoom.max(0.05),
         line_spacing: item.line_spacing,
@@ -12041,6 +12091,7 @@ fn text_item_matches_draft(
         && (item.size - view.text_size_draft).abs() <= f32::EPSILON
         && item.color == view.text_color_draft
         && item.font == view.text_font_draft
+        && item.font_family == view.text_font_family_draft
         && item.alignment == view.text_alignment_draft
         && (item.line_spacing - view.text_line_spacing_draft).abs() <= f32::EPSILON
         && (item.letter_spacing - view.text_letter_spacing_draft).abs() <= f32::EPSILON
@@ -12061,6 +12112,8 @@ fn build_text_update_params(
         "size": view.text_size_draft,
         "color": view.text_color_draft,
         "font": view.text_font_draft,
+        "font_family": view.text_font_family_draft,
+        "clear_font_family": view.text_font_family_draft.is_none(),
         "alignment": view.text_alignment_draft,
         "spans": clean_spans,
         "line_spacing": view.text_line_spacing_draft,
@@ -12086,6 +12139,7 @@ fn build_text_insert_params(
         "size": view.text_size_draft,
         "color": view.text_color_draft,
         "font": view.text_font_draft,
+        "font_family": view.text_font_family_draft,
         "alignment": view.text_alignment_draft,
         "spans": clean_spans,
         "line_spacing": view.text_line_spacing_draft,
@@ -12207,6 +12261,7 @@ pub(crate) fn reconcile_live_text_editor_after_sync(
             app.view.text_size_draft = merged.size;
             app.view.text_color_draft = merged.color;
             app.view.text_font_draft = merged.font;
+            app.view.text_font_family_draft = merged.font_family.clone();
             app.view.text_line_spacing_draft = merged.line_spacing;
             app.view.text_letter_spacing_draft = merged.letter_spacing;
             app.view.text_max_width_draft = merged.max_width;
@@ -12769,12 +12824,6 @@ fn paint_sticky_note_card_egui(
         let p_top = to_screen(w, h - f);
         let p_left = to_screen(w - f, h);
         let p_corner = to_screen(w - f, h - f);
-        let p_shadow = to_screen(w - f * 0.18, h - f * 0.18);
-        p.add(egui::Shape::convex_polygon(
-            vec![p_top, p_left, p_shadow],
-            to_color32(clean.fold_shadow_color()),
-            Stroke::NONE,
-        ));
         p.add(egui::Shape::convex_polygon(
             vec![p_top, p_corner, p_left],
             to_color32(clean.fold_flap_color()),
@@ -12876,6 +12925,8 @@ fn render_inline_text_editor(
     let math_highlight_palette = crate::math_highlight::palette_for_background(is_dark_paper);
     let mut spec = TextLayoutSpec {
         font: app.view.text_font_draft,
+        font_family: app.view.text_font_family_draft.clone(),
+        registered_system_fonts: app.system_fonts.registered_families(),
         size_px: editor_font_size,
         zoom: safe_zoom,
         line_spacing,
@@ -12944,6 +12995,8 @@ fn render_inline_text_editor(
         || other_widget_focused
         || dragging_other_widget
         || app.view.color_picker.open
+        || app.view.font_popover_open
+        || app.view.font_browser_open
         || app.view.text_link_editor_open
         || app.view.active_modal.is_some();
     let was_focused = ctx.memory(|m| m.has_focus(editor_id));
@@ -13045,6 +13098,8 @@ fn render_inline_text_editor(
         || ctx.memory(|m| m.focused().is_some_and(|id| id != editor_id))
         || ctx.dragged_id().is_some_and(|id| id != editor_id)
         || app.view.color_picker.open
+        || app.view.font_popover_open
+        || app.view.font_browser_open
         || app.view.text_link_editor_open
         || app.view.active_modal.is_some();
     if !toolbar_overlay_after {
@@ -13578,6 +13633,7 @@ struct TextEmitCtx {
     layout_zoom: f32,
     scale_ratio: f32,
     zoom: f32,
+    font_generation: u64,
     reveal: Option<crate::motion::MathRenderReveal>,
 }
 
@@ -13632,12 +13688,14 @@ fn prepare_committed_text_cache(
     let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
     let color_key = (theme, auto_contrast, eff_paper_color);
     let text_digest = arc_slice_digest(&doc.texts);
+    let font_generation = app.system_fonts.generation();
     let key = CommittedTextKey {
         page_key,
         color_key,
         text_digest,
         text_count: doc.texts.len(),
         doc_width: doc.width,
+        font_generation,
     };
     let doc_width = doc.width;
     let zoom = app.view.zoom;
@@ -13660,6 +13718,7 @@ fn prepare_committed_text_cache(
         layout_zoom,
         scale_ratio,
         zoom,
+        font_generation,
         reveal,
     })
 }
@@ -13948,10 +14007,15 @@ fn sync_mixed_text_galleys(
     entry: &mut CachedCommittedTextItem,
     mixed: &papercraft_engine::MixedTextLayout,
 ) {
-    let galleys_key = (ctx.layout_zoom.to_bits(), ctx.safe_ppp.to_bits());
+    let galleys_key = (
+        ctx.layout_zoom.to_bits(),
+        ctx.safe_ppp.to_bits(),
+        ctx.font_generation,
+    );
     if entry.mixed_galleys_key == Some(galleys_key) {
         return;
     }
+    let registered_fonts = crate::system_fonts::registered_families_from_ctx(page_painter.ctx());
     entry.mixed_galleys.clear();
     entry.mixed_galley_upscales.clear();
     for line in &mixed.lines {
@@ -13963,7 +14027,14 @@ fn sync_mixed_text_galleys(
                 let font_size = quantize_layout_font_size(raw_font_size * layout_scale);
                 let run_color = to_color32(run.color);
                 let mut fmt = egui::TextFormat {
-                    font_id: text_font_id_styled(run.font, font_size, run.bold, run.italic),
+                    font_id: text_font_id_styled(
+                        &registered_fonts,
+                        run.font,
+                        run.font_family.as_deref(),
+                        font_size,
+                        run.bold,
+                        run.italic,
+                    ),
                     color: run_color,
                     extra_letter_spacing: entry.clean.letter_spacing
                         * ctx.layout_zoom
@@ -16199,7 +16270,7 @@ fn draw_cursor_and_tether(
 
     let hover = resp
         .hover_pos()
-        .filter(|pos| resp.rect.contains(*pos))
+        .filter(|pos| resp.rect.contains(*pos) && !crate::scrollbar::blocks_canvas_at(app, *pos))
         .or_else(|| {
             has_active_live(app)
                 .then(|| live_pointer_screen_pos(app, xf))
@@ -17774,6 +17845,7 @@ fn paint_sibling_page(
             scale_ratio,
             zoom,
             reveal: None,
+            font_generation: crate::system_fonts::font_generation_from_ctx(ctx),
         };
         emit_sibling_page_scene(entry, &page, ctx, &p_clipped, target.page_xf, &text_ctx);
     }
@@ -18076,6 +18148,284 @@ fn paint_active_live_stroke(
     }
 }
 
+struct CanvasScrollBounds {
+    content_min: f64,
+    content_max: f64,
+    viewport_min: f64,
+    viewport_max: f64,
+}
+
+impl CanvasScrollBounds {
+    /// Returns `(viewport_size, content_size, current_offset, eff_min_offset)` when this axis
+    /// overflows or has been panned outside the natural document span.
+    fn resolve(&self) -> Option<(f32, f32, f32, f64, f64)> {
+        if !(self.content_min.is_finite()
+            && self.content_max.is_finite()
+            && self.viewport_min.is_finite()
+            && self.viewport_max.is_finite())
+        {
+            return None;
+        }
+        let vp_size = (self.viewport_max - self.viewport_min).max(0.0);
+        if vp_size <= 1.0 {
+            return None;
+        }
+        // Hide the bar whenever the entire padded document sits cleanly inside the viewport.
+        let fits_inside_viewport = self.content_min >= self.viewport_min - 1.0
+            && self.content_max <= self.viewport_max + 1.0;
+        if fits_inside_viewport {
+            return None;
+        }
+        let raw_content = (self.content_max - self.content_min).max(vp_size);
+        let raw_offset = self.viewport_min - self.content_min;
+        let max_natural = (raw_content - vp_size).max(0.0);
+        let eff_min = raw_offset.min(0.0);
+        let eff_max = max_natural.max(raw_offset).max(eff_min);
+        let eff_content = vp_size + (eff_max - eff_min);
+        let eff_offset = raw_offset - eff_min;
+        if !(eff_content.is_finite() && eff_offset.is_finite()) || eff_max - eff_min <= 0.5 {
+            return None;
+        }
+        Some((
+            vp_size as f32,
+            eff_content as f32,
+            eff_offset as f32,
+            eff_min,
+            raw_offset,
+        ))
+    }
+}
+
+fn blueprint_content_bounds_page(doc: &Document) -> (f64, f64, f64, f64) {
+    let mut min_x = 0.0_f64;
+    let mut min_y = 0.0_f64;
+    let mut max_x = f64::from(doc.width.max(1));
+    let mut max_y = f64::from(doc.height.max(1));
+    let mut expand = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
+            min_x = min_x.min(x0.min(x1));
+            min_y = min_y.min(y0.min(y1));
+            max_x = max_x.max(x0.max(x1));
+            max_y = max_y.max(y0.max(y1));
+        }
+    };
+    for stroke in &doc.strokes {
+        let b = stroke.bounds;
+        expand(b.x, b.y, b.x + b.w, b.y + b.h);
+    }
+    for shape in &doc.shapes {
+        let b = shape_broadphase_page_rect(shape);
+        expand(b.x, b.y, b.x + b.w, b.y + b.h);
+    }
+    for img in &doc.images {
+        let pad = (img.width.abs().max(img.height.abs()) * 0.5).min(8192.0);
+        if img.angle_degrees.abs() > 0.01 {
+            let cx = img.x + img.width * 0.5;
+            let cy = img.y + img.height * 0.5;
+            expand(cx - pad, cy - pad, cx + pad, cy + pad);
+        } else {
+            expand(img.x, img.y, img.x + img.width, img.y + img.height);
+        }
+    }
+    for txt in &doc.texts {
+        let est_w = f64::from(txt.max_width.unwrap_or(240.0).clamp(40.0, 4096.0));
+        let lines = txt.text.lines().count().clamp(1, 200) as f64;
+        let est_h = lines
+            * f64::from(txt.size.clamp(6.0, 256.0))
+            * f64::from(txt.line_spacing.clamp(0.8, 3.0));
+        expand(txt.x, txt.y, txt.x + est_w, txt.y + est_h);
+    }
+    const MAX_SPAN: f64 = 100_000.0;
+    let page_cx = f64::from(doc.width.max(1)) * 0.5;
+    let page_cy = f64::from(doc.height.max(1)) * 0.5;
+    (
+        min_x.clamp(page_cx - MAX_SPAN, page_cx + MAX_SPAN),
+        min_y.clamp(page_cy - MAX_SPAN, page_cy + MAX_SPAN),
+        max_x.clamp(page_cx - MAX_SPAN, page_cx + MAX_SPAN),
+        max_y.clamp(page_cy - MAX_SPAN, page_cy + MAX_SPAN),
+    )
+}
+
+fn canvas_scroll_bounds(app: &PaperCraftApp, avail: Rect) -> (CanvasScrollBounds, CanvasScrollBounds) {
+    let pad_x = f64::from((avail.width() * 0.04).clamp(8.0, 32.0));
+    let pad_y = f64::from((avail.height() * 0.04).clamp(8.0, 28.0));
+    let scale = if app.view.zoom.is_finite() && app.view.zoom > 0.01 {
+        f64::from(app.view.zoom)
+    } else {
+        1.0
+    };
+    let (bx0, by0, bx1, by1) = if is_infinite_flow_mode(app) {
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let active_slot = layout
+            .slots
+            .get(layout.active_index)
+            .copied()
+            .unwrap_or(crate::canvas_flow::StackedPageSlot {
+                index: 0,
+                width: f64::from(app.session.doc.width.max(64)),
+                height: f64::from(app.session.doc.height.max(64)),
+                stack_x: -0.5 * f64::from(app.session.doc.width.max(64)),
+                stack_y: 0.0,
+            });
+        let stack_origin_y = app.view.pan[1] - active_slot.stack_y * scale;
+        let spine_x = app.view.pan[0] - active_slot.stack_x * scale;
+        let half_w = layout.max_width * 0.5 * scale;
+        (
+            spine_x - half_w,
+            stack_origin_y,
+            spine_x + half_w,
+            stack_origin_y + layout.total_height * scale,
+        )
+    } else {
+        let (x0, y0, x1, y1) = blueprint_content_bounds_page(&app.session.doc);
+        let xf = page_affine(app);
+        let tl = xf.to_screen(Point::new(x0, y0));
+        let br = xf.to_screen(Point::new(x1, y1));
+        (tl.x, tl.y, br.x, br.y)
+    };
+    (
+        CanvasScrollBounds {
+            content_min: bx0 - pad_x,
+            content_max: bx1 + pad_x,
+            viewport_min: f64::from(avail.left()),
+            viewport_max: f64::from(avail.right()),
+        },
+        CanvasScrollBounds {
+            content_min: by0 - pad_y,
+            content_max: by1 + pad_y,
+            viewport_min: f64::from(avail.top()),
+            viewport_max: f64::from(avail.bottom()),
+        },
+    )
+}
+
+fn render_canvas_scrollbars(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    avail: Rect,
+    input_active: bool,
+    t: &Tokens,
+) {
+    app.view.last_canvas_scrollbar_rects = [None, None];
+    if !avail.is_finite() || !avail.is_positive() {
+        return;
+    }
+    let (bounds_h, bounds_v) = canvas_scroll_bounds(app, avail);
+    let resolved_h = bounds_h.resolve();
+    let resolved_v = bounds_v.resolve();
+    if resolved_h.is_none() && resolved_v.is_none() {
+        return;
+    }
+
+    let (pen_mode, touch_mode, pen_hover_pos, pen_in_contact) =
+        crate::scrollbar::input_context(app);
+    let metrics = crate::scrollbar::ScrollBarMetrics::for_input(pen_mode || touch_mode);
+    let interactive = input_active && !app.view.pan_dragging && !app.view.finger_pan_engaged;
+    let hud_opt = app.view.last_bottom_hud_rect.filter(|r| r.is_positive());
+    let tray_opt = app.view.last_tray_rect.filter(|r| r.is_positive());
+
+    // Trim vertical rail cleanly away from the bottom-right HUD pill and any right-reaching tray.
+    let mut v_min_y = avail.top() + 10.0;
+    let mut v_max_y = avail.bottom() - 10.0;
+    if let Some(hud) = hud_opt
+        && hud.right() > avail.right() - 60.0
+    {
+        v_max_y = v_max_y.min(hud.top() - 10.0);
+    }
+    if let Some(tray) = tray_opt
+        && tray.center().y <= avail.center().y
+        && tray.right() > avail.right() - 40.0
+    {
+        v_min_y = v_min_y.max(tray.bottom() + 8.0);
+    }
+    let show_v = resolved_v.is_some() && (v_max_y - v_min_y) >= crate::scrollbar::MIN_TRACK_LEN;
+
+    if show_v && let Some((vp_h, content_h, offset_y, eff_min_y, raw_y)) = resolved_v {
+        let v_rail = Rect::from_min_max(
+            pos2(avail.right() - metrics.hit_thickness, v_min_y),
+            pos2(avail.right(), v_max_y),
+        );
+        let out_v = crate::scrollbar::render_scrollbar(
+            ui,
+            crate::scrollbar::ScrollBarSpec {
+                id: egui::Id::unique("papercraft_canvas_vbar"),
+                axis: crate::scrollbar::ScrollAxis::Vertical,
+                rail_rect: v_rail,
+                viewport_size: vp_h,
+                content_size: content_h,
+                current_offset: offset_y,
+                interactive,
+                pen_mode,
+                touch_mode,
+                pen_hover_pos,
+                pen_in_contact,
+                contrast_halo: true,
+                edge_inset: 4.0,
+            },
+            t,
+        );
+        app.view.last_canvas_scrollbar_rects[1] = out_v.hit_rect;
+        if let Some(next_eff_y) = out_v.new_offset {
+            cancel_camera_glide(app);
+            let next_raw_y = f64::from(next_eff_y) + eff_min_y;
+            app.view.pan[1] += raw_y - next_raw_y;
+            clamp_pan_if_infinite_flow(app, avail);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // Trim horizontal rail away from the bottom HUD pill and vertical scrollbar corner.
+    let mut h_min_x = avail.left() + 10.0;
+    let mut h_max_x = avail.right() - 10.0;
+    if show_v {
+        h_max_x = h_max_x.min(avail.right() - (metrics.drag_width + 10.0));
+    }
+    if let Some(hud) = hud_opt
+        && hud.bottom() > avail.bottom() - 72.0
+    {
+        if hud.center().x >= avail.center().x {
+            h_max_x = h_max_x.min(hud.left() - 10.0);
+        } else {
+            h_min_x = h_min_x.max(hud.right() + 10.0);
+        }
+    }
+    let show_h = resolved_h.is_some() && (h_max_x - h_min_x) >= crate::scrollbar::MIN_TRACK_LEN;
+
+    if show_h && let Some((vp_w, content_w, offset_x, eff_min_x, raw_x)) = resolved_h {
+        let h_rail = Rect::from_min_max(
+            pos2(h_min_x, avail.bottom() - metrics.hit_thickness),
+            pos2(h_max_x, avail.bottom()),
+        );
+        let out_h = crate::scrollbar::render_scrollbar(
+            ui,
+            crate::scrollbar::ScrollBarSpec {
+                id: egui::Id::unique("papercraft_canvas_hbar"),
+                axis: crate::scrollbar::ScrollAxis::Horizontal,
+                rail_rect: h_rail,
+                viewport_size: vp_w,
+                content_size: content_w,
+                current_offset: offset_x,
+                interactive,
+                pen_mode,
+                touch_mode,
+                pen_hover_pos,
+                pen_in_contact,
+                contrast_halo: true,
+                edge_inset: 4.0,
+            },
+            t,
+        );
+        app.view.last_canvas_scrollbar_rects[0] = out_h.hit_rect;
+        if let Some(next_eff_x) = out_h.new_offset {
+            cancel_camera_glide(app);
+            let next_raw_x = f64::from(next_eff_x) + eff_min_x;
+            app.view.pan[0] += raw_x - next_raw_x;
+            clamp_pan_if_infinite_flow(app, avail);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     app.install_rich_fonts_if_needed(ui.ctx());
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -18240,6 +18590,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             paint_page_space_overlay(app, ui, &p, &resp, page_rect, xf, &t);
             crate::snap::paint_snap_guides(&p, &app.view.active_snap_guides, page_rect, xf, &t);
             render_inline_text_editor(app, ui, &p, xf, avail, &t);
+            render_canvas_scrollbars(app, ui, avail, input_active, &t);
             render_canvas_error_banners(app, ui.ctx(), avail, &t);
         });
 }
@@ -30324,6 +30675,8 @@ mod tests {
             input,
             &TextLayoutSpec {
                 font: TextFont::Sans,
+                font_family: None,
+                registered_system_fonts: Arc::new(std::collections::HashSet::new()),
                 size_px: 18.0,
                 zoom: 1.0,
                 line_spacing: 1.25,
@@ -31567,6 +31920,8 @@ mod tests {
                         }
                         let editor_spec = TextLayoutSpec {
                             font: TextFont::Sans,
+                            font_family: None,
+                            registered_system_fonts: Arc::new(std::collections::HashSet::new()),
                             size_px: 686.51,
                             zoom: 1.0,
                             line_spacing: 1.2,
@@ -32512,6 +32867,8 @@ mod tests {
                 ctx.run_ui(raw, |ui| {
                     let spec = TextLayoutSpec {
                         font: TextFont::Sans,
+                        font_family: None,
+                        registered_system_fonts: Arc::new(std::collections::HashSet::new()),
                         size_px: sanitize_raw_scaled_text_size_px(16.0 * z),
                         zoom: z,
                         line_spacing: 1.2,
@@ -32625,5 +32982,242 @@ mod tests {
         assert!((eh - 330.0).abs() < 1.0, "expected height ~330, got {eh}");
         assert!((expanded_item.x + f64::from(ew) - 420.0).abs() < 0.5);
         assert!((expanded_item.y + f64::from(eh) - 420.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn canvas_scrollbar_tracks_infinite_flow_avoids_hud_and_blocks_canvas_strokes() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.active_modal = None;
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::InfiniteFlow;
+        while app.session.doc.page_count() < 5 {
+            app.session
+                .execute("page.add", &serde_json::json!({}))
+                .expect("add page");
+        }
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .expect("select page 0");
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.view.zoom = 1.0;
+        app.session.zoom = 1.0;
+        app.view.pan = [200.0, 20.0];
+        app.view.fit_requested = false;
+        app.view.motion.fit_glide_requested = false;
+        app.view.motion.camera_glide = None;
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let run = |app: &mut PaperCraftApp, t: f64, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                predicted_dt: 0.016,
+                events,
+                ..Default::default()
+            };
+            <PaperCraftApp as eframe::App>::raw_input_hook(app, &ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        };
+
+        // Prime layout so canvas + bottom HUD + vertical scrollbar hit rect are populated.
+        run(&mut app, 0.016, Vec::new());
+        run(&mut app, 0.032, Vec::new());
+
+        let vbar = app.view.last_canvas_scrollbar_rects[1]
+            .expect("multi-page InfiniteFlow must display a vertical canvas scrollbar");
+        let hud = app
+            .view
+            .last_bottom_hud_rect
+            .expect("editor bottom HUD rect must be populated");
+        assert!(
+            vbar.bottom() <= hud.top() - 9.0,
+            "vertical canvas scrollbar {vbar:?} must stop above bottom HUD {hud:?}"
+        );
+        assert!(
+            crate::scrollbar::blocks_canvas_at(&app, vbar.center()),
+            "canvas scrollbar center must block strokes and finger-pan"
+        );
+
+        let pan_before = app.view.pan[1];
+        let strokes_before = app.session.doc.strokes.len();
+        let drag_start = pos2(vbar.center().x, vbar.top() + 24.0);
+        let drag_end = pos2(vbar.center().x, vbar.bottom() - 12.0);
+        run(
+            &mut app,
+            0.048,
+            vec![
+                egui::Event::PointerMoved(drag_start),
+                egui::Event::PointerButton {
+                    pos: drag_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for step in 1..=8 {
+            let frac = step as f32 / 8.0;
+            let p = pos2(
+                drag_start.x,
+                drag_start.y + (drag_end.y - drag_start.y) * frac,
+            );
+            run(
+                &mut app,
+                0.048 + step as f64 * 0.016,
+                vec![egui::Event::PointerMoved(p)],
+            );
+        }
+        run(
+            &mut app,
+            0.20,
+            vec![egui::Event::PointerButton {
+                pos: drag_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(&mut app, 0.216, Vec::new());
+
+        assert!(
+            app.view.pan[1] < pan_before - 500.0,
+            "dragging vertical canvas scrollbar must scroll down the page stack: before={pan_before}, after={}",
+            app.view.pan[1]
+        );
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            strokes_before,
+            "dragging the canvas scrollbar must never create an ink stroke"
+        );
+    }
+
+    #[test]
+    fn canvas_scrollbar_supports_blueprint_out_of_page_content_and_right_toolbar_mirror() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.active_modal = None;
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
+        app.session.prefs.toolbar_position = papercraft_doc::ToolbarPosition::Right;
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.view.zoom = 1.0;
+        app.session.zoom = 1.0;
+        app.view.pan = [100.0, 100.0];
+        app.view.fit_requested = false;
+        app.view.motion.fit_glide_requested = false;
+        app.view.motion.camera_glide = None;
+
+        // Place a shape far past the page's right and bottom edges so both axes overflow.
+        Arc::make_mut(&mut app.session.doc)
+            .shapes
+            .push(Arc::new(GeometricShape {
+                kind: ShapeKind::Rectangle,
+                x1: 2200.0,
+                y1: 2400.0,
+                x2: 2600.0,
+                y2: 2800.0,
+                width: 3.0,
+                ..Default::default()
+            }));
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        for step in 1..=3 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(step as f64 * 0.016),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+
+        let hbar = app.view.last_canvas_scrollbar_rects[0]
+            .expect("Blueprint out-of-page content must display horizontal scrollbar");
+        let vbar = app.view.last_canvas_scrollbar_rects[1]
+            .expect("Blueprint out-of-page content must display vertical scrollbar");
+        let hud = app
+            .view
+            .last_bottom_hud_rect
+            .expect("mirrored bottom HUD must be populated");
+        assert!(
+            hbar.left() >= hud.right() + 9.0,
+            "horizontal canvas scrollbar {hbar:?} must stay right of mirrored HUD {hud:?}"
+        );
+        assert!(
+            hbar.right() < vbar.right() - 16.0,
+            "horizontal canvas scrollbar {hbar:?} must not collide with vertical scrollbar {vbar:?}"
+        );
+    }
+
+    #[test]
+    fn canvas_scrollbars_hide_when_single_page_fits_and_remain_clean_with_nan_bounds() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.create",
+                &serde_json::json!({
+                    "title": "Single Fit",
+                    "width": 800,
+                    "height": 600,
+                    "cover": "NoCover",
+                }),
+            )
+            .expect("create single-page notebook");
+        let idx = app.session.notebooks.len().saturating_sub(1);
+        crate::open_notebook_in_editor(&mut app, idx);
+        while app.session.doc.page_count() > 1 {
+            let last = app.session.doc.page_count() - 1;
+            app.session
+                .execute("page.remove", &serde_json::json!({ "index": last }))
+                .expect("trim extra page");
+        }
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.active_modal = None;
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::InfiniteFlow;
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.view.fit_requested = true;
+        assert_eq!(app.session.doc.page_count(), 1);
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0));
+        for step in 1..=3 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(step as f64 * 0.016),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            app.view.last_canvas_scrollbar_rects,
+            [None, None],
+            "zoom={} pan={:?} avail={:?} doc={}x{} pages={}",
+            app.view.zoom,
+            app.view.pan,
+            app.view.last_canvas_rect,
+            app.session.doc.width,
+            app.session.doc.height,
+            app.session.doc.page_count(),
+        );
+
+        let nan_bounds = CanvasScrollBounds {
+            content_min: f64::NAN,
+            content_max: f64::INFINITY,
+            viewport_min: 0.0,
+            viewport_max: 800.0,
+        };
+        assert!(nan_bounds.resolve().is_none());
     }
 }

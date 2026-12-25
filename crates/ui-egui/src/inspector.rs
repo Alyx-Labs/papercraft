@@ -2262,35 +2262,61 @@ pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     }
     let tab_opacity = app.view.motion.settings_tab.opacity();
 
-    egui::ScrollArea::vertical()
+    let settings_scroll_id = ui.make_persistent_id(egui::IdSalt::new("papercraft_inspector_settings_scroll"));
+    let pending_scroll_y = crate::scrollbar::take_pending_offset(ui.ctx(), settings_scroll_id);
+    let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("papercraft_inspector_settings_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.scope(|ui| {
-                ui.set_max_width(ui.available_width());
-                ui.multiply_opacity(tab_opacity);
-                match app.view.settings_tab {
-                    SettingsTab::Pen => {
-                        draw_touch_and_palm_card(app, ui, t);
-                        ui.add_space(8.0);
-                        draw_scribble_to_erase_card(app, ui, t);
-                        ui.add_space(8.0);
-                        if app.is_stylus_connected() {
-                            draw_stylus_shortcuts_card(app, ui, t);
-                        } else {
-                            draw_stylus_disconnected_card(ui, t);
-                        }
-                    }
-                    SettingsTab::Appearance => {
-                        draw_appearance_tab_contents(app, ui, t);
-                    }
-                    SettingsTab::System => {
-                        draw_system_tab_contents(app, ui, t);
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false]);
+    if let Some(y) = pending_scroll_y {
+        scroll_area = scroll_area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = scroll_area.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width());
+            ui.multiply_opacity(tab_opacity);
+            match app.view.settings_tab {
+                SettingsTab::Pen => {
+                    draw_touch_and_palm_card(app, ui, t);
+                    ui.add_space(8.0);
+                    draw_scribble_to_erase_card(app, ui, t);
+                    ui.add_space(8.0);
+                    if app.is_stylus_connected() {
+                        draw_stylus_shortcuts_card(app, ui, t);
+                    } else {
+                        draw_stylus_disconnected_card(ui, t);
                     }
                 }
-            });
+                SettingsTab::Appearance => {
+                    draw_appearance_tab_contents(app, ui, t);
+                }
+                SettingsTab::System => {
+                    draw_system_tab_contents(app, ui, t);
+                }
+            }
         });
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() + 12.0;
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 18.0, scroll_out.inner_rect.top() + 2.0),
+            pos2(
+                rail_right,
+                (scroll_out.inner_rect.bottom() - 2.0).max(scroll_out.inner_rect.top() + 2.0),
+            ),
+        );
+        let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+        crate::scrollbar::attach_vertical_to_scroll_area(
+            ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            2.5,
+            interactive,
+            t,
+        );
+    }
 }
 
 #[cfg(test)]

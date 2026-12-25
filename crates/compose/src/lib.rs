@@ -12,6 +12,7 @@
 
 pub mod cover;
 pub mod export;
+pub mod fonts;
 pub mod math;
 pub mod math_layout;
 pub mod pdf;
@@ -22,6 +23,11 @@ pub mod svg;
 pub use export::{
     PdfExportSession, PdfExportStep, export_notebook_pdf, export_notebook_pdf_pages,
     render_document_svg,
+};
+pub use fonts::{
+    MAX_SYSTEM_FONT_BYTES, SystemFontFaceData, SystemFontFamilyInfo, SystemFontFamilyVariants,
+    list_system_font_families, load_system_font_face, load_system_font_family_variants,
+    rasterize_font_preview_alpha, system_font_exists,
 };
 pub use math::{
     DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula,
@@ -143,9 +149,10 @@ pub(crate) fn char_advance_width(
     ch: char,
     item: &TextItem,
     font_kind: papercraft_doc::TextFont,
+    font_family: Option<&str>,
     size: f32,
 ) -> f32 {
-    let base = if font_kind == papercraft_doc::TextFont::Monospace {
+    let base = if font_family.is_none() && font_kind == papercraft_doc::TextFont::Monospace {
         size * 0.62
     } else {
         font.metrics(ch, size).advance_width
@@ -247,6 +254,7 @@ fn measure_run_width(
     item: &TextItem,
     rfont: &fontdue::Font,
     font_kind: papercraft_doc::TextFont,
+    font_family: Option<&str>,
     size: f32,
     text: &str,
 ) -> f64 {
@@ -254,7 +262,7 @@ fn measure_run_width(
     for ch in text.chars() {
         let repeats = if ch == '\t' { 4 } else { 1 };
         let glyph_ch = if ch == '\t' { ' ' } else { ch };
-        let adv = char_advance_width(rfont, glyph_ch, item, font_kind, size);
+        let adv = char_advance_width(rfont, glyph_ch, item, font_kind, font_family, size);
         w += f64::from(repeats) * f64::from(adv);
     }
     w
@@ -363,12 +371,18 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
         return ((chars * f64::from(size) * 0.52).max(8.0), min_h);
     };
     let max_width = clean.effective_max_width(doc_width);
-    let lines =
-        papercraft_doc::wrap_styled_text_lines_with(&clean, max_width, |ch, ch_font, ch_size| {
+    let lines = papercraft_doc::wrap_styled_text_lines_with_font(
+        &clean,
+        max_width,
+        |ch, ch_font, ch_family, ch_size| {
+            let sys_font = fonts::resolve_fontdue_font(ch_family, false, false);
+            let rfont = sys_font.as_deref().unwrap_or(base_font);
+            let eff_family = if sys_font.is_some() { ch_family } else { None };
             let gch = if ch == '\t' { ' ' } else { ch };
             let mult = if ch == '\t' { 4.0 } else { 1.0 };
-            char_advance_width(base_font, gch, &clean, ch_font, ch_size) * mult
-        });
+            char_advance_width(rfont, gch, &clean, ch_font, eff_family, ch_size) * mult
+        },
+    );
     let gutter_w = f64::from((size * 1.15).max(14.0));
     let mut max_w = 0.0_f64;
     let mut total_h = 0.0_f64;
@@ -386,10 +400,16 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
             .runs
             .iter()
             .map(|run| {
-                let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
-                let run_font = run.font.unwrap_or(clean.font);
+                let (run_font, run_family) =
+                    fonts::resolve_run_font(&clean, run.font, run.font_family.as_deref());
+                let sys_font = fonts::resolve_fontdue_font(run_family, run.bold, run.italic);
+                let rfont = sys_font
+                    .as_deref()
+                    .or_else(|| text_font_variant(run.bold, run.italic))
+                    .unwrap_or(base_font);
+                let eff_family = if sys_font.is_some() { run_family } else { None };
                 let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
-                measure_run_width(&clean, rfont, run_font, run_size, &run.text)
+                measure_run_width(&clean, rfont, run_font, eff_family, run_size, &run.text)
             })
             .sum();
         max_w = max_w.max(indent_w + line_w);
@@ -493,12 +513,6 @@ fn draw_sticky_note_card(
         let p_top = to_world(rx, by - f);
         let p_left = to_world(rx - f, by);
         let p_corner = to_world(rx - f, by - f);
-        let p_shadow = to_world(rx - f * 0.18, by - f * 0.18);
-        fill_polygon_scanline(
-            surface,
-            &[p_top, p_left, p_shadow],
-            clean.fold_shadow_color(),
-        );
         fill_polygon_scanline(surface, &[p_top, p_corner, p_left], clean.fold_flap_color());
         surface.draw_line_aa(p_corner, p_top, border, 0.9);
         surface.draw_line_aa(p_corner, p_left, border, 0.9);
@@ -546,14 +560,20 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
         draw_mixed_text_item(surface, &draw_item, &mixed, base_font, color, sin, cos);
         return;
     }
-    let lines =
-        papercraft_doc::wrap_styled_text_lines_with(&item, max_width, |ch, ch_font, ch_size| {
+    let lines = papercraft_doc::wrap_styled_text_lines_with_font(
+        &item,
+        max_width,
+        |ch, ch_font, ch_family, ch_size| {
+            let sys_font = fonts::resolve_fontdue_font(ch_family, false, false);
+            let rfont = sys_font.as_deref().unwrap_or(base_font);
+            let eff_family = if sys_font.is_some() { ch_family } else { None };
             if ch == '\t' {
-                char_advance_width(base_font, ' ', &item, ch_font, ch_size) * 4.0
+                char_advance_width(rfont, ' ', &item, ch_font, eff_family, ch_size) * 4.0
             } else {
-                char_advance_width(base_font, ch, &item, ch_font, ch_size)
+                char_advance_width(rfont, ch, &item, ch_font, eff_family, ch_size)
             }
-        });
+        },
+    );
     let mut text_origin_x = item.x;
     let mut text_origin_y = item.y;
     if let Some(ref sticky) = sticky_style {
@@ -618,10 +638,16 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
             .runs
             .iter()
             .map(|run| {
-                let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
-                let run_font = run.font.unwrap_or(item.font);
+                let (run_font, run_family) =
+                    fonts::resolve_run_font(&item, run.font, run.font_family.as_deref());
+                let sys_font = fonts::resolve_fontdue_font(run_family, run.bold, run.italic);
+                let rfont = sys_font
+                    .as_deref()
+                    .or_else(|| text_font_variant(run.bold, run.italic))
+                    .unwrap_or(base_font);
+                let eff_family = if sys_font.is_some() { run_family } else { None };
                 let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
-                measure_run_width(&item, rfont, run_font, run_size, &run.text)
+                measure_run_width(&item, rfont, run_font, eff_family, run_size, &run.text)
             })
             .sum();
         let align_offset = match item.alignment {
@@ -642,8 +668,14 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
 
         let mut pen_x = content_start_x;
         for run in &line.runs {
-            let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
-            let run_font = run.font.unwrap_or(item.font);
+            let (run_font, run_family) =
+                fonts::resolve_run_font(&item, run.font, run.font_family.as_deref());
+            let sys_font = fonts::resolve_fontdue_font(run_family, run.bold, run.italic);
+            let rfont = sys_font
+                .as_deref()
+                .or_else(|| text_font_variant(run.bold, run.italic))
+                .unwrap_or(base_font);
+            let eff_family = if sys_font.is_some() { run_family } else { None };
             let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
             let run_color = run.color.map_or(color, |c| c.sanitized());
             let run_ctx = TextGlyphContext {
@@ -651,7 +683,7 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 ..glyph_ctx
             };
             let run_start_x = pen_x;
-            let run_w = measure_run_width(&item, rfont, run_font, run_size, &run.text);
+            let run_w = measure_run_width(&item, rfont, run_font, eff_family, run_size, &run.text);
             if let Some(hl) = run.highlight {
                 fill_local_rect_rotated(
                     surface,
@@ -671,7 +703,9 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 let glyph_ch = if ch == '\t' { ' ' } else { ch };
                 for _ in 0..repeats {
                     let (metrics, bitmap) = rfont.rasterize(glyph_ch, run_size);
-                    let advance = if run_font == papercraft_doc::TextFont::Monospace {
+                    let advance = if eff_family.is_none()
+                        && run_font == papercraft_doc::TextFont::Monospace
+                    {
                         run_size * 0.62
                     } else {
                         metrics.advance_width
@@ -741,7 +775,16 @@ fn draw_mixed_text_run(
     sin: f64,
     cos: f64,
 ) {
-    let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+    let sys_font = fonts::resolve_fontdue_font(run.font_family.as_deref(), run.bold, run.italic);
+    let rfont = sys_font
+        .as_deref()
+        .or_else(|| text_font_variant(run.bold, run.italic))
+        .unwrap_or(base_font);
+    let eff_family = if sys_font.is_some() {
+        run.font_family.as_deref()
+    } else {
+        None
+    };
     let run_color = run.color.sanitized();
     let run_ctx = TextGlyphContext {
         origin_x: item.x,
@@ -772,7 +815,8 @@ fn draw_mixed_text_run(
         let glyph_ch = if ch == '\t' { ' ' } else { ch };
         for _ in 0..repeats {
             let (metrics, bitmap) = rfont.rasterize(glyph_ch, run_size);
-            let advance = if run.font == papercraft_doc::TextFont::Monospace {
+            let advance = if eff_family.is_none() && run.font == papercraft_doc::TextFont::Monospace
+            {
                 run_size * 0.62
             } else {
                 metrics.advance_width

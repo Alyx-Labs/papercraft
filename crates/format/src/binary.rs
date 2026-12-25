@@ -13,8 +13,8 @@ use papercraft_doc::{
     PageImage, PageSpaceBand, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings,
     Point, PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig,
     StabilizerMode, StickyNoteStyle, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem,
-    TextSpan, normalize_page_spaces, sanitize_folder_path, sanitize_notebook_id,
-    sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
+    TextSpan, normalize_page_spaces, sanitize_folder_path, sanitize_font_family_name,
+    sanitize_notebook_id, sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
 };
 
 use crate::FormatError;
@@ -367,6 +367,7 @@ const EXT_TAG_IMAGE_MATH: u8 = 12;
 const EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER: u8 = 13;
 const EXT_TAG_TEXT_STICKY_NOTES: u8 = 14;
 const EXT_TAG_PAGE_SPACES: u8 = 15;
+const EXT_TAG_TEXT_FONT_FAMILIES: u8 = 16;
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -718,6 +719,7 @@ fn write_page_extensions(
         }
         write_text_links_extension(out, pages);
         write_shapes_and_rich_text_extension(out, pages);
+        write_text_font_families_extension(out, pages);
         write_image_svgs_extension(out, pages);
         write_image_math_extension(out, pages);
     }
@@ -1540,6 +1542,7 @@ fn read_page_extensions(
     let mut seen_cover_ext = false;
     let mut seen_text_sticky_notes = false;
     let mut seen_page_spaces = false;
+    let mut seen_text_font_families = false;
     while r.has_remaining() {
         let tag = r.read_u8()?;
         match tag {
@@ -1603,6 +1606,10 @@ fn read_page_extensions(
                 seen_page_spaces = true;
                 read_page_spaces_extension(r, pages)?;
             }
+            EXT_TAG_TEXT_FONT_FAMILIES if seen_objects && !seen_text_font_families => {
+                seen_text_font_families = true;
+                read_text_font_families_extension(r, pages)?;
+            }
             _ => {
                 return Err(FormatError::BinaryCorrupt(format!(
                     "unknown binary extension tag {tag}"
@@ -1627,7 +1634,7 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPages
     let any_rich_text = pages.iter().any(|p| {
         p.texts.iter().take(MAX_PAGE_TEXT_ITEMS).any(|t| {
             let t = t.sanitized();
-            t.alignment != TextAlignment::Left || !t.spans.is_empty()
+            t.alignment != TextAlignment::Left || t.spans.iter().any(TextSpan::has_legacy_style)
         })
     });
     if !any_shape_extras && !any_rich_text {
@@ -1679,9 +1686,14 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPages
                 TextAlignment::Right => 2_u8,
             };
             out.push(align_byte);
-            let span_count = clean.spans.len().min(MAX_TEXT_SPANS);
-            write_varint(out, span_count as u64);
-            for span in clean.spans.iter().take(span_count) {
+            let legacy_spans: Vec<&TextSpan> = clean
+                .spans
+                .iter()
+                .filter(|span| span.has_legacy_style())
+                .take(MAX_TEXT_SPANS)
+                .collect();
+            write_varint(out, legacy_spans.len() as u64);
+            for span in legacy_spans {
                 write_varint(out, span.start as u64);
                 write_varint(out, span.end as u64);
                 let hl_bit = u8::from(span.highlight.is_some()) << 3;
@@ -1853,6 +1865,7 @@ fn read_shapes_and_rich_text_extension(
                     underline: (bits & 4) != 0,
                     highlight,
                     font,
+                    font_family: None,
                     size,
                     color,
                 });
@@ -1861,6 +1874,93 @@ fn read_shapes_and_rich_text_extension(
                 let mut updated = slot.as_ref().clone();
                 updated.alignment = alignment;
                 updated.spans = spans;
+                *slot = Arc::new(updated.sanitized());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_text_font_families_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
+    let any_font_families = pages.iter().any(|page| {
+        page.texts.iter().take(MAX_PAGE_TEXT_ITEMS).any(|item| {
+            let clean = item.sanitized();
+            clean.font_family.is_some() || clean.spans.iter().any(|s| s.font_family.is_some())
+        })
+    });
+    if !any_font_families {
+        return;
+    }
+
+    out.push(EXT_TAG_TEXT_FONT_FAMILIES);
+    for page in pages.iter() {
+        let entries: Vec<(usize, TextItem)> = page
+            .texts
+            .iter()
+            .take(MAX_PAGE_TEXT_ITEMS)
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let clean = item.sanitized();
+                let has_any = clean.font_family.is_some()
+                    || clean.spans.iter().any(|s| s.font_family.is_some());
+                has_any.then_some((idx, clean))
+            })
+            .collect();
+        write_varint(out, entries.len() as u64);
+        for (text_idx, clean) in entries {
+            write_varint(out, text_idx as u64);
+            let flags = u8::from(clean.font_family.is_some());
+            out.push(flags);
+            if let Some(ref family) = clean.font_family {
+                write_str(out, family);
+            }
+            let fam_spans: Vec<(&TextSpan, &str)> = clean
+                .spans
+                .iter()
+                .filter_map(|s| s.font_family.as_deref().map(|fam| (s, fam)))
+                .take(MAX_TEXT_SPANS)
+                .collect();
+            write_varint(out, fam_spans.len() as u64);
+            for (span, fam) in fam_spans {
+                write_varint(out, span.start as u64);
+                write_varint(out, span.end as u64);
+                write_str(out, fam);
+            }
+        }
+    }
+}
+
+fn read_text_font_families_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages.iter_mut() {
+        let count = r.read_varint_usize(page.texts.len(), "text font families")?;
+        let max_idx = page.texts.len().saturating_sub(1);
+        for _ in 0..count {
+            let text_idx = r.read_varint_usize(max_idx, "text font family index")?;
+            let flags = r.read_u8()?;
+            let box_family = if (flags & 0x01) != 0 {
+                sanitize_font_family_name(&r.read_str()?)
+            } else {
+                None
+            };
+            let span_count = r.read_varint_usize(MAX_TEXT_SPANS, "text font family spans")?;
+            let mut span_families = Vec::with_capacity(span_count);
+            for _ in 0..span_count {
+                let start = usize::try_from(r.read_varint()?).unwrap_or(usize::MAX);
+                let end = usize::try_from(r.read_varint()?).unwrap_or(usize::MAX);
+                let fam = r.read_str()?;
+                span_families.push((start, end, fam));
+            }
+            if let Some(slot) = page.texts.get_mut(text_idx) {
+                let mut updated = slot.as_ref().clone();
+                if box_family.is_some() {
+                    updated.font_family = box_family;
+                }
+                for (start, end, fam) in span_families {
+                    let _ = updated.set_span_font_family_only(start, end, fam);
+                }
                 *slot = Arc::new(updated.sanitized());
             }
         }
@@ -2958,5 +3058,95 @@ mod tests {
             assert!((band.height - 160.0).abs() < 1e-6);
             assert_eq!(band.color.to_rgba8(), cream.to_rgba8());
         }
+    }
+
+    #[test]
+    fn binary_v2_and_json_roundtrip_system_font_families_and_spans() {
+        let mut doc = Document::default();
+        let mut item = TextItem {
+            text: "Hello Styled World End".to_string(),
+            x: 40.0,
+            y: 60.0,
+            font: TextFont::Sans,
+            font_family: Some("Georgia".to_string()),
+            ..TextItem::default()
+        };
+        // Standalone font_family-only span.
+        assert!(item.set_span_font_choice(
+            6,
+            12,
+            Some(papercraft_doc::TextFontChoice::System(
+                "Consolas".to_string()
+            ))
+        ));
+        // Combined bold + color + font_family span.
+        assert!(item.set_span_font_choice(
+            13,
+            18,
+            Some(papercraft_doc::TextFontChoice::System("Impact".to_string()))
+        ));
+        assert!(item.toggle_span_style(13, 18, papercraft_doc::TextStyleAttr::Bold));
+        assert!(item.set_span_color(13, 18, Some(Color::from_rgba8(220, 38, 38, 255))));
+        // Built-in Monospace span override inside a system-font box.
+        assert!(item.set_span_font_choice(
+            19,
+            22,
+            Some(papercraft_doc::TextFontChoice::BuiltIn(TextFont::Monospace))
+        ));
+        doc.pages[0].texts.push(Arc::new(item));
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).expect("v2 binary encodes system font families");
+        let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes system font families");
+        let json_str = crate::save_document(&doc).expect("v1 JSON encodes system font families");
+        let json_decoded =
+            crate::load_document(&json_str).expect("v1 JSON decodes system font families");
+
+        for round in [&decoded, &json_decoded] {
+            let t = &round.pages[0].texts[0];
+            assert_eq!(t.font_family.as_deref(), Some("Georgia"));
+            assert_eq!(
+                t.effective_font_choice_across(0, 5),
+                Some(papercraft_doc::TextFontChoice::System(
+                    "Georgia".to_string()
+                ))
+            );
+            assert_eq!(
+                t.effective_font_choice_across(6, 12),
+                Some(papercraft_doc::TextFontChoice::System(
+                    "Consolas".to_string()
+                ))
+            );
+            assert_eq!(
+                t.effective_font_choice_across(13, 18),
+                Some(papercraft_doc::TextFontChoice::System("Impact".to_string()))
+            );
+            assert!(
+                t.style_active_across(13, 18).0,
+                "bold preserved on combined span"
+            );
+            assert_eq!(
+                t.effective_color_across(13, 18),
+                Some(Color::from_rgba8(220, 38, 38, 255))
+            );
+            assert_eq!(
+                t.effective_font_choice_across(19, 22),
+                Some(papercraft_doc::TextFontChoice::BuiltIn(TextFont::Monospace))
+            );
+        }
+
+        // Plain built-in document omits EXT_TAG_TEXT_FONT_FAMILIES entirely.
+        let mut plain_doc = Document::default();
+        plain_doc.pages[0].texts.push(Arc::new(TextItem {
+            text: "Plain built-in text".to_string(),
+            x: 10.0,
+            y: 20.0,
+            font: TextFont::Sans,
+            ..TextItem::default()
+        }));
+        plain_doc.load_active_from_pages();
+        let plain_bin = encode_binary_v2(&plain_doc).expect("plain encodes");
+        let plain_dec = decode_binary_v2(&plain_bin).expect("plain decodes");
+        assert_eq!(plain_dec.pages[0].texts[0].font_family, None);
     }
 }

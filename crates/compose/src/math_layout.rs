@@ -54,6 +54,7 @@ pub struct MixedTextRun {
     pub x: f64,
     pub width: f64,
     pub font: TextFont,
+    pub font_family: Option<String>,
     pub size: f32,
     pub color: Color,
     pub bold: bool,
@@ -663,9 +664,10 @@ fn looks_like_inline_math_body(inner: &str) -> bool {
     trimmed.starts_with(['(', '[']) && trimmed.ends_with([')', ']']) && trimmed.contains([',', ';'])
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SpanStyle {
     font: TextFont,
+    font_family: Option<String>,
     size: f32,
     color: Color,
     bold: bool,
@@ -743,6 +745,7 @@ impl StyleResolver<'_> {
         let is_link = link_index.is_some();
         let mut highlight = None;
         let mut font = None;
+        let mut font_family: Option<String> = None;
         let mut size = None;
         let mut color = None;
 
@@ -754,8 +757,12 @@ impl StyleResolver<'_> {
                 if sp.highlight.is_some() {
                     highlight = sp.highlight;
                 }
-                if sp.font.is_some() {
+                if let Some(ref family) = sp.font_family {
+                    font_family = Some(family.clone());
                     font = sp.font;
+                } else if sp.font.is_some() {
+                    font = sp.font;
+                    font_family = None;
                 }
                 if sp.size.is_some() {
                     size = sp.size;
@@ -766,8 +773,11 @@ impl StyleResolver<'_> {
             }
         }
         let eff_color = color.map_or(self.base_color, |c| (self.resolve_color)(c.sanitized()));
+        let (eff_font, eff_family) =
+            crate::fonts::resolve_run_font(self.item, font, font_family.as_deref());
         SpanStyle {
-            font: font.unwrap_or(self.item.font),
+            font: eff_font,
+            font_family: eff_family.map(str::to_string),
             size: size
                 .unwrap_or(self.item.size)
                 .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
@@ -980,7 +990,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                         self.flush_inline_atoms();
                     }
                     if let Some(svg) = &seg.svg {
-                        self.push_display_math_line(svg, seg.style, seg.is_chemistry);
+                        self.push_display_math_line(svg, seg.style.clone(), seg.is_chemistry);
                         self.para_had_content = true;
                         self.suppress_leading_ws_after_display = true;
                     }
@@ -1038,7 +1048,20 @@ impl<'a> MixedLayoutBuilder<'a> {
     }
 
     fn push_plain_tokens(&mut self, slice: &str, style: SpanStyle) {
-        let rfont = text_font_variant(style.bold, style.italic).unwrap_or(self.base_font);
+        let sys_font = crate::fonts::resolve_fontdue_font(
+            style.font_family.as_deref(),
+            style.bold,
+            style.italic,
+        );
+        let rfont = sys_font
+            .as_deref()
+            .or_else(|| text_font_variant(style.bold, style.italic))
+            .unwrap_or(self.base_font);
+        let eff_family = if sys_font.is_some() {
+            style.font_family.as_deref()
+        } else {
+            None
+        };
         let avail_w = self.current_avail_width();
         let mut i = 0usize;
         let bytes = slice.as_bytes();
@@ -1062,27 +1085,30 @@ impl<'a> MixedLayoutBuilder<'a> {
             self.suppress_leading_ws_after_display = false;
             self.para_had_content = true;
             if !is_ws {
-                let full_w = measure_str_width(self.item, rfont, style.font, style.size, chunk);
+                let full_w =
+                    measure_str_width(self.item, rfont, style.font, eff_family, style.size, chunk);
                 if full_w > avail_w && chunk.chars().count() > 1 {
                     for gch in chunk.chars() {
                         let s = gch.to_string();
-                        let gw = measure_str_width(self.item, rfont, style.font, style.size, &s);
+                        let gw = measure_str_width(
+                            self.item, rfont, style.font, eff_family, style.size, &s,
+                        );
                         self.pending.push(InlineAtom::Text(InlineTextToken {
                             text: s,
                             width: gw,
                             is_ws: false,
-                            style,
+                            style: style.clone(),
                         }));
                     }
                     continue;
                 }
             }
-            let w = measure_str_width(self.item, rfont, style.font, style.size, chunk);
+            let w = measure_str_width(self.item, rfont, style.font, eff_family, style.size, chunk);
             self.pending.push(InlineAtom::Text(InlineTextToken {
                 text: chunk.to_string(),
                 width: w,
                 is_ws,
-                style,
+                style: style.clone(),
             }));
         }
     }
@@ -1236,6 +1262,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                             x: pen_x,
                             width: tok.width,
                             font: tok.style.font,
+                            font_family: tok.style.font_family,
                             size: tok.style.size,
                             color: tok.style.color,
                             bold: tok.style.bold,
@@ -1413,6 +1440,7 @@ fn can_merge_text_run(last: Option<&MixedLineItem>, tok: &InlineTextToken) -> bo
         return false;
     };
     prev.font == tok.style.font
+        && prev.font_family == tok.style.font_family
         && (prev.size - tok.style.size).abs() <= 0.01
         && prev.color == tok.style.color
         && prev.bold == tok.style.bold
@@ -1447,6 +1475,7 @@ fn measure_str_width(
     item: &TextItem,
     rfont: &fontdue::Font,
     font_kind: TextFont,
+    font_family: Option<&str>,
     size: f32,
     text: &str,
 ) -> f64 {
@@ -1454,7 +1483,7 @@ fn measure_str_width(
     for ch in text.chars() {
         let repeats = if ch == '\t' { 4 } else { 1 };
         let gch = if ch == '\t' { ' ' } else { ch };
-        let adv = char_advance_width(rfont, gch, item, font_kind, size);
+        let adv = char_advance_width(rfont, gch, item, font_kind, font_family, size);
         w += f64::from(repeats) * f64::from(adv);
     }
     w

@@ -9,11 +9,13 @@
     clippy::unreachable
 )]
 
+mod graphics;
 #[cfg(not(target_os = "windows"))]
 mod unix_platform;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -463,18 +465,19 @@ fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
     unix_platform::install_platform_hooks()
 }
 
-fn main() -> eframe::Result {
-    let cleanup =
-        papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft);
-    let is_update_relaunch = is_update_relaunch_launch(std::env::args());
-    let lock_wait =
-        startup_workspace_lock_wait(is_update_relaunch, cleanup.previous_binary_still_running);
-    let library_dir = papercraft_engine::default_library_dir();
-    install_panic_logger(library_dir.clone());
+fn log_graphics_probe_records(library_dir: Option<&Path>, records: &[graphics::ProbeRecord]) {
+    for rec in records {
+        let status = if rec.ok { "ok" } else { "fail" };
+        append_diagnostic_log(
+            library_dir,
+            "graphics_probe",
+            &format!("{} ({status}): {}", rec.profile.id(), rec.detail),
+        );
+    }
+}
 
-    let (_monitor_guard, hooks) = install_platform_hooks();
-
-    let native_options = eframe::NativeOptions {
+fn build_native_options(profile: graphics::GraphicsProfile) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PaperCraft")
             .with_app_id("papercraft")
@@ -485,9 +488,65 @@ fn main() -> eframe::Result {
                 width: 256,
                 height: 256,
             }),
+        wgpu_options: graphics::build_wgpu_configuration(profile),
         ..Default::default()
+    }
+}
+
+fn report_startup_failure(library_dir: Option<&Path>, attempts: &[graphics::AttemptSummary]) {
+    let log_path = library_dir.map(|dir| dir.join(DIAGNOSTIC_LOG_FILE));
+    let msg = graphics::format_startup_failure_message(attempts, log_path.as_deref());
+    append_diagnostic_log(library_dir, "startup_failed", &msg);
+    eprintln!("{msg}");
+    #[cfg(target_os = "windows")]
+    papercraft_tablet::windows::show_error_dialog("PaperCraft — Unable to Start", &msg);
+}
+
+fn main() -> ExitCode {
+    let gfx_action =
+        graphics::parse_launch_graphics_action(std::env::args(), |key| std::env::var(key).ok());
+    let gfx_preference = match gfx_action {
+        graphics::LaunchGraphicsAction::Probe(profile) => {
+            return graphics::run_probe_mode(profile);
+        }
+        graphics::LaunchGraphicsAction::Run(pref) => pref,
     };
 
+    let cleanup =
+        papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft);
+    let is_update_relaunch = is_update_relaunch_launch(std::env::args());
+    let lock_wait =
+        startup_workspace_lock_wait(is_update_relaunch, cleanup.previous_binary_still_running);
+    let library_dir = papercraft_engine::default_library_dir();
+    install_panic_logger(library_dir.clone());
+    #[cfg(target_os = "windows")]
+    if let Some(ref dir) = library_dir {
+        papercraft_tablet::windows::install_win32_crash_logger(&dir.join(DIAGNOSTIC_LOG_FILE));
+    }
+
+    let current_version = env!("CARGO_PKG_VERSION");
+    let (profiles, probe_records) = graphics::resolve_candidate_profiles(
+        library_dir.as_deref(),
+        gfx_preference,
+        current_version,
+    );
+    log_graphics_probe_records(library_dir.as_deref(), &probe_records);
+
+    let mut attempts: Vec<graphics::AttemptSummary> = probe_records
+        .iter()
+        .filter(|r| !r.ok)
+        .map(|r| graphics::AttemptSummary {
+            label: r.profile.display_name().to_string(),
+            detail: r.detail.clone(),
+        })
+        .collect();
+
+    if profiles.is_empty() {
+        report_startup_failure(library_dir.as_deref(), &attempts);
+        return ExitCode::FAILURE;
+    }
+
+    let (_monitor_guard, hooks) = install_platform_hooks();
     let session = match library_dir.clone() {
         Some(dir) => Session::open_desktop_library_with_lock_wait(dir, lock_wait),
         None => Session::default(),
@@ -496,26 +555,84 @@ fn main() -> eframe::Result {
         papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraft);
     }
 
-    let result = eframe::run_native(
-        "PaperCraft",
-        native_options,
-        Box::new(|cc| {
-            #[cfg(target_os = "windows")]
-            {
-                let repaint_ctx = cc.egui_ctx.clone();
-                papercraft_tablet::windows::set_repaint_waker(Arc::new(move || {
-                    repaint_ctx.request_repaint();
-                }));
+    let mut pending_app = Some((session, hooks));
+    let mut succeeded = false;
+
+    for profile in profiles {
+        let Some((session, mut hooks)) = pending_app.take() else {
+            break;
+        };
+        if let Some(ref dir) = library_dir {
+            graphics::write_startup_guard(dir, profile);
+        }
+        let guard_dir = library_dir.clone();
+        let should_cache = gfx_preference == graphics::GraphicsPreference::Auto;
+        hooks.on_first_frame = Some(Box::new(move || {
+            if let Some(ref dir) = guard_dir {
+                graphics::clear_startup_guard(dir);
+                if should_cache {
+                    graphics::write_cached_profile(dir, current_version, profile);
+                }
             }
-            let mut app = PaperCraftApp::new(session, hooks);
-            app.init_wgpu(cc.wgpu_render_state.as_ref());
-            Ok(Box::new(app))
-        }),
-    );
-    if let Err(ref err) = result {
-        append_diagnostic_log(library_dir.as_deref(), "eframe_error", &err.to_string());
+        }));
+
+        let native_options = build_native_options(profile);
+        let mut slot = Some((session, hooks));
+        let result = eframe::run_native(
+            "PaperCraft",
+            native_options,
+            Box::new(|cc| {
+                #[cfg(target_os = "windows")]
+                {
+                    let repaint_ctx = cc.egui_ctx.clone();
+                    papercraft_tablet::windows::set_repaint_waker(Arc::new(move || {
+                        repaint_ctx.request_repaint();
+                    }));
+                }
+                let Some((session, hooks)) = slot.take() else {
+                    return Err("PaperCraft app state was already initialized.".into());
+                };
+                let mut app = PaperCraftApp::new(session, hooks);
+                app.init_wgpu(cc.wgpu_render_state.as_ref());
+                Ok(Box::new(app))
+            }),
+        );
+
+        if let Some(ref dir) = library_dir {
+            graphics::clear_startup_guard(dir);
+        }
+
+        match result {
+            Ok(()) => {
+                succeeded = true;
+                break;
+            }
+            Err(err) => {
+                let err_text = err.to_string();
+                append_diagnostic_log(
+                    library_dir.as_deref(),
+                    "eframe_error",
+                    &format!("{}: {err_text}", profile.id()),
+                );
+                attempts.push(graphics::AttemptSummary {
+                    label: profile.display_name().to_string(),
+                    detail: err_text,
+                });
+                if let Some(unused) = slot.take() {
+                    pending_app = Some(unused);
+                } else {
+                    break;
+                }
+            }
+        }
     }
-    result
+
+    if succeeded {
+        ExitCode::SUCCESS
+    } else {
+        report_startup_failure(library_dir.as_deref(), &attempts);
+        ExitCode::FAILURE
+    }
 }
 
 #[cfg(test)]

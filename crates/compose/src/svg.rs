@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Read as _;
-use std::sync::{Arc, OnceLock};
 
 use flate2::read::GzDecoder;
 use papercraft_color::Color;
@@ -61,25 +60,10 @@ fn contains_svg_open_tag(text: &str) -> bool {
     false
 }
 
-fn shared_svg_font_database() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    Arc::clone(FONTS.get_or_init(|| {
-        let mut fonts = usvg::fontdb::Database::new();
-        fonts.load_font_data(crate::ROBOTO_REGULAR_TTF.to_vec());
-        fonts.load_font_data(crate::ROBOTO_BOLD_TTF.to_vec());
-        fonts.load_font_data(crate::ROBOTO_ITALIC_TTF.to_vec());
-        fonts.load_font_data(crate::ROBOTO_BOLD_ITALIC_TTF.to_vec());
-        #[cfg(not(target_arch = "wasm32"))]
-        fonts.load_system_fonts();
-        fonts.set_sans_serif_family("Roboto");
-        Arc::new(fonts)
-    }))
-}
-
 fn svg_usvg_options() -> usvg::Options<'static> {
     let mut options = usvg::Options::default();
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    options.fontdb = shared_svg_font_database();
+    options.fontdb = crate::fonts::shared_font_database();
     options
 }
 
@@ -1447,6 +1431,7 @@ pub fn try_append_svg_pdf_vectors(
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::sync::Arc;
 
     use flate2::Compression;
     use flate2::write::GzEncoder;

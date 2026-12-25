@@ -317,13 +317,15 @@ pub(crate) fn show_contents(
     };
     let grid_state_base_id = ui.scope_id();
     let jump_active = scroll_to_active && jump_immediately;
+    let scroll_id = ui.make_persistent_id(egui::IdSalt::new(scroll_id_salt));
+    let dragging_bar = crate::scrollbar::is_scroll_area_bar_dragging(ui.ctx(), scroll_id);
     let jump_offset_y = if jump_active {
+        crate::scrollbar::clear_pending_offset(ui.ctx(), scroll_id);
         let target_viewport_h = if compact_scroll {
             avail_h.max(48.0)
         } else {
             scroll_h
         };
-        let scroll_id = ui.make_persistent_id(egui::IdSalt::new(scroll_id_salt));
         egui::scroll_area::State::default().store(ui.ctx(), scroll_id);
         estimated_active_scroll_offset(
             app,
@@ -336,18 +338,25 @@ pub(crate) fn show_contents(
     } else {
         None
     };
+    let pending_scroll_y = if jump_active {
+        None
+    } else {
+        crate::scrollbar::take_pending_offset(ui.ctx(), scroll_id)
+    };
     let build_scroll_area = |id_salt: &'static str, max_h: f32| {
         let mut area = egui::ScrollArea::vertical()
             .id_salt(id_salt)
             .scroll_source(scroll_source)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .max_height(max_h)
             .auto_shrink([false, false])
-            .animated(!jump_active);
-        if let Some(offset_y) = jump_offset_y {
+            .animated(!jump_active && pending_scroll_y.is_none());
+        if let Some(offset_y) = pending_scroll_y.or(jump_offset_y) {
             area = area.vertical_scroll_offset(offset_y);
         }
         area
     };
+    let sidebar_interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
     let (footer_layout, scroll_rect, grid_tiles, drag_drop_target) = if compact_scroll {
         let outer_scroll = build_scroll_area("pages_sidebar_compact_scroll", avail_h.max(48.0))
             .show_viewport(ui, |ui, viewport| {
@@ -372,6 +381,7 @@ pub(crate) fn show_contents(
                     t,
                 );
                 if scroll_to_active
+                    && !dragging_bar
                     && prev_outer_settled
                     && tiles.layout_settled
                     && tiles.active_tile_rect != egui::Rect::NOTHING
@@ -394,6 +404,26 @@ pub(crate) fn show_contents(
                 };
                 (tiles, footer)
             });
+        if outer_scroll.inner_rect.width() >= 24.0 {
+            let rail_right = outer_scroll.inner_rect.right() + 10.0;
+            let rail_rect = egui::Rect::from_min_max(
+                egui::pos2(rail_right - 18.0, outer_scroll.inner_rect.top() + 2.0),
+                egui::pos2(
+                    rail_right,
+                    (outer_scroll.inner_rect.bottom() - 2.0)
+                        .max(outer_scroll.inner_rect.top() + 2.0),
+                ),
+            );
+            crate::scrollbar::attach_vertical_to_scroll_area(
+                ui,
+                app,
+                &outer_scroll,
+                rail_rect,
+                2.0,
+                sidebar_interactive,
+                t,
+            );
+        }
         let (tiles_out, footer) = outer_scroll.inner;
         let drag_drop = tiles_out.drag_drop_target;
         (footer, outer_scroll.inner_rect, tiles_out, drag_drop)
@@ -422,6 +452,7 @@ pub(crate) fn show_contents(
                     t,
                 );
                 if scroll_to_active
+                    && !dragging_bar
                     && prev_outer_settled
                     && tiles.layout_settled
                     && tiles.active_tile_rect != egui::Rect::NOTHING
@@ -431,6 +462,26 @@ pub(crate) fn show_contents(
                 tiles
             },
         );
+        if scroll_out.inner_rect.width() >= 24.0 {
+            let rail_right = scroll_out.inner_rect.right() + 10.0;
+            let rail_rect = egui::Rect::from_min_max(
+                egui::pos2(rail_right - 18.0, scroll_out.inner_rect.top() + 2.0),
+                egui::pos2(
+                    rail_right,
+                    (scroll_out.inner_rect.bottom() - 2.0)
+                        .max(scroll_out.inner_rect.top() + 2.0),
+                ),
+            );
+            crate::scrollbar::attach_vertical_to_scroll_area(
+                ui,
+                app,
+                &scroll_out,
+                rail_rect,
+                2.0,
+                sidebar_interactive,
+                t,
+            );
+        }
 
         ui.add_space(footer_gap);
         let footer_layout = if app.view.pages_select_mode {
@@ -2697,6 +2748,7 @@ struct ThumbCacheKey {
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
     paper_color: papercraft_doc::PaperColor,
+    font_generation: u64,
 }
 
 #[derive(Clone)]
@@ -3137,6 +3189,7 @@ fn build_thumbnail_foreground_assets(
     page: &NotebookPage,
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
+    registered_fonts: &std::collections::HashSet<String>,
 ) -> (Option<egui::ColorImage>, Vec<ThumbTextItem>) {
     let tex_w = ((sheet_size.x * 2.0).round() as usize).clamp(16, 512);
     let tex_h = ((sheet_size.y * 2.0).round() as usize).clamp(16, 512);
@@ -3189,6 +3242,7 @@ fn build_thumbnail_foreground_assets(
                         item,
                         theme,
                         auto_contrast,
+                        registered_fonts,
                     );
                 }
             }
@@ -3242,6 +3296,7 @@ fn paint_thumbnail_foreground_cached(
         } else {
             page.paper_color
         },
+        font_generation: crate::system_fonts::font_generation_from_ctx(ui.ctx()),
     };
     let cache_id =
         ui.make_persistent_id(("papercraft_thumb_fg_cache", target.scope, target.page_idx));
@@ -3290,11 +3345,13 @@ fn paint_thumbnail_foreground_cached(
             if !appended && !within_budget {
                 ui.ctx().request_repaint();
             } else if !appended {
+                let registered_fonts = crate::system_fonts::registered_families_from_ctx(ui.ctx());
                 let (maybe_img, built_texts) = build_thumbnail_foreground_assets(
                     sheet_rect.size(),
                     page,
                     target.theme,
                     target.auto_contrast,
+                    &registered_fonts,
                 );
                 let (stroke_image, stroke_texture) = if let Some(img) = maybe_img {
                     let tex = ui.ctx().load_texture(
@@ -3752,6 +3809,7 @@ fn append_thumbnail_single_text_asset(
     item: &papercraft_doc::TextItem,
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
+    registered_fonts: &std::collections::HashSet<String>,
 ) {
     let [tex_w, tex_h] = image.size;
     let sx = sheet_size.x / page.width.max(1) as f32;
@@ -3833,9 +3891,15 @@ fn append_thumbnail_single_text_asset(
         (item.x as f32 + pad_page.x) * sx,
         (item.y as f32 + pad_page.y) * sy,
     );
-    let family = match item.font {
-        papercraft_doc::TextFont::Sans => egui::FontFamily::Proportional,
-        papercraft_doc::TextFont::Monospace => egui::FontFamily::Monospace,
+    let family = if let Some(ref fam) = item.font_family
+        && registered_fonts.contains(&fam.to_ascii_lowercase())
+    {
+        egui::FontFamily::Name(crate::system_fonts::sys_font_family_key(fam, false, false).into())
+    } else {
+        match item.font {
+            papercraft_doc::TextFont::Sans => egui::FontFamily::Proportional,
+            papercraft_doc::TextFont::Monospace => egui::FontFamily::Monospace,
+        }
     };
     for (line_idx, line) in lines.into_iter().enumerate() {
         if *shaped_lines_emitted >= 24 {
@@ -6894,6 +6958,7 @@ mod tests {
             size: 12.0,
             color: papercraft_color::Color::BLACK,
             font: papercraft_doc::TextFont::Sans,
+            font_family: None,
             line_spacing: 1.2,
             letter_spacing: 0.0,
             angle_degrees: 0.0,
@@ -6917,6 +6982,7 @@ mod tests {
                     page,
                     papercraft_doc::UiTheme::Light,
                     true,
+                    &std::collections::HashSet::new(),
                 );
                 img_opt = img;
                 overlay_count = shapes.len();
@@ -7310,6 +7376,7 @@ mod tests {
             size: 12.0,
             color: papercraft_color::Color::BLACK,
             font: papercraft_doc::TextFont::Sans,
+            font_family: None,
             line_spacing: 1.2,
             letter_spacing: 0.0,
             angle_degrees: 0.0,
@@ -7378,6 +7445,7 @@ mod tests {
                         page,
                         papercraft_doc::UiTheme::Light,
                         true,
+                        &std::collections::HashSet::new(),
                     );
                     has_fg = img.is_some_and(|im| im.pixels.iter().any(|p| p.a() > 0));
                 });
@@ -8114,5 +8182,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tactile_sidebar_scrollbar_sits_in_gutter_and_drag_scrolls_pages() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.pages_sidebar_open = true;
+        while app.session.doc.page_count() < 24 {
+            app.session.execute("page.add", &json!({})).unwrap();
+        }
+        app.session
+            .execute("page.select", &json!({ "index": 0 }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let mut run = |events: Vec<egui::Event>| -> SidebarMetrics {
+            time += 0.016;
+            let mut m = SidebarMetrics::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(time),
+                    predicted_dt: 0.016,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    m = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+            m
+        };
+
+        let mut metrics = SidebarMetrics::default();
+        for _ in 0..4 {
+            metrics = run(Vec::new());
+        }
+        let initial_top = metrics.first_tile_rect.top();
+        let rail_x = metrics.panel_rect.right() - 5.0;
+        let down_pos = egui::pos2(rail_x, metrics.scroll_rect.top() + 30.0);
+        let end_pos = egui::pos2(rail_x, metrics.scroll_rect.bottom() - 24.0);
+        run(vec![
+            egui::Event::PointerMoved(down_pos),
+            egui::Event::PointerButton {
+                pos: down_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        for step in 1..=8 {
+            let frac = step as f32 / 8.0;
+            run(vec![egui::Event::PointerMoved(egui::pos2(
+                rail_x,
+                down_pos.y + (end_pos.y - down_pos.y) * frac,
+            ))]);
+        }
+        run(vec![egui::Event::PointerButton {
+            pos: end_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        run(Vec::new());
+        metrics = run(Vec::new());
+
+        assert!(
+            metrics.first_tile_rect.top() < initial_top - 200.0,
+            "dragging tactile sidebar scrollbar must scroll page thumbnails: before={initial_top}, after={}",
+            metrics.first_tile_rect.top()
+        );
     }
 }

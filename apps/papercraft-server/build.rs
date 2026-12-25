@@ -4,6 +4,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg=/STACK:8388608"),
+            Ok("gnu") => println!("cargo:rustc-link-arg=-Wl,--stack,8388608"),
+            _ => {}
+        }
         let mut resources = winres::WindowsResource::new();
         resources
             .set_language(0x0409)

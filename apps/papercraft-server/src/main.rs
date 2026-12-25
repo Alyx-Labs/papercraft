@@ -10,6 +10,7 @@
 )]
 
 mod controller;
+mod graphics;
 mod icons;
 mod platform;
 mod settings;
@@ -17,6 +18,7 @@ mod theme;
 mod tray;
 mod ui;
 
+use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -288,23 +290,18 @@ fn register_platform_hooks(controller: &mut ServerController) {
     }));
 }
 
-fn main() -> eframe::Result {
-    papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraftServer);
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .try_init();
-
-    let config_path = settings::default_config_path();
-    let autostart_launch = is_autostart_launch(std::env::args());
-    let mut controller = ServerController::new_for_launch(config_path, true, autostart_launch);
-
-    let native_options = eframe::NativeOptions {
+fn build_native_options(
+    window_visible: bool,
+    profile: graphics::GraphicsProfile,
+) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PaperCraft Server")
             .with_app_id(papercraft_updater::AppId::PaperCraftServer.manifest_key())
             .with_inner_size([1040.0, 700.0])
             .with_min_inner_size([460.0, 520.0])
-            .with_visible(controller.window_visible)
-            .with_active(controller.window_visible)
+            .with_visible(window_visible)
+            .with_active(window_visible)
             // TODO(branding): Replace shared PaperCraft icon bytes with a dedicated PaperCraft Server icon once designed.
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../../papercraft/assets/branding/papercraft-256.rgba")
@@ -312,41 +309,104 @@ fn main() -> eframe::Result {
                 width: 256,
                 height: 256,
             }),
+        wgpu_options: graphics::build_wgpu_configuration(profile),
         ..Default::default()
-    };
+    }
+}
 
-    eframe::run_native(
-        "PaperCraft Server",
-        native_options,
-        Box::new(move |cc| {
-            controller.set_repaint_ctx(cc.egui_ctx.clone());
-            register_platform_hooks(&mut controller);
-            controller.sync_desktop_shortcut_on_startup_if_enabled();
-            controller.sync_autostart_on_startup_if_enabled();
-            controller.start_startup_update_check_if_enabled();
-            let (tray_tx, tray_rx) = mpsc::channel();
-            let tray = TrayController::try_new(
-                controller.tray_visual_state(),
-                tray_tx,
-                cc.egui_ctx.clone(),
-            );
-            if tray.is_none() && !controller.window_visible {
-                controller.window_visible = true;
-                cc.egui_ctx
-                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+fn main() -> ExitCode {
+    papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraftServer);
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .try_init();
+
+    let config_path = settings::default_config_path();
+    let autostart_launch = is_autostart_launch(std::env::args());
+    let controller = ServerController::new_for_launch(config_path, true, autostart_launch);
+    let window_visible = controller.window_visible;
+    let profiles =
+        graphics::candidate_profiles_for_launch(std::env::args(), |key| std::env::var(key).ok());
+
+    let mut pending_controller = Some(controller);
+    let mut attempts: Vec<(String, String)> = Vec::new();
+    let mut succeeded = false;
+
+    for profile in profiles {
+        let Some(ctrl) = pending_controller.take() else {
+            break;
+        };
+        let native_options = build_native_options(window_visible, profile);
+        let mut slot = Some(ctrl);
+        let result = eframe::run_native(
+            "PaperCraft Server",
+            native_options,
+            Box::new(|cc| {
+                let Some(mut controller) = slot.take() else {
+                    return Err("PaperCraft Server controller was already initialized.".into());
+                };
+                if let Some(ref state) = cc.wgpu_render_state {
+                    state.device.on_uncaptured_error(std::sync::Arc::new(|err| {
+                        log::error!("wgpu uncaptured error: {err}");
+                    }));
+                }
+                controller.set_repaint_ctx(cc.egui_ctx.clone());
+                register_platform_hooks(&mut controller);
+                controller.sync_desktop_shortcut_on_startup_if_enabled();
+                controller.sync_autostart_on_startup_if_enabled();
+                controller.start_startup_update_check_if_enabled();
+                let (tray_tx, tray_rx) = mpsc::channel();
+                let tray = TrayController::try_new(
+                    controller.tray_visual_state(),
+                    tray_tx,
+                    cc.egui_ctx.clone(),
+                );
+                if tray.is_none() && !controller.window_visible {
+                    controller.window_visible = true;
+                    cc.egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                let start_hidden = !controller.window_visible && tray.is_some();
+                let hidden_shield = HiddenWindowShield::new(cc, start_hidden);
+                Ok(Box::new(ServerControlApp {
+                    controller,
+                    tray,
+                    tray_rx,
+                    needs_initial_hide: start_hidden,
+                    hidden_shield,
+                }))
+            }),
+        );
+
+        match result {
+            Ok(()) => {
+                succeeded = true;
+                break;
             }
-            let start_hidden = !controller.window_visible && tray.is_some();
-            let hidden_shield = HiddenWindowShield::new(cc, start_hidden);
-            Ok(Box::new(ServerControlApp {
-                controller,
-                tray,
-                tray_rx,
-                needs_initial_hide: start_hidden,
-                hidden_shield,
-            }))
-        }),
-    )
+            Err(err) => {
+                let err_text = err.to_string();
+                log::warn!(
+                    "PaperCraft Server failed on graphics profile {}: {err_text}",
+                    profile.id()
+                );
+                attempts.push((profile.display_name().to_string(), err_text));
+                if let Some(unused) = slot.take() {
+                    pending_controller = Some(unused);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    if succeeded {
+        ExitCode::SUCCESS
+    } else {
+        let msg = graphics::format_startup_failure_message(&attempts);
+        eprintln!("{msg}");
+        #[cfg(target_os = "windows")]
+        papercraft_tablet::windows::show_error_dialog("PaperCraft Server — Unable to Start", &msg);
+        ExitCode::FAILURE
+    }
 }
 
 #[cfg(test)]

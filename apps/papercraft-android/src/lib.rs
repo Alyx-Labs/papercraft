@@ -481,10 +481,16 @@ mod android_entry {
             None => Session::default(),
         };
         let hooks = build_platform_hooks(app.clone());
-        let native_options = eframe::NativeOptions {
+        let mut native_options = eframe::NativeOptions {
             android_app: Some(app),
             ..Default::default()
         };
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) =
+            native_options.wgpu_options.wgpu_setup
+        {
+            create_new.device_descriptor =
+                std::sync::Arc::new(papercraft_ui_egui::compatible_wgpu_device_descriptor);
+        }
         let result = eframe::run_native(
             "PaperCraft",
             native_options,

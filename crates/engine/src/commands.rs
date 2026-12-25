@@ -34,10 +34,10 @@ use papercraft_doc::{
     StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, ToolbarTool,
     UiTheme, UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
     folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
-    sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name, sanitize_library_folders,
-    sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title,
-    sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id,
-    sanitize_preset_name, sanitize_template_id,
+    sanitize_font_family_name, sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name,
+    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
+    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
+    sanitize_preset_id, sanitize_preset_name, sanitize_template_id, sanitize_toolbar_tool_order,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -475,6 +475,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Toggle a checkbox paragraph inside a text box between unchecked and checked",
     },
     CommandSpec {
+        id: "text.recordRecentFont",
+        label: "Record Recent Font",
+        description: "Move an installed system font family to the top of the persisted recent fonts list",
+    },
+    CommandSpec {
         id: "space.insert",
         label: "Insert Space Band",
         description: "Split the active page horizontally and insert colored blank writing space",
@@ -582,7 +587,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "theme.set",
         label: "Set UI Theme, Infinite Tint, Scale, Contrast, Toolbar & Dock Preferences",
-        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock or auto-hide the toolbar on any screen edge, customize visible toolbar tools, or pin floating dock presets open",
+        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock or auto-hide the toolbar on any screen edge, customize visible toolbar tools and their order, or pin floating dock presets open",
     },
     CommandSpec {
         id: "theme.saveInfinitePreset",
@@ -748,6 +753,8 @@ struct InsertTextParams {
     angle_degrees: Option<f64>,
     color: Option<Color>,
     font: Option<TextFont>,
+    #[serde(default)]
+    font_family: Option<String>,
     line_spacing: Option<f32>,
     letter_spacing: Option<f32>,
     #[serde(default)]
@@ -775,6 +782,10 @@ struct UpdateTextParams {
     size: Option<f32>,
     color: Option<Color>,
     font: Option<TextFont>,
+    #[serde(default)]
+    font_family: Option<String>,
+    #[serde(default)]
+    clear_font_family: Option<bool>,
     line_spacing: Option<f32>,
     letter_spacing: Option<f32>,
     #[serde(default)]
@@ -795,6 +806,13 @@ struct UpdateTextParams {
     clear_sticky_note: Option<bool>,
     #[serde(default)]
     record_history: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RecordRecentFontParams {
+    font_family: String,
+    #[serde(default)]
+    persist: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1203,6 +1221,8 @@ struct SetThemeParams {
     dock_presets_pinned: Option<bool>,
     #[serde(default)]
     hidden_toolbar_tools: Option<Vec<ToolbarTool>>,
+    #[serde(default)]
+    toolbar_tool_order: Option<Vec<ToolbarTool>>,
     persist: Option<bool>,
 }
 
@@ -1642,6 +1662,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
         "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
         "text.toggleCheckbox" => cmd_text_toggle_checkbox(session, id, params),
+        "text.recordRecentFont" => cmd_text_record_recent_font(session, id, params),
         "space.insert" => cmd_space_insert(session, id, params),
         "space.resize" => cmd_space_resize(session, id, params),
         "space.setColor" => cmd_space_set_color(session, id, params),
@@ -1765,7 +1786,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             "pen.setDrawAndHold"
             | "pen.setScribbleToErase"
             | "palette.setWildcard"
-            | "palette.setColor" => params
+            | "palette.setColor"
+            | "text.recordRecentFont" => params
                 .get("persist")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
@@ -1798,6 +1820,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "selection.setLockProportions"
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
+                || id == "text.recordRecentFont"
                 || id.starts_with("library.")
                 || id.starts_with("template.")
                 || id.starts_with("cover."))
@@ -1823,6 +1846,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "selection.setLockProportions"
                     | "updates.setAutoCheck"
                     | "updates.setDesktopShortcut"
+                    | "text.recordRecentFont"
                     | "library.setViewPrefs"
                     | "library.folder.setColor"
                     | "library.tag.setColor"
@@ -2285,6 +2309,7 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         angle_degrees: p.angle_degrees.unwrap_or(0.0),
         color: p.color.unwrap_or(default_color),
         font: p.font.unwrap_or_default(),
+        font_family: p.font_family.as_deref().and_then(sanitize_font_family_name),
         line_spacing: p.line_spacing.unwrap_or(DEFAULT_TEXT_LINE_SPACING),
         letter_spacing: p.letter_spacing.unwrap_or(DEFAULT_TEXT_LETTER_SPACING),
         max_width: p.max_width.or(default_max_width),
@@ -2355,11 +2380,7 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
     Ok(out)
 }
 
-fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
-    let p: UpdateTextParams = parse_params(id, params)?;
-    let Some(current) = session.doc.texts.get(p.index) else {
-        return Err(invalid(id, "text item does not exist on the active page"));
-    };
+fn validate_text_update_numbers(id: &str, p: &UpdateTextParams) -> Result<(), EngineError> {
     if p.x.is_some_and(|v| !v.is_finite()) || p.y.is_some_and(|v| !v.is_finite()) {
         return Err(invalid(id, "text position must contain finite coordinates"));
     }
@@ -2375,6 +2396,29 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     if p.max_width.is_some_and(|v| !v.is_finite()) {
         return Err(invalid(id, "text max width must be finite"));
     }
+    Ok(())
+}
+
+fn apply_text_font_update(item: &mut TextItem, p: &UpdateTextParams) {
+    if let Some(font) = p.font {
+        item.font = font;
+        if p.font_family.is_none() {
+            item.font_family = None;
+        }
+    }
+    if p.clear_font_family.unwrap_or(false) {
+        item.font_family = None;
+    } else if let Some(raw_family) = &p.font_family {
+        item.font_family = sanitize_font_family_name(raw_family);
+    }
+}
+
+fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
+    let p: UpdateTextParams = parse_params(id, params)?;
+    let Some(current) = session.doc.texts.get(p.index) else {
+        return Err(invalid(id, "text item does not exist on the active page"));
+    };
+    validate_text_update_numbers(id, &p)?;
     if let Some(ref sticky) = p.sticky_note
         && (!sticky.color.r.is_finite()
             || !sticky.color.g.is_finite()
@@ -2414,6 +2458,7 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     }
 
     let mut item = current.as_ref().clone();
+    apply_text_font_update(&mut item, &p);
     if let Some(text) = p.text {
         item.text = text;
     }
@@ -2428,9 +2473,6 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     }
     if let Some(color) = p.color {
         item.color = color;
-    }
-    if let Some(font) = p.font {
-        item.font = font;
     }
     if let Some(line_spacing) = p.line_spacing {
         item.line_spacing = line_spacing;
@@ -2471,8 +2513,8 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
         if p.color.is_some() {
             item.set_span_color(0, full_len, None);
         }
-        if p.font.is_some() {
-            item.set_span_font(0, full_len, None);
+        if p.font.is_some() || p.font_family.is_some() || p.clear_font_family.unwrap_or(false) {
+            item.set_span_font_choice(0, full_len, None);
         }
     }
     item = item.sanitized();
@@ -2499,6 +2541,23 @@ fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Va
     session.mark_active_dirty();
     session.bump_revision();
     Ok(json!({ "textIndex": p.index }))
+}
+
+fn cmd_text_record_recent_font(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: RecordRecentFontParams = parse_params(id, params)?;
+    let Some(clean) = sanitize_font_family_name(&p.font_family) else {
+        return Err(invalid(id, "font_family must not be empty"));
+    };
+    session.prefs.record_recent_font(&clean);
+    if p.persist.unwrap_or(true) {
+        session.persist_prefs_best_effort();
+        session.bump_revision();
+    }
+    Ok(json!({ "recent_fonts": session.prefs.recent_fonts }))
 }
 
 fn cmd_stroke_update(
@@ -8294,6 +8353,7 @@ impl SetThemeParams {
             || self.toolbar_auto_hide.is_some()
             || self.dock_presets_pinned.is_some()
             || self.hidden_toolbar_tools.is_some()
+            || self.toolbar_tool_order.is_some()
     }
 }
 
@@ -8337,6 +8397,7 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
         || p.toolbar_auto_hide.is_some()
         || p.dock_presets_pinned.is_some()
         || p.hidden_toolbar_tools.is_some()
+        || p.toolbar_tool_order.is_some()
         || (session.is_sync_theme_enabled() && touches_appearance)
         || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
 }
@@ -8429,7 +8490,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, or `hidden_toolbar_tools`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, or `toolbar_tool_order`",
         ));
     }
     for (field, val) in [
@@ -8514,6 +8575,16 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         }
         session.prefs.hidden_toolbar_tools = sanitize_hidden_toolbar_tools(hidden);
     }
+    if let Some(order) = &p.toolbar_tool_order {
+        if order
+            .iter()
+            .position(|&tool| tool == ToolbarTool::Select)
+            .is_some_and(|idx| idx > 0)
+        {
+            return Err(invalid(id, "Select must stay first in the toolbar"));
+        }
+        session.prefs.toolbar_tool_order = sanitize_toolbar_tool_order(order);
+    }
     if p.persist.unwrap_or(true) {
         session.persist_prefs_best_effort();
         session.bump_revision();
@@ -8528,6 +8599,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "toolbar_auto_hide": session.prefs.toolbar_auto_hide,
         "dock_presets_pinned": session.prefs.dock_presets_pinned,
         "hidden_toolbar_tools": session.prefs.hidden_toolbar_tools,
+        "toolbar_tool_order": session.prefs.toolbar_tool_order,
     }))
 }
 
@@ -11776,6 +11848,53 @@ mod tests {
     }
 
     #[test]
+    fn theme_set_validates_and_updates_toolbar_tool_order() {
+        let mut s = Session::default();
+        s.sync.track_manifest = true;
+        assert!(s.prefs.toolbar_tool_order.is_empty());
+
+        // Reject moving Select away from index 0.
+        assert!(
+            s.execute(
+                "theme.set",
+                &json!({ "toolbar_tool_order": ["FountainPen", "Select"] })
+            )
+            .is_err()
+        );
+        // Reject unknown tool string.
+        assert!(
+            s.execute("theme.set", &json!({ "toolbar_tool_order": ["NotATool"] }))
+                .is_err()
+        );
+        assert!(s.prefs.toolbar_tool_order.is_empty());
+        assert!(!s.sync.prefs_dirty_pending);
+
+        // Valid custom order pins Select, deduplicates, appends missing tools, and marks prefs dirty.
+        let res = s
+            .execute(
+                "theme.set",
+                &json!({
+                    "toolbar_tool_order": ["Select", "BrushPen", "FountainPen", "BrushPen"]
+                }),
+            )
+            .expect("set toolbar tool order");
+        assert_eq!(s.prefs.toolbar_tool_order[0], ToolbarTool::Select);
+        assert_eq!(s.prefs.toolbar_tool_order[1], ToolbarTool::BrushPen);
+        assert_eq!(s.prefs.toolbar_tool_order[2], ToolbarTool::FountainPen);
+        assert_eq!(s.prefs.toolbar_tool_order.len(), ToolbarTool::ALL.len());
+        assert_eq!(res["toolbar_tool_order"][1], json!("BrushPen"));
+        assert!(s.sync.prefs_dirty_pending);
+        assert!(!s.has_dirty_notebooks());
+
+        // Empty list resets back to canonical default order.
+        let cleared = s
+            .execute("theme.set", &json!({ "toolbar_tool_order": [] }))
+            .expect("reset toolbar tool order");
+        assert!(s.prefs.toolbar_tool_order.is_empty());
+        assert_eq!(cleared["toolbar_tool_order"], json!([]));
+    }
+
+    #[test]
     fn text_commands_support_blank_and_styled_sticky_notes() {
         let mut s = Session::default();
 
@@ -12047,5 +12166,95 @@ mod tests {
         assert!((small_img.height - 8.0).abs() < 1e-4);
         assert!((small_img.x + small_img.width - img_br.x).abs() < 1e-4);
         assert!((small_img.y + small_img.height - img_br.y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn text_system_font_family_and_recent_fonts_commands_work() {
+        let mut s = Session::default();
+        let inserted = s
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": "Hello Fonts",
+                    "x": 40.0,
+                    "y": 50.0,
+                    "font": "Sans",
+                    "font_family": "  Georgia  ",
+                }),
+            )
+            .expect("insert text with system font");
+        let idx = inserted["textIndex"].as_u64().expect("textIndex") as usize;
+        assert_eq!(s.doc.texts[idx].font_family.as_deref(), Some("Georgia"));
+
+        // Span override inside system-font box.
+        let mut with_span = s.doc.texts[idx].as_ref().clone();
+        assert!(with_span.set_span_font_choice(
+            6,
+            11,
+            Some(papercraft_doc::TextFontChoice::System(
+                "Consolas".to_string()
+            ))
+        ));
+        s.execute(
+            "text.update",
+            &json!({ "index": idx, "spans": with_span.spans }),
+        )
+        .expect("set span font family");
+        assert_eq!(s.doc.texts[idx].effective_font_choice_across(0, 11), None);
+
+        // Whole-box switch to built-in font clears font_family and conflicting span overrides.
+        s.execute("text.update", &json!({ "index": idx, "font": "Monospace" }))
+            .expect("switch to built-in font");
+        assert_eq!(s.doc.texts[idx].font, TextFont::Monospace);
+        assert_eq!(s.doc.texts[idx].font_family, None);
+        assert_eq!(
+            s.doc.texts[idx].effective_font_choice_across(0, 11),
+            Some(papercraft_doc::TextFontChoice::BuiltIn(TextFont::Monospace))
+        );
+
+        // Undo restores the previous span-overridden system font state.
+        s.execute("edit.undo", &json!({}))
+            .expect("undo font switch");
+        assert_eq!(s.doc.texts[idx].font_family.as_deref(), Some("Georgia"));
+        assert_eq!(
+            s.doc.texts[idx].effective_font_choice_across(6, 11),
+            Some(papercraft_doc::TextFontChoice::System(
+                "Consolas".to_string()
+            ))
+        );
+
+        // Recent fonts command maintains MRU order, deduplicates case-insensitively, and rejects blanks.
+        assert!(
+            s.execute(
+                "text.recordRecentFont",
+                &json!({ "font_family": "   ", "persist": false })
+            )
+            .is_err()
+        );
+        s.execute(
+            "text.recordRecentFont",
+            &json!({ "font_family": "Georgia", "persist": false }),
+        )
+        .expect("record Georgia");
+        s.execute(
+            "text.recordRecentFont",
+            &json!({ "font_family": "Arial", "persist": false }),
+        )
+        .expect("record Arial");
+        let rec = s
+            .execute(
+                "text.recordRecentFont",
+                &json!({ "font_family": "georgia", "persist": false }),
+            )
+            .expect("re-record georgia");
+        assert_eq!(rec["recent_fonts"], json!(["georgia", "Arial"]));
+        for i in 0..(papercraft_doc::MAX_RECENT_FONTS + 4) {
+            s.execute(
+                "text.recordRecentFont",
+                &json!({ "font_family": format!("SysFont{i}"), "persist": false }),
+            )
+            .expect("record font");
+        }
+        assert_eq!(s.prefs.recent_fonts.len(), papercraft_doc::MAX_RECENT_FONTS);
     }
 }

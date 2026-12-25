@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::Sample;
@@ -56,6 +56,27 @@ const CF_DIBV5: u32 = 17;
 const GMEM_MOVEABLE: u32 = 0x0002;
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
+const MB_OK: u32 = 0x0000_0000;
+const MB_ICONERROR: u32 = 0x0000_0010;
+const MB_SETFOREGROUND: u32 = 0x0001_0000;
+const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
+const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
+const FILE_APPEND_DATA: u32 = 0x0004;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+const OPEN_ALWAYS: u32 = 4;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+const MAX_CRASH_LOG_PATH_U16: usize = 1024;
+const CRASH_STACK_GUARANTEE_BYTES: u32 = 32 * 1024;
+const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+const EXCEPTION_EXECUTE_HANDLER: i32 = 1;
+const FALLBACK_CRASH_EXIT_CODE: u32 = 0xC000_0001;
+
+static CRASH_LOG_STATE: AtomicU8 = AtomicU8::new(0);
+static CRASH_LOG_PATH_U16: [AtomicU16; MAX_CRASH_LOG_PATH_U16] =
+    [const { AtomicU16::new(0) }; MAX_CRASH_LOG_PATH_U16];
 
 static BARREL_DOWN: AtomicBool = AtomicBool::new(false);
 static SECONDARY_BARREL_DOWN: AtomicBool = AtomicBool::new(false);
@@ -263,8 +284,29 @@ struct OPENFILENAMEW {
     flags_ex: u32,
 }
 
+#[repr(C)]
+struct EXCEPTION_RECORD {
+    exception_code: u32,
+    exception_flags: u32,
+    exception_record: *const EXCEPTION_RECORD,
+    exception_address: *mut std::ffi::c_void,
+    number_parameters: u32,
+}
+
+#[repr(C)]
+struct EXCEPTION_POINTERS {
+    exception_record: *const EXCEPTION_RECORD,
+    context_record: *mut std::ffi::c_void,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn MessageBoxW(
+        h_wnd: *mut std::ffi::c_void,
+        lp_text: *const u16,
+        lp_caption: *const u16,
+        u_type: u32,
+    ) -> i32;
     fn SetWindowsHookExW(
         id_hook: i32,
         lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
@@ -316,6 +358,32 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn SetErrorMode(u_mode: u32) -> u32;
+    fn SetThreadStackGuarantee(stack_size_in_bytes: *mut u32) -> i32;
+    fn SetUnhandledExceptionFilter(
+        lp_top_level_exception_filter: Option<
+            unsafe extern "system" fn(*const EXCEPTION_POINTERS) -> i32,
+        >,
+    ) -> *mut std::ffi::c_void;
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn TerminateProcess(h_process: *mut std::ffi::c_void, u_exit_code: u32) -> i32;
+    fn CreateFileW(
+        lp_file_name: *const u16,
+        dw_desired_access: u32,
+        dw_share_mode: u32,
+        lp_security_attributes: *const std::ffi::c_void,
+        dw_creation_disposition: u32,
+        dw_flags_and_attributes: u32,
+        h_template_file: *mut std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+    fn WriteFile(
+        h_file: *mut std::ffi::c_void,
+        lp_buffer: *const u8,
+        n_number_of_bytes_to_write: u32,
+        lp_number_of_bytes_written: *mut u32,
+        lp_overlapped: *mut std::ffi::c_void,
+    ) -> i32;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
     fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
     fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
@@ -2424,6 +2492,180 @@ pub fn drain_touch_transitions() -> Vec<WinTouchTransition> {
         .collect()
 }
 
+fn format_hex_upper(value: u64, digits: usize, out: &mut [u8], pos: &mut usize) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for shift_idx in (0..digits).rev() {
+        if let Some(slot) = out.get_mut(*pos) {
+            let nibble = ((value >> (shift_idx * 4)) & 0xF) as usize;
+            *slot = HEX[nibble];
+            *pos += 1;
+        }
+    }
+}
+
+fn format_win32_exception_line(code: u32, addr: usize, out: &mut [u8; 96]) -> usize {
+    const PREFIX: &[u8] = b"[win32_exception] code=0x";
+    const MID: &[u8] = b" addr=0x";
+    const SUFFIX: &[u8] = b"\r\n";
+    let mut pos = 0usize;
+    for &byte in PREFIX {
+        if let Some(slot) = out.get_mut(pos) {
+            *slot = byte;
+            pos += 1;
+        }
+    }
+    format_hex_upper(u64::from(code), 8, out, &mut pos);
+    for &byte in MID {
+        if let Some(slot) = out.get_mut(pos) {
+            *slot = byte;
+            pos += 1;
+        }
+    }
+    format_hex_upper(addr as u64, 16, out, &mut pos);
+    for &byte in SUFFIX {
+        if let Some(slot) = out.get_mut(pos) {
+            *slot = byte;
+            pos += 1;
+        }
+    }
+    pos
+}
+
+fn read_exception_code_and_addr(info: *const EXCEPTION_POINTERS) -> (u32, usize) {
+    if info.is_null() {
+        return (FALLBACK_CRASH_EXIT_CODE, 0);
+    }
+    // SAFETY: Win32 passes a valid `EXCEPTION_POINTERS` struct to the unhandled exception filter.
+    let record = unsafe { (*info).exception_record };
+    if record.is_null() {
+        return (FALLBACK_CRASH_EXIT_CODE, 0);
+    }
+    // SAFETY: `record` was checked non-null and is owned by the OS exception dispatcher for this call.
+    unsafe {
+        (
+            (*record).exception_code,
+            (*record).exception_address as usize,
+        )
+    }
+}
+
+unsafe extern "system" fn probe_unhandled_exception_filter(info: *const EXCEPTION_POINTERS) -> i32 {
+    let (code, _) = read_exception_code_and_addr(info);
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle for this probe subprocess; terminating
+    // immediately prevents Windows Error Reporting and JIT debugger dialogs during GPU probing.
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    EXCEPTION_EXECUTE_HANDLER
+}
+
+unsafe extern "system" fn main_unhandled_exception_filter(info: *const EXCEPTION_POINTERS) -> i32 {
+    if CRASH_LOG_STATE.load(Ordering::Acquire) == 2 {
+        let (code, addr) = read_exception_code_and_addr(info);
+        let mut path_buf = [0_u16; MAX_CRASH_LOG_PATH_U16];
+        for (dst, src) in path_buf.iter_mut().zip(CRASH_LOG_PATH_U16.iter()) {
+            let unit = src.load(Ordering::Relaxed);
+            *dst = unit;
+            if unit == 0 {
+                break;
+            }
+        }
+        if let Some(last) = path_buf.last_mut() {
+            *last = 0;
+        }
+        let invalid = std::ptr::without_provenance_mut::<std::ffi::c_void>(usize::MAX);
+        // SAFETY: `path_buf` is NUL-terminated UTF-16 stored on the stack; no heap allocation or mutex
+        // is touched inside the unhandled exception filter.
+        let handle = unsafe {
+            CreateFileW(
+                path_buf.as_ptr(),
+                FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if !handle.is_null() && handle != invalid {
+            let mut line = [0_u8; 96];
+            let len = format_win32_exception_line(code, addr, &mut line);
+            let mut written: u32 = 0;
+            // SAFETY: `handle` is an open file handle from `CreateFileW`, and `line[..len]` is valid stack memory.
+            unsafe {
+                let _ = WriteFile(
+                    handle,
+                    line.as_ptr(),
+                    len as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                );
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Displays a native modal Windows error dialog (`MessageBoxW`) when startup fails cleanly.
+pub fn show_error_dialog(title: &str, message: &str) {
+    let title_w = str_to_wide_null(title);
+    let msg_w = str_to_wide_null(message);
+    // SAFETY: `title_w` and `msg_w` are NUL-terminated UTF-16 buffers that outlive the modal call.
+    unsafe {
+        let _ = MessageBoxW(
+            std::ptr::null_mut(),
+            msg_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
+}
+
+/// Suppresses Windows Error Reporting and JIT debugger dialogs inside an isolated graphics probe
+/// subprocess, exiting directly with the raw Win32 exception code on native driver faults.
+pub fn suppress_crash_dialogs_for_probe() {
+    let mut stack_guarantee = CRASH_STACK_GUARANTEE_BYTES;
+    // SAFETY: Configures process error mode, reserves stack headroom for the exception filter, and
+    // installs a lock-free `extern "system"` unhandled exception filter with no borrowed Rust state.
+    unsafe {
+        let _ =
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        let _ = SetThreadStackGuarantee(&mut stack_guarantee);
+        let _ = SetUnhandledExceptionFilter(Some(probe_unhandled_exception_filter));
+    }
+}
+
+/// Installs a heap-free, lock-free Win32 unhandled exception logger that appends the exception
+/// code and faulting address to `log_path` before delegating back to Windows.
+pub fn install_win32_crash_logger(log_path: &Path) {
+    let wide = os_str_to_wide_null(log_path.as_os_str());
+    if wide.len() <= 1 || wide.len() > MAX_CRASH_LOG_PATH_U16 {
+        return;
+    }
+    if CRASH_LOG_STATE
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        for (dst, &unit) in CRASH_LOG_PATH_U16.iter().zip(wide.iter()) {
+            dst.store(unit, Ordering::Relaxed);
+        }
+        if let Some(last) = CRASH_LOG_PATH_U16.last()
+            && wide.len() == MAX_CRASH_LOG_PATH_U16
+        {
+            last.store(0, Ordering::Relaxed);
+        }
+        CRASH_LOG_STATE.store(2, Ordering::Release);
+    }
+    let mut stack_guarantee = CRASH_STACK_GUARANTEE_BYTES;
+    // SAFETY: Reserves stack headroom for exception logging and installs a lock-free, allocation-free
+    // `extern "system"` filter reading only immutable atomic UTF-16 path units.
+    unsafe {
+        let _ = SetThreadStackGuarantee(&mut stack_guarantee);
+        let _ = SetUnhandledExceptionFilter(Some(main_unhandled_exception_filter));
+    }
+}
+
 /// Cloaks or uncloaks a Win32 window via DWM (`DWMWA_CLOAK`) so hidden transitions never flash.
 pub fn set_window_cloaked(hwnd: isize, cloaked: bool) -> bool {
     const DWMWA_CLOAK: u32 = 13;
@@ -3250,5 +3492,21 @@ mod tests {
         if let Some(name) = default_printer_name() {
             assert!(!name.trim().is_empty());
         }
+    }
+
+    #[test]
+    fn format_win32_exception_line_formats_code_and_address_without_allocating() {
+        let mut buf = [0_u8; 96];
+        let len = format_win32_exception_line(0xC000_0005, 0x0000_7FF6_1234_ABCD, &mut buf);
+        let text = std::str::from_utf8(&buf[..len]).unwrap();
+        assert_eq!(
+            text,
+            "[win32_exception] code=0xC0000005 addr=0x00007FF61234ABCD\r\n"
+        );
+        assert!(std::mem::size_of::<EXCEPTION_RECORD>() >= 24);
+        assert_eq!(
+            std::mem::size_of::<EXCEPTION_POINTERS>(),
+            2 * std::mem::size_of::<usize>()
+        );
     }
 }

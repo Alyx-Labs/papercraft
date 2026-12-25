@@ -66,6 +66,7 @@ Additional Lucide `1.72.0` outline assets for secondary tool modes, shape stylin
 - `chevron-up.svg` (`Icon::ChevronUp`) — Add Page quick menu toggle in the Pages sidebar footer and bottom toolbar indicators
 - `file-pdf.svg` (`Icon::PdfFile`) — Insert PDF action in the Pages sidebar footer and Add Page quick menu
 - `grip-horizontal.svg` (`Icon::GripHorizontal`) — top drag-handle grip on the floating color dock
+- `grip-vertical.svg` (`Icon::GripVertical`) — right-side drag-handle grip for reordering rows in the Customize Toolbar modal
 - `house.svg` (`Icon::Home`) — Home tab at the left edge of the open-notebook tab strip
 - `globe.svg` (`Icon::Globe`) — discreet website link icon (`papercraft.ink`) in the Home library sidebar footer
 - `social/community.svg` (`Icon::Community`) — discreet community link icon beside the website link in the Home library sidebar footer; opens the official PaperCraft community invite

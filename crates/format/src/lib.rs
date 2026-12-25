@@ -601,6 +601,7 @@ mod tests {
                     underline: true,
                     highlight: Some(Color::from_rgba8(0xFF, 0xEE, 0x58, 180)),
                     font: Some(TextFont::Monospace),
+                    font_family: None,
                     size: Some(32.0),
                     color: Some(Color::from_rgba8(0xDC, 0x26, 0x26, 255)),
                 },

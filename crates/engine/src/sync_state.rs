@@ -4595,6 +4595,7 @@ pub(crate) fn merge_studio_prefs(
         target.toolbar_auto_hide = incoming.toolbar_auto_hide;
         target.dock_presets_pinned = incoming.dock_presets_pinned;
         target.hidden_toolbar_tools = incoming.hidden_toolbar_tools;
+        target.toolbar_tool_order = incoming.toolbar_tool_order;
         target.show_sticker_names = incoming.show_sticker_names;
         target.pen_sizes = incoming.pen_sizes;
         target.pen_smoothings = incoming.pen_smoothings;
@@ -6359,13 +6360,19 @@ mod tests {
             papercraft_doc::ToolbarTool::Eraser,
             papercraft_doc::ToolbarTool::Ruler,
         ];
+        incoming.toolbar_tool_order = papercraft_doc::sanitize_toolbar_tool_order(&[
+            papercraft_doc::ToolbarTool::Select,
+            papercraft_doc::ToolbarTool::BrushPen,
+            papercraft_doc::ToolbarTool::FountainPen,
+        ]);
         super::merge_studio_prefs(&mut target, incoming.clone(), false);
         assert_eq!(
             target.canvas_page_mode,
             papercraft_doc::CanvasPageMode::InfiniteFlow
         );
         assert!(target.hidden_toolbar_tools.is_empty());
-        super::merge_studio_prefs(&mut target, incoming, true);
+        assert!(target.toolbar_tool_order.is_empty());
+        super::merge_studio_prefs(&mut target, incoming.clone(), true);
         assert_eq!(
             target.canvas_page_mode,
             papercraft_doc::CanvasPageMode::Blueprint
@@ -6377,6 +6384,7 @@ mod tests {
                 papercraft_doc::ToolbarTool::Ruler,
             ]
         );
+        assert_eq!(target.toolbar_tool_order, incoming.toolbar_tool_order);
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].preset(),
             papercraft_doc::StabilizationPreset::CurvedBezier

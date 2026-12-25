@@ -1,0 +1,961 @@
+//! Tactile, smoothly animated overlay scrollbars for PaperCraft sidebars, views, and canvas.
+//!
+//! Renders modern rounded-capsule scrollbars that start comfortably visible and easy to target
+//! at rest, gently breathe during active scrolling, expand smoothly on mouse hover or stylus
+//! hover/proximity, and bloom with subtle accent feedback when pressed or dragged.
+
+use std::time::Duration;
+
+use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2};
+
+use crate::PaperCraftApp;
+use crate::motion::{clamp01, lerp_color, lerp_f32, sanitize_dt, smooth_damp_f32};
+use crate::stylus::PointerDeviceKind;
+use crate::theme::Tokens;
+
+/// Resting capsule thickness on desktop mouse input (logical points).
+pub(crate) const REST_WIDTH_DESKTOP: f32 = 6.0;
+/// Gently enlarged capsule thickness while scroll offset is actively changing.
+pub(crate) const SCROLL_ACTIVE_WIDTH_DESKTOP: f32 = 8.0;
+/// Expanded capsule thickness on mouse hover over the scrollbar rail.
+pub(crate) const HOVER_WIDTH_DESKTOP: f32 = 10.5;
+/// Tactile expanded capsule thickness while clicking or dragging the scrollbar.
+pub(crate) const DRAG_WIDTH_DESKTOP: f32 = 13.0;
+/// Minimum thumb length on desktop mouse input (logical points).
+pub(crate) const MIN_THUMB_LEN_DESKTOP: f32 = 46.0;
+/// Generous invisible hit-test strip thickness on desktop mouse input.
+pub(crate) const HIT_THICKNESS_DESKTOP: f32 = 18.0;
+
+/// Resting capsule thickness when pen/stylus or touch ergonomics are active.
+pub(crate) const REST_WIDTH_PEN_TOUCH: f32 = 7.0;
+/// Gently enlarged capsule thickness while scrolling in pen/touch mode.
+pub(crate) const SCROLL_ACTIVE_WIDTH_PEN_TOUCH: f32 = 9.0;
+/// Expanded capsule thickness on pen hover over the scrollbar rail.
+pub(crate) const HOVER_WIDTH_PEN_TOUCH: f32 = 11.5;
+/// Tactile expanded capsule thickness while pressing or dragging in pen/touch mode.
+pub(crate) const DRAG_WIDTH_PEN_TOUCH: f32 = 14.5;
+/// Minimum thumb length in pen/touch mode (logical points).
+pub(crate) const MIN_THUMB_LEN_PEN_TOUCH: f32 = 54.0;
+/// Extra-wide invisible hit-test strip for effortless pen and fingertip targeting.
+pub(crate) const HIT_THICKNESS_PEN_TOUCH: f32 = 22.0;
+
+/// Baseline resting handle opacity applied to the global `egui::ScrollStyle`.
+pub(crate) const DORMANT_HANDLE_OPACITY: f32 = 0.36;
+/// Active handle opacity when hovering the enclosing `ScrollArea` in global `egui::ScrollStyle`.
+pub(crate) const ACTIVE_HANDLE_OPACITY: f32 = 0.62;
+/// Handle opacity when hovering or dragging a global `egui::ScrollStyle` scrollbar.
+pub(crate) const INTERACT_HANDLE_OPACITY: f32 = 0.94;
+
+/// How long (seconds) the scrollbar remains gently awake after scroll offset stops moving.
+const SCROLL_HOLD_DURATION_S: f32 = 0.42;
+/// Exponential smoothing rate when expanding toward hover/drag width (~130 ms to 95%).
+const EXPAND_DAMP_RATE: f32 = 22.0;
+/// Exponential smoothing rate when relaxing back to rest width (~230 ms to 95%).
+const SETTLE_DAMP_RATE: f32 = 13.0;
+/// Minimum cross-axis clearance between scrollbar pills and container edges.
+const TRACK_EDGE_PADDING: f32 = 2.0;
+/// Minimum scrollable track span (logical points) required before displaying a scrollbar.
+pub(crate) const MIN_TRACK_LEN: f32 = 36.0;
+
+/// Axis along which a scrollbar travels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollAxis {
+    Vertical,
+    Horizontal,
+}
+
+impl ScrollAxis {
+    #[inline]
+    const fn index(self) -> usize {
+        match self {
+            Self::Horizontal => 0,
+            Self::Vertical => 1,
+        }
+    }
+
+    #[inline]
+    const fn cross_index(self) -> usize {
+        1 - self.index()
+    }
+}
+
+/// Resolved size metrics for either desktop mouse or pen/touch ergonomics.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollBarMetrics {
+    pub(crate) rest_width: f32,
+    pub(crate) scroll_active_width: f32,
+    pub(crate) hover_width: f32,
+    pub(crate) drag_width: f32,
+    pub(crate) min_thumb_len: f32,
+    pub(crate) hit_thickness: f32,
+}
+
+impl ScrollBarMetrics {
+    #[inline]
+    #[must_use]
+    pub(crate) const fn for_input(pen_or_touch: bool) -> Self {
+        if pen_or_touch {
+            Self {
+                rest_width: REST_WIDTH_PEN_TOUCH,
+                scroll_active_width: SCROLL_ACTIVE_WIDTH_PEN_TOUCH,
+                hover_width: HOVER_WIDTH_PEN_TOUCH,
+                drag_width: DRAG_WIDTH_PEN_TOUCH,
+                min_thumb_len: MIN_THUMB_LEN_PEN_TOUCH,
+                hit_thickness: HIT_THICKNESS_PEN_TOUCH,
+            }
+        } else {
+            Self {
+                rest_width: REST_WIDTH_DESKTOP,
+                scroll_active_width: SCROLL_ACTIVE_WIDTH_DESKTOP,
+                hover_width: HOVER_WIDTH_DESKTOP,
+                drag_width: DRAG_WIDTH_DESKTOP,
+                min_thumb_len: MIN_THUMB_LEN_DESKTOP,
+                hit_thickness: HIT_THICKNESS_DESKTOP,
+            }
+        }
+    }
+}
+
+/// Input specification describing one scrollbar track and its live scroll state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollBarSpec {
+    pub(crate) id: Id,
+    pub(crate) axis: ScrollAxis,
+    /// Bounding rail rect: `max[cross]` is the outer anchored edge, and `[min[axis], max[axis]]`
+    /// is the track travel span.
+    pub(crate) rail_rect: Rect,
+    pub(crate) viewport_size: f32,
+    pub(crate) content_size: f32,
+    /// Current scroll offset (may sit slightly outside `[0, max_offset]` during overscroll).
+    pub(crate) current_offset: f32,
+    pub(crate) interactive: bool,
+    pub(crate) pen_mode: bool,
+    pub(crate) touch_mode: bool,
+    /// Live pen position while hovering in proximity (`None` when pen is away).
+    pub(crate) pen_hover_pos: Option<Pos2>,
+    /// `true` while the stylus tip is pressing down (prevents accidental hover bloom mid-stroke).
+    pub(crate) pen_in_contact: bool,
+    /// Draws a whisper-subtle contrast stroke so the thumb stays clear over light paper and dark backdrops.
+    pub(crate) contrast_halo: bool,
+    /// Margin (logical points) between the thumb's outer edge and `rail_rect.max[cross]`.
+    pub(crate) edge_inset: f32,
+}
+
+/// Result returned from rendering a single tactile scrollbar.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ScrollBarOutcome {
+    /// Updated clamped scroll offset when the user clicked or dragged the scrollbar this frame.
+    pub(crate) new_offset: Option<f32>,
+    /// Invisible hit-test rectangle registered for pointer/pen/touch targeting.
+    pub(crate) hit_rect: Option<Rect>,
+    /// Rendered capsule thumb rectangle (used by automated tests).
+    #[cfg(test)]
+    pub(crate) thumb_rect: Option<Rect>,
+    #[cfg(test)]
+    pub(crate) hovered: bool,
+    #[cfg(test)]
+    pub(crate) dragging: bool,
+    #[cfg(test)]
+    pub(crate) width_px: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScrollBarAnimState {
+    width_px: f32,
+    hover_t: f32,
+    active_t: f32,
+    scroll_t: f32,
+    last_offset: f32,
+    scroll_hold_remaining_s: f32,
+    grab_offset: Option<f32>,
+    last_pass_nr: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingOffset(f32);
+
+/// Applies PaperCraft's tactile floating scrollbar defaults to `egui`'s global `Style`
+/// so secondary modals and popovers share larger, always-visible, easier-to-grab bars.
+pub(crate) fn apply_global_scroll_style(style: &mut egui::Style) {
+    let mut s = egui::style::ScrollStyle::floating();
+    s.bar_width = DRAG_WIDTH_DESKTOP;
+    s.floating_width = REST_WIDTH_DESKTOP;
+    s.handle_min_length = MIN_THUMB_LEN_DESKTOP;
+    s.bar_inner_margin = 2.0;
+    s.bar_outer_margin = 2.0;
+    s.floating_allocated_width = 0.0;
+    s.foreground_color = true;
+    s.dormant_background_opacity = 0.0;
+    s.active_background_opacity = 0.07;
+    s.interact_background_opacity = 0.14;
+    s.dormant_handle_opacity = DORMANT_HANDLE_OPACITY;
+    s.active_handle_opacity = ACTIVE_HANDLE_OPACITY;
+    s.interact_handle_opacity = INTERACT_HANDLE_OPACITY;
+    style.spacing.scroll = s;
+}
+
+/// Returns `true` when `scroll` differs from PaperCraft's tactile global scrollbar baseline.
+pub(crate) fn needs_global_scroll_style(scroll: &egui::style::ScrollStyle) -> bool {
+    !scroll.floating
+        || (scroll.floating_width - REST_WIDTH_DESKTOP).abs() > 1e-2
+        || (scroll.bar_width - DRAG_WIDTH_DESKTOP).abs() > 1e-2
+        || (scroll.handle_min_length - MIN_THUMB_LEN_DESKTOP).abs() > 1e-2
+        || (scroll.dormant_handle_opacity - DORMANT_HANDLE_OPACITY).abs() > 1e-2
+}
+
+/// Returns `true` when `pos` falls inside an active Editor canvas scrollbar hit strip,
+/// blocking ink strokes, erasers, selection, and finger-pan underneath.
+#[must_use]
+pub(crate) fn blocks_canvas_at(app: &PaperCraftApp, pos: Pos2) -> bool {
+    pos.x.is_finite()
+        && pos.y.is_finite()
+        && app
+            .view
+            .last_canvas_scrollbar_rects
+            .iter()
+            .flatten()
+            .any(|r| r.is_positive() && r.contains(pos))
+}
+
+#[inline]
+fn anim_state_id(id: Id) -> Id {
+    id.with("papercraft_tactile_scrollbar_anim")
+}
+
+#[inline]
+fn pending_offset_id(scroll_id: Id) -> Id {
+    scroll_id.with("papercraft_tactile_scrollbar_pending")
+}
+
+/// Stores a scroll offset to apply on the next frame before `ScrollArea` lays out its content.
+pub(crate) fn set_pending_offset(ctx: &egui::Context, scroll_id: Id, offset: f32) {
+    if offset.is_finite() {
+        ctx.data_mut(|d| d.insert_temp(pending_offset_id(scroll_id), PendingOffset(offset.max(0.0))));
+    }
+}
+
+/// Retrieves and clears any queued scrollbar-drag offset for `scroll_id`.
+pub(crate) fn take_pending_offset(ctx: &egui::Context, scroll_id: Id) -> Option<f32> {
+    let key = pending_offset_id(scroll_id);
+    let val = ctx.data(|d| d.get_temp::<PendingOffset>(key))?;
+    ctx.data_mut(|d| d.remove::<PendingOffset>(key));
+    val.0.is_finite().then_some(val.0.max(0.0))
+}
+
+/// Drops any queued scrollbar-drag offset for `scroll_id` (e.g., on notebook jump reset).
+pub(crate) fn clear_pending_offset(ctx: &egui::Context, scroll_id: Id) {
+    let key = pending_offset_id(scroll_id);
+    ctx.data_mut(|d| d.remove::<PendingOffset>(key));
+}
+
+/// Extracts current `(pen_mode, touch_mode, pen_hover_pos, pen_in_contact)` from `app`.
+#[must_use]
+pub(crate) fn input_context(app: &PaperCraftApp) -> (bool, bool, Option<Pos2>, bool) {
+    let pen_in_proximity = app.stylus.is_pen_in_proximity();
+    let pen_mode =
+        pen_in_proximity || app.stylus.pointer_device_kind() == PointerDeviceKind::Pen;
+    let touch_mode = app.view.touch_ergonomics_active
+        || app.stylus.pointer_device_kind() == PointerDeviceKind::Touch;
+    let pen_hover_pos = if pen_in_proximity {
+        app.stylus.last_pen_pos()
+    } else {
+        None
+    };
+    let pen_in_contact = app.stylus.is_pen_in_contact();
+    (pen_mode, touch_mode, pen_hover_pos, pen_in_contact)
+}
+
+#[inline]
+fn sanitize_non_neg(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v } else { 0.0 }
+}
+
+#[inline]
+fn sanitize_finite(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// Builds a rect from scrolling-axis and cross-axis intervals.
+#[inline]
+fn rect_from_axis_ranges(
+    axis: ScrollAxis,
+    main_min: f32,
+    main_max: f32,
+    cross_min: f32,
+    cross_max: f32,
+) -> Rect {
+    match axis {
+        ScrollAxis::Vertical => {
+            Rect::from_min_max(pos2(cross_min, main_min), pos2(cross_max, main_max))
+        }
+        ScrollAxis::Horizontal => {
+            Rect::from_min_max(pos2(main_min, cross_min), pos2(main_max, cross_max))
+        }
+    }
+}
+
+/// Computes `(thumb_start, thumb_len, travel)` along the scrolling axis, clamped safely
+/// against tiny tracks, zero max offsets, and non-finite inputs.
+#[must_use]
+pub(crate) fn compute_thumb_span(
+    track_min: f32,
+    track_max: f32,
+    viewport_size: f32,
+    content_size: f32,
+    current_offset: f32,
+    min_thumb_len: f32,
+) -> (f32, f32, f32) {
+    let t_min = sanitize_finite(track_min, 0.0);
+    let t_max = sanitize_finite(track_max, t_min);
+    let track_len = (t_max - t_min).max(0.0);
+    if track_len <= 1e-4 {
+        return (t_min, 0.0, 0.0);
+    }
+    let vp = sanitize_non_neg(viewport_size);
+    let content = sanitize_non_neg(content_size).max(vp);
+    let max_offset = (content - vp).max(0.0);
+    let ratio = if content > 1e-4 {
+        (vp / content).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let min_len = sanitize_non_neg(min_thumb_len).min(track_len);
+    let thumb_len = (ratio * track_len).clamp(min_len, track_len);
+    let travel = (track_len - thumb_len).max(0.0);
+    let norm = if max_offset > 1e-4 && current_offset.is_finite() {
+        (current_offset / max_offset).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let start = t_min + norm * travel;
+    (start, thumb_len, travel)
+}
+
+/// Maps a pointer coordinate along the scrolling axis to a clamped scroll offset.
+#[must_use]
+pub(crate) fn offset_from_thumb_pointer(
+    pointer_main: f32,
+    grab_offset: f32,
+    track_min: f32,
+    travel: f32,
+    max_offset: f32,
+) -> f32 {
+    if !pointer_main.is_finite()
+        || !grab_offset.is_finite()
+        || !track_min.is_finite()
+        || !travel.is_finite()
+        || !max_offset.is_finite()
+        || travel <= 1e-4
+        || max_offset <= 1e-4
+    {
+        return 0.0;
+    }
+    let new_start = (pointer_main - grab_offset).clamp(track_min, track_min + travel);
+    let norm = ((new_start - track_min) / travel).clamp(0.0, 1.0);
+    (norm * max_offset).clamp(0.0, max_offset)
+}
+
+fn step_anim_value(current: f32, target: f32, rate: f32, dt: f32, eps: f32) -> (f32, bool) {
+    let next = smooth_damp_f32(current, target, rate, dt);
+    if (next - target).abs() <= eps {
+        (target, false)
+    } else {
+        (next, true)
+    }
+}
+
+fn load_or_init_anim_state(
+    ctx: &egui::Context,
+    id: Id,
+    rest_width: f32,
+    current_offset: f32,
+    pass_nr: u64,
+) -> ScrollBarAnimState {
+    ctx.data(|d| d.get_temp::<ScrollBarAnimState>(anim_state_id(id)))
+        .filter(|st| {
+            st.width_px.is_finite()
+                && st.hover_t.is_finite()
+                && st.active_t.is_finite()
+                && st.scroll_t.is_finite()
+                && st.last_offset.is_finite()
+                && st.scroll_hold_remaining_s.is_finite()
+        })
+        .unwrap_or(ScrollBarAnimState {
+            width_px: rest_width,
+            hover_t: 0.0,
+            active_t: 0.0,
+            scroll_t: 0.0,
+            last_offset: current_offset,
+            scroll_hold_remaining_s: 0.0,
+            grab_offset: None,
+            last_pass_nr: pass_nr,
+        })
+}
+
+fn paint_scrollbar_shapes(
+    painter: &egui::Painter,
+    spec: ScrollBarSpec,
+    anim: ScrollBarAnimState,
+    thumb_start: f32,
+    thumb_len: f32,
+    t: &Tokens,
+) -> Rect {
+    let axis = spec.axis;
+    let cross_edge = spec.rail_rect.max[axis.cross_index()] - sanitize_non_neg(spec.edge_inset);
+    let width = anim.width_px.max(1.0);
+    let thumb_cross_min = cross_edge - width;
+    let thumb_rect = rect_from_axis_ranges(
+        axis,
+        thumb_start,
+        thumb_start + thumb_len,
+        thumb_cross_min,
+        cross_edge,
+    );
+
+    let main_min = spec.rail_rect.min[axis.index()];
+    let main_max = spec.rail_rect.max[axis.index()];
+    let hover_t = clamp01(anim.hover_t);
+    let active_t = clamp01(anim.active_t);
+    let scroll_t = clamp01(anim.scroll_t);
+
+    // Whisper-subtle translucent rail fades in on hover/drag so the track reads cleanly.
+    let track_alpha = if t.is_dark {
+        hover_t * 0.11 + active_t * 0.07
+    } else {
+        hover_t * 0.07 + active_t * 0.05
+    };
+    if track_alpha > 0.004 {
+        let track_pad = TRACK_EDGE_PADDING * hover_t;
+        let track_rect = rect_from_axis_ranges(
+            axis,
+            main_min - track_pad * 0.5,
+            main_max + track_pad * 0.5,
+            thumb_cross_min - track_pad,
+            cross_edge + track_pad,
+        );
+        let track_radius = (track_rect.size()[axis.cross_index()] * 0.5).clamp(2.0, 12.0);
+        let track_base = if t.is_dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        painter.rect_filled(track_rect, track_radius, track_base.gamma_multiply(track_alpha));
+    }
+
+    let base_rest = if t.is_dark {
+        lerp_color(t.text_muted, t.text, 0.35)
+    } else {
+        lerp_color(t.text_muted, t.text, 0.25)
+    };
+    let lifted = lerp_color(base_rest, t.text, (hover_t * 0.65 + scroll_t * 0.25).clamp(0.0, 1.0));
+    let thumb_rgb = lerp_color(lifted, t.accent, active_t * 0.85);
+
+    let (rest_alpha, scroll_boost, hover_alpha, active_alpha) = if t.is_dark {
+        (0.42_f32, 0.16_f32, 0.78_f32, 0.96_f32)
+    } else {
+        (0.38_f32, 0.16_f32, 0.74_f32, 0.94_f32)
+    };
+    let calm_alpha = (rest_alpha + scroll_boost * scroll_t).clamp(0.0, 1.0);
+    let hover_mix = lerp_f32(calm_alpha, hover_alpha, hover_t);
+    let thumb_alpha = lerp_f32(hover_mix, active_alpha, active_t);
+
+    let radius = (width * 0.5).clamp(2.0, 12.0);
+    if spec.contrast_halo {
+        let halo_base = if t.is_dark { t.canvas_bg } else { Color32::WHITE };
+        let halo_alpha = lerp_f32(0.32, 0.42, hover_t.max(active_t));
+        painter.rect(
+            thumb_rect,
+            radius,
+            thumb_rgb.gamma_multiply(thumb_alpha),
+            Stroke::new(0.9, halo_base.gamma_multiply(halo_alpha)),
+            StrokeKind::Outside,
+        );
+    } else {
+        painter.rect_filled(thumb_rect, radius, thumb_rgb.gamma_multiply(thumb_alpha));
+    }
+
+    thumb_rect
+}
+
+/// Renders and processes pointer/pen/touch interaction for one tactile scrollbar.
+pub(crate) fn render_scrollbar(
+    ui: &mut egui::Ui,
+    spec: ScrollBarSpec,
+    t: &Tokens,
+) -> ScrollBarOutcome {
+    if !spec.rail_rect.is_finite() || !spec.rail_rect.is_positive() {
+        return ScrollBarOutcome::default();
+    }
+    let axis = spec.axis;
+    let main_idx = axis.index();
+    let cross_idx = axis.cross_index();
+    let track_min = spec.rail_rect.min[main_idx];
+    let track_max = spec.rail_rect.max[main_idx];
+    let track_len = track_max - track_min;
+    let viewport_size = sanitize_non_neg(spec.viewport_size);
+    let content_size = sanitize_non_neg(spec.content_size).max(viewport_size);
+    let max_offset = (content_size - viewport_size).max(0.0);
+    if !track_len.is_finite() || track_len < MIN_TRACK_LEN || max_offset <= 0.5 {
+        return ScrollBarOutcome::default();
+    }
+
+    let current_offset = sanitize_finite(spec.current_offset, 0.0);
+    let metrics = ScrollBarMetrics::for_input(spec.pen_mode || spec.touch_mode);
+
+    let cross_outer = spec.rail_rect.max[cross_idx];
+    let hit_cross_min = (cross_outer - metrics.hit_thickness).min(spec.rail_rect.min[cross_idx]);
+    let hit_rect = rect_from_axis_ranges(axis, track_min, track_max, hit_cross_min, cross_outer);
+
+    let sense = if spec.interactive && ui.is_enabled() {
+        Sense::CLICK | Sense::DRAG
+    } else {
+        Sense::hover()
+    };
+    let bar_clip = ui.clip_rect().union(hit_rect);
+    let response = ui
+        .scope(|ui| {
+            ui.set_clip_rect(bar_clip);
+            ui.interact(hit_rect, spec.id.with("rail_hit"), sense)
+        })
+        .inner;
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::ScrollBar));
+
+    let ctx = ui.ctx();
+    let pass_nr = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let mut anim = load_or_init_anim_state(ctx, spec.id, metrics.rest_width, current_offset, pass_nr);
+
+    let (thumb_start_prev, thumb_len, travel) = compute_thumb_span(
+        track_min,
+        track_max,
+        viewport_size,
+        content_size,
+        current_offset,
+        metrics.min_thumb_len,
+    );
+
+    let mut new_offset: Option<f32> = None;
+    let mut is_dragging = false;
+    if spec.interactive && ui.is_enabled() {
+        if let Some(pointer_pos) = response.interact_pointer_pos()
+            && pointer_pos.x.is_finite()
+            && pointer_pos.y.is_finite()
+        {
+            is_dragging = true;
+            let pointer_main = pointer_pos[main_idx];
+            let thumb_hit_rect = rect_from_axis_ranges(
+                axis,
+                thumb_start_prev - 2.0,
+                thumb_start_prev + thumb_len + 2.0,
+                hit_cross_min,
+                cross_outer,
+            );
+            let grab = *anim.grab_offset.get_or_insert_with(|| {
+                if thumb_hit_rect.contains(pointer_pos) {
+                    pointer_main - thumb_start_prev
+                } else {
+                    let centered_start = (pointer_main - thumb_len * 0.5)
+                        .clamp(track_min, track_min + travel);
+                    pointer_main - centered_start
+                }
+            });
+            let next = offset_from_thumb_pointer(pointer_main, grab, track_min, travel, max_offset);
+            new_offset = Some(next);
+        } else {
+            anim.grab_offset = None;
+        }
+    } else {
+        anim.grab_offset = None;
+    }
+
+    let display_offset = new_offset.unwrap_or(current_offset);
+    let pen_hovering = spec.interactive
+        && !spec.pen_in_contact
+        && spec
+            .pen_hover_pos
+            .is_some_and(|p| p.x.is_finite() && p.y.is_finite() && hit_rect.contains(p));
+    let mouse_hovering = spec.interactive && !spec.pen_in_contact && response.hovered();
+    let is_hovered = is_dragging || mouse_hovering || pen_hovering;
+
+    if spec.interactive {
+        if is_dragging {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        } else if is_hovered {
+            ctx.set_cursor_icon(CursorIcon::Grab);
+        }
+    }
+
+    let offset_moved = (display_offset - anim.last_offset).abs() > 0.5;
+    if offset_moved {
+        anim.scroll_hold_remaining_s = SCROLL_HOLD_DURATION_S;
+    } else if pass_nr != anim.last_pass_nr {
+        anim.scroll_hold_remaining_s = (anim.scroll_hold_remaining_s - dt).max(0.0);
+    }
+    anim.last_offset = display_offset;
+
+    let scroll_awake = anim.scroll_hold_remaining_s > 0.0;
+    let target_width = if is_dragging {
+        metrics.drag_width
+    } else if is_hovered {
+        metrics.hover_width
+    } else if scroll_awake {
+        metrics.scroll_active_width
+    } else {
+        metrics.rest_width
+    };
+    let target_hover_t = if is_hovered { 1.0 } else { 0.0 };
+    let target_active_t = if is_dragging { 1.0 } else { 0.0 };
+    let target_scroll_t = if scroll_awake { 1.0 } else { 0.0 };
+
+    let mut animating = false;
+    if pass_nr != anim.last_pass_nr {
+        let w_rate = if target_width > anim.width_px {
+            EXPAND_DAMP_RATE
+        } else {
+            SETTLE_DAMP_RATE
+        };
+        let h_rate = if target_hover_t > anim.hover_t {
+            EXPAND_DAMP_RATE
+        } else {
+            SETTLE_DAMP_RATE
+        };
+        let a_rate = if target_active_t > anim.active_t {
+            EXPAND_DAMP_RATE
+        } else {
+            SETTLE_DAMP_RATE
+        };
+        let s_rate = if target_scroll_t > anim.scroll_t {
+            EXPAND_DAMP_RATE
+        } else {
+            SETTLE_DAMP_RATE
+        };
+
+        let (nw, aw) = step_anim_value(anim.width_px, target_width, w_rate, dt, 0.02);
+        let (nh, ah) = step_anim_value(anim.hover_t, target_hover_t, h_rate, dt, 0.005);
+        let (na, aa) = step_anim_value(anim.active_t, target_active_t, a_rate, dt, 0.005);
+        let (ns, as_) = step_anim_value(anim.scroll_t, target_scroll_t, s_rate, dt, 0.005);
+        anim.width_px = nw;
+        anim.hover_t = nh;
+        anim.active_t = na;
+        anim.scroll_t = ns;
+        anim.last_pass_nr = pass_nr;
+        animating = aw || ah || aa || as_;
+    }
+
+    if animating || offset_moved {
+        ctx.request_repaint();
+    } else if anim.scroll_hold_remaining_s > 0.0 {
+        let wait_s = anim
+            .scroll_hold_remaining_s
+            .clamp(0.016, SCROLL_HOLD_DURATION_S);
+        ctx.request_repaint_after(Duration::from_secs_f32(wait_s));
+    }
+
+    ctx.data_mut(|d| d.insert_temp(anim_state_id(spec.id), anim));
+
+    let (thumb_start, final_thumb_len, _) = compute_thumb_span(
+        track_min,
+        track_max,
+        viewport_size,
+        content_size,
+        display_offset,
+        metrics.min_thumb_len,
+    );
+    let painter = ui.painter().with_clip_rect(bar_clip);
+    let _thumb_rect =
+        paint_scrollbar_shapes(&painter, spec, anim, thumb_start, final_thumb_len, t);
+
+    ScrollBarOutcome {
+        new_offset,
+        hit_rect: Some(hit_rect),
+        #[cfg(test)]
+        thumb_rect: Some(_thumb_rect),
+        #[cfg(test)]
+        hovered: is_hovered,
+        #[cfg(test)]
+        dragging: is_dragging,
+        #[cfg(test)]
+        width_px: anim.width_px,
+    }
+}
+
+/// Attaches a tactile animated vertical scrollbar to an `egui::ScrollArea` whose built-in
+/// scrollbar is hidden (`ScrollBarVisibility::AlwaysHidden`).
+pub(crate) fn attach_vertical_to_scroll_area<R>(
+    ui: &mut egui::Ui,
+    app: &PaperCraftApp,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    rail_rect: Rect,
+    edge_inset: f32,
+    interactive: bool,
+    t: &Tokens,
+) -> ScrollBarOutcome {
+    let (pen_mode, touch_mode, pen_hover_pos, pen_in_contact) = input_context(app);
+    let outcome = render_scrollbar(
+        ui,
+        ScrollBarSpec {
+            id: scroll_out.id.with("papercraft_vbar"),
+            axis: ScrollAxis::Vertical,
+            rail_rect,
+            viewport_size: scroll_out.inner_rect.height(),
+            content_size: scroll_out.content_size.y,
+            current_offset: scroll_out.state.clamped_offset().y,
+            interactive,
+            pen_mode,
+            touch_mode,
+            pen_hover_pos,
+            pen_in_contact,
+            contrast_halo: false,
+            edge_inset,
+        },
+        t,
+    );
+    if let Some(next_y) = outcome.new_offset {
+        set_pending_offset(ui.ctx(), scroll_out.id, next_y);
+        ui.ctx().request_repaint();
+    }
+    outcome
+}
+
+/// Returns `true` when the custom vertical scrollbar attached to `scroll_id` is currently
+/// being dragged (useful to pause auto-scroll-to-selection while the user scrubs).
+#[must_use]
+pub(crate) fn is_scroll_area_bar_dragging(ctx: &egui::Context, scroll_id: Id) -> bool {
+    ctx.data(|d| d.get_temp::<ScrollBarAnimState>(anim_state_id(scroll_id.with("papercraft_vbar"))))
+        .is_some_and(|st| st.grab_offset.is_some())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use egui::{RawInput, Vec2};
+
+    fn make_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::theme::apply_visuals(&ctx, papercraft_doc::UiTheme::Dark);
+        ctx
+    }
+
+    fn run_scrollbar_frame(
+        ctx: &egui::Context,
+        raw_input: RawInput,
+        spec: ScrollBarSpec,
+        t: &Tokens,
+    ) -> ScrollBarOutcome {
+        let mut out = ScrollBarOutcome::default();
+        let full = ctx.run_ui(raw_input, |ui| {
+            out = render_scrollbar(ui, spec, t);
+        });
+        full.drop_without_applying_deltas();
+        out
+    }
+
+    #[test]
+    fn thumb_span_enforces_tactile_minimum_and_sanitizes_hostile_inputs() {
+        let (start, len, travel) = compute_thumb_span(0.0, 400.0, 200.0, 20_000.0, 0.0, 46.0);
+        assert_eq!(start, 0.0);
+        assert!((len - MIN_THUMB_LEN_DESKTOP).abs() < 1e-4);
+        assert!((travel - (400.0 - 46.0)).abs() < 1e-4);
+
+        let (start_end, _, _) = compute_thumb_span(10.0, 410.0, 200.0, 20_000.0, 999_999.0, 46.0);
+        assert!((start_end - (410.0 - 46.0)).abs() < 1e-4);
+
+        // NaN / Infinity / inverted track must never produce NaN.
+        let (s_nan, l_nan, tr_nan) =
+            compute_thumb_span(f32::NAN, f32::INFINITY, f32::NAN, -10.0, f32::INFINITY, 46.0);
+        assert!(s_nan.is_finite() && l_nan.is_finite() && tr_nan.is_finite());
+        assert_eq!(offset_from_thumb_pointer(f32::NAN, 10.0, 0.0, 100.0, 500.0), 0.0);
+        assert_eq!(offset_from_thumb_pointer(50.0, 10.0, 0.0, 0.0, 500.0), 0.0);
+    }
+
+    #[test]
+    fn scrollbar_starts_tactile_and_expands_smoothly_on_mouse_hover_pen_hover_and_drag() {
+        let ctx = make_ctx();
+        let t = Tokens::dark();
+        let id = Id::unique("test_tactile_bar");
+        let rail = Rect::from_min_max(pos2(300.0, 0.0), pos2(320.0, 400.0));
+        let make_spec = |pen_mode: bool, pen_hover_pos: Option<Pos2>, pen_in_contact: bool| {
+            ScrollBarSpec {
+                id,
+                axis: ScrollAxis::Vertical,
+                rail_rect: rail,
+                viewport_size: 400.0,
+                content_size: 2000.0,
+                current_offset: 0.0,
+                interactive: true,
+                pen_mode,
+                touch_mode: false,
+                pen_hover_pos,
+                pen_in_contact,
+                contrast_halo: false,
+                edge_inset: 2.0,
+            }
+        };
+
+        // 1. Starts already tactile at rest (never 2px!).
+        let rest = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                time: Some(0.0),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            },
+            make_spec(false, None, false),
+            &t,
+        );
+        assert!(
+            (rest.width_px - REST_WIDTH_DESKTOP).abs() < 1e-3,
+            "expected resting width {REST_WIDTH_DESKTOP}, got {}",
+            rest.width_px
+        );
+        let rest_thumb = rest.thumb_rect.expect("resting thumb rect");
+        assert!(
+            (rest_thumb.width() - REST_WIDTH_DESKTOP).abs() < 1e-3,
+            "rendered resting thumb width must match {REST_WIDTH_DESKTOP}, got {}",
+            rest_thumb.width()
+        );
+        assert!(!rest.hovered && !rest.dragging);
+
+        // 2. Mouse hover smoothly expands width strictly between rest and hover target, then settles.
+        let mut prev_w = rest.width_px;
+        let mut mid_w = rest.width_px;
+        for step in 1..=25 {
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                    time: Some(step as f64 * 0.016),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(314.0, 120.0))],
+                    ..Default::default()
+                },
+                make_spec(false, None, false),
+                &t,
+            );
+            assert!(out.width_px >= prev_w - 1e-4, "hover width must expand monotonically");
+            if step == 3 {
+                mid_w = out.width_px;
+            }
+            prev_w = out.width_px;
+        }
+        assert!(
+            mid_w > REST_WIDTH_DESKTOP + 0.5 && mid_w < HOVER_WIDTH_DESKTOP - 0.1,
+            "expected smooth intermediate expansion, got {mid_w}"
+        );
+        assert!(
+            (prev_w - HOVER_WIDTH_DESKTOP).abs() < 0.05,
+            "expected settled hover width {HOVER_WIDTH_DESKTOP}, got {prev_w}"
+        );
+
+        // 3. Pen hover via last_pen_pos expands even without mouse PointerMoved,
+        // and expands cleanly past mouse hover to pen hover width.
+        let mut pen_w = prev_w;
+        for step in 26..=55 {
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                    time: Some(step as f64 * 0.016),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(40.0, 40.0))],
+                    ..Default::default()
+                },
+                make_spec(true, Some(pos2(312.0, 140.0)), false),
+                &t,
+            );
+            pen_w = out.width_px;
+        }
+        assert!(
+            (pen_w - HOVER_WIDTH_PEN_TOUCH).abs() < 0.05,
+            "expected settled pen hover width {HOVER_WIDTH_PEN_TOUCH}, got {pen_w}"
+        );
+
+        // 4. Pen in contact passing over the rail without grabbing does NOT bloom.
+        let mut contact_w = pen_w;
+        for step in 56..=95 {
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                    time: Some(step as f64 * 0.016),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(40.0, 40.0))],
+                    ..Default::default()
+                },
+                make_spec(true, Some(pos2(312.0, 140.0)), true),
+                &t,
+            );
+            contact_w = out.width_px;
+        }
+        assert!(
+            (contact_w - REST_WIDTH_PEN_TOUCH).abs() < 0.1,
+            "expected pen contact pass-over to settle to {REST_WIDTH_PEN_TOUCH}, got {contact_w}"
+        );
+
+        // 5. Clicking and dragging expands to drag width and returns accurate scrolled offset.
+        let mut drag_out = ScrollBarOutcome::default();
+        let down_out = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                time: Some(96.0 * 0.016),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(pos2(314.0, 200.0)),
+                    egui::Event::PointerButton {
+                        pos: pos2(314.0, 200.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            make_spec(false, None, false),
+            &t,
+        );
+        assert!(down_out.dragging);
+        let jumped_offset = down_out.new_offset.expect("track click must jump offset");
+        assert!(jumped_offset > 400.0 && jumped_offset < 1200.0, "got {jumped_offset}");
+
+        for step in 97..=125 {
+            drag_out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                    time: Some(step as f64 * 0.016),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(314.0, 380.0))],
+                    ..Default::default()
+                },
+                make_spec(false, None, false),
+                &t,
+            );
+        }
+        assert!(drag_out.dragging);
+        assert!(
+            (drag_out.width_px - DRAG_WIDTH_DESKTOP).abs() < 0.05,
+            "expected drag width {DRAG_WIDTH_DESKTOP}, got {}",
+            drag_out.width_px
+        );
+        assert!(
+            drag_out.new_offset.unwrap_or(0.0) > 1400.0,
+            "expected dragging near bottom to approach max_offset 1600, got {:?}",
+            drag_out.new_offset
+        );
+    }
+
+    #[test]
+    fn global_scroll_style_matches_tactile_baseline() {
+        let ctx = make_ctx();
+        let style = ctx.style_of(egui::Theme::Dark);
+        assert!(style.spacing.scroll.floating);
+        assert!(!needs_global_scroll_style(&style.spacing.scroll));
+        assert!((style.spacing.scroll.floating_width - REST_WIDTH_DESKTOP).abs() < 1e-3);
+        assert!((style.spacing.scroll.bar_width - DRAG_WIDTH_DESKTOP).abs() < 1e-3);
+        assert!((style.spacing.scroll.handle_min_length - MIN_THUMB_LEN_DESKTOP).abs() < 1e-3);
+        assert!(style.spacing.scroll.dormant_handle_opacity >= 0.3);
+    }
+}

@@ -95,6 +95,12 @@ cargo build --release --target x86_64-unknown-linux-gnu -p papercraft -p papercr
 
 You can also double-click `target\release\papercraft.exe` in Windows Explorer or copy the binary to any folder—it is a self-contained pure-Rust executable.
 
+#### Graphics Fallback Flags (Low-End or Older Drivers)
+
+- `--software` — forces software rendering (`dx12-warp` on Windows).
+- `--graphics=<auto|dx12|vulkan|gl|software>` — overrides the graphics backend (`PAPERCRAFT_GRAPHICS`, `PAPERCRAFT_SOFTWARE=1`, and `WGPU_BACKEND` environment variables are also supported).
+- On Windows, startup automatically probes backends in isolated subprocesses (`dx12-hw` -> `vulkan-hw` -> `dx12-warp` -> `gl`), caches the working backend in `library/.graphics_profile`, and logs diagnostics and native crash codes to `library/papercraft.log`.
+
 > [!TIP]
 > **Choose a permanent folder before regular use:** Whether you downloaded `papercraft` from GitHub Releases or copied `target\release\papercraft` (Windows `.exe`, Linux `.AppImage`, or macOS `.app`), place it directly in the permanent folder where you want to keep it (for example `C:\Apps\PaperCraft\`, `~/Applications/PaperCraft/`, or `/Applications`). On Windows and Linux, notebooks live in `library/` right beside the executable, in-app updates replace the binary in place there, and the **Create Desktop shortcut automatically** switch (**Settings -> System -> App Updates**) creates an OS-native Desktop shortcut pointing to that location and refreshes it automatically whenever the app updates.
 

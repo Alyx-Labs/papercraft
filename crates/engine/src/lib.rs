@@ -27,16 +27,19 @@ pub use papercraft_compose::cover::{
     render_cover_page_rgba,
 };
 pub use papercraft_compose::{
-    DetectedLatexFormula, MAX_MIXED_MATH_SEGMENTS, MathRenderError, MixedLayoutLine, MixedLineItem,
-    MixedMathBox, MixedMathSegment, MixedMathSegmentKind, MixedTextLayout, MixedTextRun,
-    PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF,
-    ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedMathSvg, RenderedPdfPage,
-    SvgDocumentInfo, detect_pasted_latex_formula, is_mhchem_formula, is_valid_math_segment,
-    layout_mixed_text_item, looks_like_svg_bytes, matching_text_size_for_math_scale,
+    DetectedLatexFormula, MAX_MIXED_MATH_SEGMENTS, MAX_SYSTEM_FONT_BYTES, MathRenderError,
+    MixedLayoutLine, MixedLineItem, MixedMathBox, MixedMathSegment, MixedMathSegmentKind,
+    MixedTextLayout, MixedTextRun, PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer,
+    ROBOTO_BOLD_ITALIC_TTF, ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF,
+    RenderedMathSvg, RenderedPdfPage, SvgDocumentInfo, SystemFontFaceData, SystemFontFamilyInfo,
+    SystemFontFamilyVariants, detect_pasted_latex_formula, is_mhchem_formula,
+    is_valid_math_segment, layout_mixed_text_item, list_system_font_families,
+    load_system_font_family_variants, looks_like_svg_bytes, matching_text_size_for_math_scale,
     measure_text_item_size, normalize_and_validate_svg, normalize_math_delimiters,
-    preprocess_latex_formula, render_math_equation, render_math_equation_cached,
-    render_pdf_page_png, render_svg_to_rgba_premultiplied, scan_mixed_math_segments,
-    strip_math_delimiters, text_has_mixed_math_delimiters, with_pdf_renderer,
+    preprocess_latex_formula, rasterize_font_preview_alpha, render_math_equation,
+    render_math_equation_cached, render_pdf_page_png, render_svg_to_rgba_premultiplied,
+    scan_mixed_math_segments, strip_math_delimiters, system_font_exists,
+    text_has_mixed_math_delimiters, with_pdf_renderer,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 pub use sync_state::WorkspaceLockHandoff;

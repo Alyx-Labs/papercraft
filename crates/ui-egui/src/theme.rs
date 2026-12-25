@@ -1109,7 +1109,8 @@ pub fn apply_visuals_with_infinite(
         || (active_style.interaction.tooltip_delay - crate::motion::TOOLTIP_DELAY_S).abs() > 1e-4
         || (active_style.interaction.tooltip_grace_time - crate::motion::TOOLTIP_GRACE_S).abs()
             > 1e-4
-        || (active_style.scroll_animation.points_per_second - 1100.0).abs() > 1e-2;
+        || (active_style.scroll_animation.points_per_second - 1100.0).abs() > 1e-2
+        || crate::scrollbar::needs_global_scroll_style(&active_style.spacing.scroll);
     if !needs_apply {
         return;
     }
@@ -1208,17 +1209,6 @@ fn studio_row_label_galley(
 /// Measures the horizontal width of a [`studio_row_label`].
 pub(crate) fn studio_row_label_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
     studio_row_label_galley(ui, text).size().x
-}
-
-/// Measures the minimum/rendered width of a [`studio_combo_box`].
-pub(crate) fn studio_combo_box_width(ui: &egui::Ui, selected_text: &str, min_width: f32) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        selected_text.to_string(),
-        egui::TextStyle::Button.resolve(ui.style()),
-        Color32::WHITE,
-    );
-    let chrome = 20.0 + ui.spacing().icon_width + ui.spacing().icon_spacing + 4.0;
-    min_width.max(galley.size().x + chrome)
 }
 
 /// Renders a single-line label vertically centered inside `row_height` so it aligns

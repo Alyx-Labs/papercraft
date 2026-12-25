@@ -289,6 +289,7 @@ pub fn apply_motion_style(style: &mut Style) {
     style.scroll_animation = ScrollAnimation::new(1100.0, Rangef::new(0.10, 0.24));
     style.interaction.tooltip_delay = TOOLTIP_DELAY_S;
     style.interaction.tooltip_grace_time = TOOLTIP_GRACE_S;
+    crate::scrollbar::apply_global_scroll_style(style);
 }
 
 /// Returns a smooth `[0.0, 1.0]` factor for hover, focus, and pill selection states.

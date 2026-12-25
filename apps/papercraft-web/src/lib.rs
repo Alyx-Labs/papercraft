@@ -115,7 +115,14 @@ mod web {
         let sync_ctrl = storage_ctrl.clone();
         let callback_ctrl = storage_ctrl;
 
-        let web_options = eframe::WebOptions::default();
+        let mut web_options = eframe::WebOptions::default();
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) =
+            web_options.wgpu_options.wgpu_setup
+        {
+            create_new.power_preference = eframe::wgpu::PowerPreference::LowPower;
+            create_new.device_descriptor =
+                Arc::new(papercraft_ui_egui::compatible_wgpu_device_descriptor);
+        }
         runner
             .start(
                 canvas,

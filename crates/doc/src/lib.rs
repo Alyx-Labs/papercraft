@@ -43,6 +43,44 @@ pub const MIN_TEXT_SIZE: f32 = 6.0;
 pub const MAX_TEXT_SIZE: f32 = 1024.0;
 /// Maximum length in characters accepted for a text hyperlink URL.
 pub const MAX_LINK_URL_CHARS: usize = 2048;
+/// Maximum length in characters accepted for a system font family name.
+pub const MAX_FONT_FAMILY_CHARS: usize = 96;
+/// Maximum number of recently used system fonts stored in user preferences.
+pub const MAX_RECENT_FONTS: usize = 12;
+
+/// Sanitizes a font family name by stripping control characters, trimming whitespace,
+/// and capping length to [`MAX_FONT_FAMILY_CHARS`] characters.
+#[must_use]
+pub fn sanitize_font_family_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_FONT_FAMILY_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Sanitizes, case-insensitively deduplicates (preserving first occurrence order),
+/// and truncates a list of recently used font family names.
+#[must_use]
+pub fn sanitize_recent_fonts(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in raw {
+        let Some(clean) = sanitize_font_family_name(entry) else {
+            continue;
+        };
+        if out.iter().any(|prev| prev.eq_ignore_ascii_case(&clean)) {
+            continue;
+        }
+        out.push(clean);
+        if out.len() >= MAX_RECENT_FONTS {
+            break;
+        }
+    }
+    out
+}
 /// Default outer card width of a newly inserted sticky note, in page points.
 pub const DEFAULT_STICKY_NOTE_WIDTH: f32 = 220.0;
 /// Default minimum outer card height of a newly inserted sticky note, in page points.
@@ -476,14 +514,17 @@ pub struct TextSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<TextFont>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
 }
 
 impl TextSpan {
+    /// Returns `true` when this span carries any style attribute other than `font_family`.
     #[inline]
-    pub fn has_style(&self) -> bool {
+    pub fn has_legacy_style(&self) -> bool {
         self.bold
             || self.italic
             || self.underline
@@ -491,6 +532,11 @@ impl TextSpan {
             || self.font.is_some()
             || self.size.is_some()
             || self.color.is_some()
+    }
+
+    #[inline]
+    pub fn has_style(&self) -> bool {
+        self.has_legacy_style() || self.font_family.is_some()
     }
 
     #[inline]
@@ -505,6 +551,7 @@ impl TextSpan {
             && self.underline == other.underline
             && self.highlight == other.highlight
             && self.font == other.font
+            && self.font_family == other.font_family
             && same_size
             && self.color == other.color
     }
@@ -524,6 +571,7 @@ pub struct StyledTextRun {
     pub underline: bool,
     pub highlight: Option<Color>,
     pub font: Option<TextFont>,
+    pub font_family: Option<String>,
     pub size: Option<f32>,
     pub color: Option<Color>,
 }
@@ -547,6 +595,9 @@ pub struct TextItem {
     pub angle_degrees: f64,
     pub color: Color,
     pub font: TextFont,
+    /// Optional installed system font family name overriding `font` when available on the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
     /// Multiplier applied to font size to compute line height.
     pub line_spacing: f32,
     /// Extra spacing in page points added after each character.
@@ -575,7 +626,7 @@ pub struct TextItem {
 }
 
 /// Font families available for page text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextFont {
     #[default]
     Sans,
@@ -593,6 +644,75 @@ impl TextFont {
     }
 }
 
+/// Selected font choice combining built-in families and arbitrary installed system fonts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TextFontChoice {
+    BuiltIn(TextFont),
+    System(String),
+}
+
+impl TextFontChoice {
+    /// Human-readable display label shown in toolbars and pickers.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::BuiltIn(font) => font.label(),
+            Self::System(name) => name.as_str(),
+        }
+    }
+
+    /// Semantic built-in fallback used when a system font is unavailable or in PDF Type1 export.
+    #[must_use]
+    pub const fn fallback_builtin(&self) -> TextFont {
+        match self {
+            Self::BuiltIn(font) => *font,
+            Self::System(_) => TextFont::Sans,
+        }
+    }
+
+    /// Returns the system font family name when this choice selects an installed OS font.
+    #[must_use]
+    pub fn system_family(&self) -> Option<&str> {
+        match self {
+            Self::BuiltIn(_) => None,
+            Self::System(name) => Some(name.as_str()),
+        }
+    }
+
+    /// Resolves a `(TextFont, Option<&str>)` pair into a canonical [`TextFontChoice`].
+    #[must_use]
+    pub fn from_parts(font: TextFont, font_family: Option<&str>) -> Self {
+        match font_family.and_then(sanitize_font_family_name) {
+            Some(name) => Self::System(name),
+            None => Self::BuiltIn(font),
+        }
+    }
+
+    /// Returns the explicit font override carried by `span`, if any.
+    #[must_use]
+    pub fn from_span(span: &TextSpan) -> Option<Self> {
+        if let Some(name) = span
+            .font_family
+            .as_deref()
+            .and_then(sanitize_font_family_name)
+        {
+            Some(Self::System(name))
+        } else {
+            span.font.map(Self::BuiltIn)
+        }
+    }
+
+    /// Case-insensitive comparison matching OS font family semantics.
+    #[must_use]
+    pub fn same_choice(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::BuiltIn(a), Self::BuiltIn(b)) => a == b,
+            (Self::System(a), Self::System(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
+    }
+}
+
 impl Default for TextItem {
     fn default() -> Self {
         Self {
@@ -603,6 +723,7 @@ impl Default for TextItem {
             angle_degrees: 0.0,
             color: Color::BLACK,
             font: TextFont::Sans,
+            font_family: None,
             line_spacing: DEFAULT_TEXT_LINE_SPACING,
             letter_spacing: DEFAULT_TEXT_LETTER_SPACING,
             max_width: None,
@@ -948,8 +1069,12 @@ fn merge_span_fields(dst: &mut TextSpan, src: &TextSpan) {
     if let Some(hl) = src.highlight {
         dst.highlight = Some(hl);
     }
-    if let Some(font) = src.font {
+    if let Some(ref family) = src.font_family {
+        dst.font_family = Some(family.clone());
+        dst.font = src.font;
+    } else if let Some(font) = src.font {
         dst.font = Some(font);
+        dst.font_family = None;
     }
     if let Some(size) = src.size {
         dst.size = Some(size);
@@ -985,6 +1110,10 @@ pub fn normalize_text_spans(text: &str, raw: &[TextSpan]) -> Vec<TextSpan> {
                 underline: span.underline,
                 highlight,
                 font: span.font,
+                font_family: span
+                    .font_family
+                    .as_deref()
+                    .and_then(sanitize_font_family_name),
                 size,
                 color,
             };
@@ -1089,6 +1218,10 @@ impl TextItem {
             },
             color: self.color.sanitized(),
             font: self.font,
+            font_family: self
+                .font_family
+                .as_deref()
+                .and_then(sanitize_font_family_name),
             line_spacing: if self.line_spacing.is_finite() {
                 self.line_spacing.clamp(0.8, 3.0)
             } else {
@@ -1256,6 +1389,58 @@ impl TextItem {
         resolved
     }
 
+    /// Returns the base font choice configured on this text box.
+    #[must_use]
+    pub fn resolved_font(&self) -> TextFontChoice {
+        TextFontChoice::from_parts(self.font, self.font_family.as_deref())
+    }
+
+    /// Queries the active font choice across `range_start..range_end`, or `None` if mixed.
+    pub fn effective_font_choice_across(
+        &self,
+        range_start: usize,
+        range_end: usize,
+    ) -> Option<TextFontChoice> {
+        let default_choice = self.resolved_font();
+        let s = snap_char_boundary(&self.text, range_start);
+        let e = snap_char_boundary(&self.text, range_end);
+        if s >= e {
+            return Some(default_choice);
+        }
+        let spans = normalize_text_spans(&self.text, &self.spans);
+        let mut cursor = s;
+        let mut resolved: Option<TextFontChoice> = None;
+        for sp in &spans {
+            if sp.end <= s || sp.start >= e {
+                continue;
+            }
+            let ov_a = sp.start.max(s);
+            let ov_b = sp.end.min(e);
+            if ov_a > cursor {
+                match &resolved {
+                    None => resolved = Some(default_choice.clone()),
+                    Some(prev) if !prev.same_choice(&default_choice) => return None,
+                    _ => {}
+                }
+            }
+            let val = TextFontChoice::from_span(sp).unwrap_or_else(|| default_choice.clone());
+            match &resolved {
+                None => resolved = Some(val),
+                Some(prev) if !prev.same_choice(&val) => return None,
+                _ => {}
+            }
+            cursor = ov_b;
+        }
+        if cursor < e {
+            match &resolved {
+                None => resolved = Some(default_choice),
+                Some(prev) if !prev.same_choice(&default_choice) => return None,
+                _ => {}
+            }
+        }
+        resolved
+    }
+
     /// Queries the active font across `range_start..range_end`, or `None` if mixed.
     pub fn effective_font_across(&self, range_start: usize, range_end: usize) -> Option<TextFont> {
         self.uniform_attr_across(
@@ -1342,6 +1527,51 @@ impl TextItem {
     ) -> bool {
         self.mutate_spans_in_range(range_start, range_end, |seg| {
             seg.font = font;
+            seg.font_family = None;
+        })
+    }
+
+    /// Sets or clears a built-in or system font choice override on `range_start..range_end`.
+    pub fn set_span_font_choice(
+        &mut self,
+        range_start: usize,
+        range_end: usize,
+        choice: Option<TextFontChoice>,
+    ) -> bool {
+        let clean_choice = match choice {
+            Some(TextFontChoice::System(name)) => {
+                sanitize_font_family_name(&name).map(TextFontChoice::System)
+            }
+            other => other,
+        };
+        self.mutate_spans_in_range(range_start, range_end, |seg| match &clean_choice {
+            Some(TextFontChoice::System(name)) => {
+                seg.font = None;
+                seg.font_family = Some(name.clone());
+            }
+            Some(TextFontChoice::BuiltIn(font)) => {
+                seg.font = Some(*font);
+                seg.font_family = None;
+            }
+            None => {
+                seg.font = None;
+                seg.font_family = None;
+            }
+        })
+    }
+
+    /// Sets `font_family` on `range_start..range_end` without altering existing `font` fallback tags.
+    pub fn set_span_font_family_only(
+        &mut self,
+        range_start: usize,
+        range_end: usize,
+        family: String,
+    ) -> bool {
+        let Some(clean) = sanitize_font_family_name(&family) else {
+            return false;
+        };
+        self.mutate_spans_in_range(range_start, range_end, |seg| {
+            seg.font_family = Some(clean.clone());
         })
     }
 
@@ -1720,25 +1950,33 @@ pub fn wrap_text_lines(
     state.lines
 }
 
-fn font_size_at_byte(
-    spans: &[TextSpan],
+fn font_spec_at_byte<'a>(
+    spans: &'a [TextSpan],
     byte_idx: usize,
     base_font: TextFont,
+    base_font_family: Option<&'a str>,
     base_size: f32,
-) -> (TextFont, f32) {
+) -> (TextFont, Option<&'a str>, f32) {
     let mut font = base_font;
+    let mut font_family = base_font_family;
     let mut size = base_size;
     for sp in spans {
         if sp.start <= byte_idx && byte_idx < sp.end {
-            if let Some(f) = sp.font {
+            if let Some(ref family) = sp.font_family {
+                font_family = Some(family.as_str());
+                if let Some(f) = sp.font {
+                    font = f;
+                }
+            } else if let Some(f) = sp.font {
                 font = f;
+                font_family = None;
             }
             if let Some(s) = sp.size {
                 size = s;
             }
         }
     }
-    (font, size)
+    (font, font_family, size)
 }
 
 struct WrapLineCursor<'a> {
@@ -1747,6 +1985,7 @@ struct WrapLineCursor<'a> {
     effective_w: f32,
     spans: &'a [TextSpan],
     base_font: TextFont,
+    base_font_family: Option<&'a str>,
     base_size: f32,
     lines: Vec<(usize, usize)>,
     c_start: usize,
@@ -1754,13 +1993,15 @@ struct WrapLineCursor<'a> {
     c_w: f32,
 }
 
+type FontCharMeasure<'a> = dyn FnMut(char, TextFont, Option<&str>, f32) -> f32 + 'a;
+
 fn flush_wrap_token(
     tok_s: usize,
     tok_e: usize,
     tok_w: f32,
     is_ws: bool,
     cur: &mut WrapLineCursor<'_>,
-    measure: &mut dyn FnMut(char, TextFont, f32) -> f32,
+    measure: &mut FontCharMeasure<'_>,
 ) {
     if tok_s >= tok_e {
         return;
@@ -1802,8 +2043,14 @@ fn flush_wrap_token(
     let local_e = tok_e - cur.body_start_global;
     for (rel_idx, ch) in cur.body[local_s..local_e].char_indices() {
         let g_idx = tok_s + rel_idx;
-        let (ch_font, ch_size) = font_size_at_byte(cur.spans, g_idx, cur.base_font, cur.base_size);
-        let cw = measure(ch, ch_font, ch_size).max(0.0);
+        let (ch_font, ch_family, ch_size) = font_spec_at_byte(
+            cur.spans,
+            g_idx,
+            cur.base_font,
+            cur.base_font_family,
+            cur.base_size,
+        );
+        let cw = measure(ch, ch_font, ch_family, ch_size).max(0.0);
         if cur.c_w > 0.0 && cur.c_w + cw > cur.effective_w {
             cur.lines.push((cur.c_start, cur.c_end));
             cur.c_start = g_idx;
@@ -1818,11 +2065,12 @@ fn flush_wrap_token(
 }
 
 /// Breaks `item.text` into wrapped lines while preserving list markers and slicing [`TextItem::spans`]
-/// into styled runs, passing each character's effective [`TextFont`] and size to `measure_char`.
-pub fn wrap_styled_text_lines_with(
+/// into styled runs, passing each character's effective [`TextFont`], optional system font family,
+/// and size to `measure_char`.
+pub fn wrap_styled_text_lines_with_font(
     item: &TextItem,
     max_width: f32,
-    mut measure_char: impl FnMut(char, TextFont, f32) -> f32,
+    mut measure_char: impl FnMut(char, TextFont, Option<&str>, f32) -> f32,
 ) -> Vec<StyledWrappedLine> {
     let clean = item.sanitized();
     let max_w = if max_width.is_finite() {
@@ -1851,6 +2099,7 @@ pub fn wrap_styled_text_lines_with(
             effective_w,
             spans: &spans,
             base_font: clean.font,
+            base_font_family: clean.font_family.as_deref(),
             base_size: clean.size,
             lines: Vec::new(),
             c_start: body_start_global,
@@ -1863,8 +2112,14 @@ pub fn wrap_styled_text_lines_with(
 
         for (rel_idx, ch) in body.char_indices() {
             let g_idx = body_start_global + rel_idx;
-            let (ch_font, ch_size) = font_size_at_byte(&spans, g_idx, clean.font, clean.size);
-            let cw = measure_char(ch, ch_font, ch_size).max(0.0);
+            let (ch_font, ch_family, ch_size) = font_spec_at_byte(
+                &spans,
+                g_idx,
+                clean.font,
+                clean.font_family.as_deref(),
+                clean.size,
+            );
+            let cw = measure_char(ch, ch_font, ch_family, ch_size).max(0.0);
             let is_ws = ch.is_whitespace();
             match token_start {
                 None => {
@@ -1919,6 +2174,18 @@ pub fn wrap_styled_text_lines_with(
 }
 
 /// Breaks `item.text` into wrapped lines while preserving list markers and slicing [`TextItem::spans`]
+/// into styled runs, passing each character's effective [`TextFont`] and size to `measure_char`.
+pub fn wrap_styled_text_lines_with(
+    item: &TextItem,
+    max_width: f32,
+    mut measure_char: impl FnMut(char, TextFont, f32) -> f32,
+) -> Vec<StyledWrappedLine> {
+    wrap_styled_text_lines_with_font(item, max_width, |ch, font, _, size| {
+        measure_char(ch, font, size)
+    })
+}
+
+/// Breaks `item.text` into wrapped lines while preserving list markers and slicing [`TextItem::spans`]
 /// into styled runs for consistent rendering across Canvas, PNG, SVG, and PDF.
 pub fn wrap_styled_text_lines(
     item: &TextItem,
@@ -1959,6 +2226,7 @@ fn slice_styled_runs(
         let mut underline = false;
         let mut highlight = None;
         let mut font = None;
+        let mut font_family: Option<String> = None;
         let mut size = None;
         let mut color = None;
         for sp in spans {
@@ -1969,8 +2237,12 @@ fn slice_styled_runs(
                 if let Some(hl) = sp.highlight {
                     highlight = Some(hl);
                 }
-                if let Some(f) = sp.font {
+                if let Some(ref family) = sp.font_family {
+                    font_family = Some(family.clone());
+                    font = sp.font;
+                } else if let Some(f) = sp.font {
                     font = Some(f);
+                    font_family = None;
                 }
                 if let Some(sz) = sp.size {
                     size = Some(sz);
@@ -1987,6 +2259,7 @@ fn slice_styled_runs(
             underline,
             highlight,
             font,
+            font_family,
             size,
             color,
         });
@@ -9551,6 +9824,117 @@ impl ToolbarTool {
     }
 }
 
+/// Normalizes a toolbar tool order into a complete permutation of [`ToolbarTool::ALL`] with
+/// locked `Select` pinned at index 0 and duplicates removed.
+fn normalize_toolbar_tool_order(order: &[ToolbarTool]) -> Vec<ToolbarTool> {
+    let mut out = Vec::with_capacity(ToolbarTool::ALL.len());
+    out.push(ToolbarTool::Select);
+    for &tool in order {
+        if !tool.is_locked() && !out.contains(&tool) {
+            out.push(tool);
+        }
+    }
+    for &tool in ToolbarTool::ALL {
+        if !out.contains(&tool) {
+            out.push(tool);
+        }
+    }
+    out
+}
+
+/// Sanitizes a persisted toolbar tool order. Returns an empty `Vec` when it matches the canonical
+/// [`ToolbarTool::ALL`] order so default preferences omit the field cleanly.
+#[must_use]
+pub fn sanitize_toolbar_tool_order(order: &[ToolbarTool]) -> Vec<ToolbarTool> {
+    let full = normalize_toolbar_tool_order(order);
+    if full.as_slice() == ToolbarTool::ALL {
+        Vec::new()
+    } else {
+        full
+    }
+}
+
+/// Repositions `moving_tool` inside `section` (a slice of tools displayed together in order) so
+/// it lands before index `insert_idx` in `section`, preserving `Select` at index 0 and keeping
+/// tools outside `section` in their existing slots within the full toolbar order.
+#[must_use]
+pub fn reorder_toolbar_tool_in_section(
+    current_order: &[ToolbarTool],
+    section: &[ToolbarTool],
+    moving_tool: ToolbarTool,
+    insert_idx: usize,
+) -> Vec<ToolbarTool> {
+    let mut full = normalize_toolbar_tool_order(current_order);
+    if moving_tool.is_locked() || section.len() < 2 {
+        return sanitize_toolbar_tool_order(&full);
+    }
+    let Some(from_idx) = section.iter().position(|&t| t == moving_tool) else {
+        return sanitize_toolbar_tool_order(&full);
+    };
+    let mut reordered = section.to_vec();
+    let item = reordered.remove(from_idx);
+    let min_idx = usize::from(section.first().is_some_and(|t| t.is_locked()));
+    let adjusted = if insert_idx > from_idx {
+        insert_idx.saturating_sub(1)
+    } else {
+        insert_idx
+    };
+    let target = adjusted.clamp(min_idx, reordered.len());
+    reordered.insert(target, item);
+
+    let slot_indices: Vec<usize> = full
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, tool)| section.contains(tool).then_some(idx))
+        .collect();
+    if slot_indices.len() == reordered.len() {
+        for (slot_idx, tool) in slot_indices.into_iter().zip(reordered) {
+            full[slot_idx] = tool;
+        }
+    }
+    sanitize_toolbar_tool_order(&full)
+}
+
+fn deserialize_toolbar_tool_order<'de, D>(deserializer: D) -> Result<Vec<ToolbarTool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ToolOrderVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ToolOrderVisitor {
+        type Value = Vec<ToolbarTool>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of toolbar tool identifiers")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            const MAX_SCAN_ENTRIES: usize = 256;
+            let mut parsed = Vec::with_capacity(ToolbarTool::ALL.len());
+            let mut scanned = 0usize;
+            while let Some(name) = seq.next_element::<String>()? {
+                if scanned < MAX_SCAN_ENTRIES
+                    && let Some(tool) = ToolbarTool::from_serialized_name(&name)
+                    && !parsed.contains(&tool)
+                {
+                    parsed.push(tool);
+                }
+                scanned = scanned.saturating_add(1);
+                if scanned >= MAX_SCAN_ENTRIES {
+                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                    break;
+                }
+            }
+            Ok(sanitize_toolbar_tool_order(&parsed))
+        }
+    }
+
+    deserializer.deserialize_seq(ToolOrderVisitor)
+}
+
 /// Normalizes a hidden toolbar tool list so `Select` is never hidden, entries are deduplicated
 /// in canonical [`ToolbarTool::ALL`] order, and at least one pen type always stays visible.
 #[must_use]
@@ -10858,6 +11242,13 @@ pub struct UserStudioConfig {
         deserialize_with = "deserialize_hidden_toolbar_tools"
     )]
     pub hidden_toolbar_tools: Vec<ToolbarTool>,
+    /// Custom display order for toolbar tools and accessories (empty means canonical default order).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_toolbar_tool_order"
+    )]
+    pub toolbar_tool_order: Vec<ToolbarTool>,
     /// Last selected stroke size for fountain, ball, brush, highlighter, and pencil tools.
     #[serde(
         default = "default_pen_sizes",
@@ -10931,6 +11322,9 @@ pub struct UserStudioConfig {
     pub auto_check_updates: bool,
     #[serde(default = "default_auto_create_desktop_shortcut")]
     pub auto_create_desktop_shortcut: bool,
+    /// Recently selected installed system font families, ordered most-recent-first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_fonts: Vec<String>,
 }
 
 impl Default for UserStudioConfig {
@@ -10947,6 +11341,7 @@ impl Default for UserStudioConfig {
             toolbar_auto_hide: false,
             dock_presets_pinned: false,
             hidden_toolbar_tools: Vec::new(),
+            toolbar_tool_order: Vec::new(),
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
             ink_palette: Self::default_ink_palette(),
@@ -10980,6 +11375,7 @@ impl Default for UserStudioConfig {
             lock_proportions_on_resize: default_lock_proportions_on_resize(),
             auto_check_updates: default_auto_check_updates(),
             auto_create_desktop_shortcut: default_auto_create_desktop_shortcut(),
+            recent_fonts: Vec::new(),
         }
     }
 }
@@ -11529,6 +11925,7 @@ impl UserStudioConfig {
             toolbar_auto_hide: self.toolbar_auto_hide,
             dock_presets_pinned: self.dock_presets_pinned,
             hidden_toolbar_tools: sanitize_hidden_toolbar_tools(&self.hidden_toolbar_tools),
+            toolbar_tool_order: sanitize_toolbar_tool_order(&self.toolbar_tool_order),
             pen_sizes,
             pen_smoothings,
             ink_palette: synced_ink,
@@ -11564,7 +11961,24 @@ impl UserStudioConfig {
             lock_proportions_on_resize: self.lock_proportions_on_resize,
             auto_check_updates: self.auto_check_updates,
             auto_create_desktop_shortcut: self.auto_create_desktop_shortcut,
+            recent_fonts: sanitize_recent_fonts(&self.recent_fonts),
         }
+    }
+
+    /// Moves or inserts `family` at the front of [`Self::recent_fonts`], deduplicating
+    /// case-insensitively and capping to [`MAX_RECENT_FONTS`]. Returns `true` if changed.
+    pub fn record_recent_font(&mut self, family: &str) -> bool {
+        let Some(clean) = sanitize_font_family_name(family) else {
+            return false;
+        };
+        let mut next = sanitize_recent_fonts(&self.recent_fonts);
+        let prev = next.clone();
+        next.retain(|item| !item.eq_ignore_ascii_case(&clean));
+        next.insert(0, clean);
+        next.truncate(MAX_RECENT_FONTS);
+        let changed = next != prev || self.recent_fonts != prev;
+        self.recent_fonts = next;
+        changed
     }
 
     /// Returns `true` when the user has explicitly selected a toolbar position (including choosing
@@ -11578,6 +11992,51 @@ impl UserStudioConfig {
     #[must_use]
     pub fn hidden_toolbar_tools_clean(&self) -> Vec<ToolbarTool> {
         sanitize_hidden_toolbar_tools(&self.hidden_toolbar_tools)
+    }
+
+    /// Returns the complete toolbar tool order (always a permutation of [`ToolbarTool::ALL`] with
+    /// locked `Select` at index 0).
+    #[must_use]
+    pub fn toolbar_tool_order_clean(&self) -> Vec<ToolbarTool> {
+        normalize_toolbar_tool_order(&self.toolbar_tool_order)
+    }
+
+    /// Returns primary toolbar tools in the user's configured order (`Select` always first).
+    #[must_use]
+    pub fn ordered_primary_tools(&self) -> Vec<ToolbarTool> {
+        self.toolbar_tool_order_clean()
+            .into_iter()
+            .filter(|tool| tool.is_primary())
+            .collect()
+    }
+
+    /// Returns accessory toolbar buttons in the user's configured order.
+    #[must_use]
+    pub fn ordered_accessories(&self) -> Vec<ToolbarTool> {
+        self.toolbar_tool_order_clean()
+            .into_iter()
+            .filter(|tool| tool.is_accessory())
+            .collect()
+    }
+
+    /// Returns hidden toolbar items ordered with primary tools first, then accessories, each
+    /// following the user's configured [`Self::toolbar_tool_order`].
+    #[must_use]
+    pub fn hidden_toolbar_tools_ordered(&self) -> Vec<ToolbarTool> {
+        let hidden = self.hidden_toolbar_tools_clean();
+        let order = self.toolbar_tool_order_clean();
+        let mut out = Vec::with_capacity(hidden.len());
+        for &tool in &order {
+            if tool.is_primary() && hidden.contains(&tool) {
+                out.push(tool);
+            }
+        }
+        for &tool in &order {
+            if tool.is_accessory() && hidden.contains(&tool) {
+                out.push(tool);
+            }
+        }
+        out
     }
 
     /// Returns `true` if `tool` is currently shown on the main toolbar instead of the overflow menu.

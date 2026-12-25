@@ -286,12 +286,19 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                     ui.add_space(14.0);
                 }
 
-                ui.style_mut().spacing.scroll.floating = true;
-                egui::ScrollArea::vertical()
+                let home_scroll_id =
+                    ui.make_persistent_id(egui::IdSalt::new("papercraft_home_library_scroll"));
+                let pending_home_y =
+                    crate::scrollbar::take_pending_offset(ui.ctx(), home_scroll_id);
+                let mut home_scroll = egui::ScrollArea::vertical()
                     .id_salt("papercraft_home_library_scroll")
                     .scroll_source(crate::touch_drag::scroll_source(ui, app))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, false]);
+                if let Some(y) = pending_home_y {
+                    home_scroll = home_scroll.vertical_scroll_offset(y).animated(false);
+                }
+                let home_scroll_out = home_scroll.show(ui, |ui| {
                         if compact_vertical {
                             draw_top_chrome(app, ui);
                             ui.add_space(10.0);
@@ -400,6 +407,30 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         };
                         ui.add_space(12.0);
                     });
+                let rail_right = outer_rect.right();
+                let rail_top = home_scroll_out.inner_rect.top() + 4.0;
+                let mut rail_bottom = (outer_rect.bottom() - 8.0).max(rail_top + 4.0);
+                if let Some(hud) = app.view.last_bottom_hud_rect
+                    && hud.is_positive()
+                    && hud.right() > outer_rect.right() - 60.0
+                {
+                    rail_bottom = rail_bottom.min(hud.top() - 10.0).max(rail_top);
+                }
+                let rail_rect = Rect::from_min_max(
+                    pos2(rail_right - 18.0, rail_top),
+                    pos2(rail_right, rail_bottom),
+                );
+                let home_interactive =
+                    app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+                crate::scrollbar::attach_vertical_to_scroll_area(
+                    ui,
+                    app,
+                    &home_scroll_out,
+                    rail_rect,
+                    3.0,
+                    home_interactive,
+                    &t,
+                );
             });
 
             if !header_snap.show_trash

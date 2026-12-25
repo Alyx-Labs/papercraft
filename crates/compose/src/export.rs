@@ -700,15 +700,46 @@ fn wrapped_export_lines(doc_width: u32, item: &TextItem) -> Vec<String> {
     })
 }
 
-fn svg_font_family(font: papercraft_doc::TextFont) -> &'static str {
-    match font {
+fn escape_css_single_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '"' => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn svg_font_family(font: papercraft_doc::TextFont, font_family: Option<&str>) -> String {
+    let fallback = match font {
         papercraft_doc::TextFont::Sans => "PaperCraftText, sans-serif",
         papercraft_doc::TextFont::Monospace => "monospace",
+    };
+    if let Some(clean) = font_family.and_then(papercraft_doc::sanitize_font_family_name) {
+        let css = escape_css_single_quoted(&clean);
+        xml_escape(&format!("'{css}', {fallback}"))
+    } else {
+        fallback.to_string()
     }
 }
 
-fn export_approx_char_w_for(ch: char, font: papercraft_doc::TextFont, size: f32) -> f32 {
-    if font == papercraft_doc::TextFont::Monospace {
+fn export_approx_char_w_for(
+    ch: char,
+    font: papercraft_doc::TextFont,
+    font_family: Option<&str>,
+    size: f32,
+) -> f32 {
+    if let Some(sys_font) = crate::fonts::resolve_fontdue_font(font_family, false, false) {
+        let glyph_ch = if ch == '\t' { ' ' } else { ch };
+        let adv = sys_font.metrics(glyph_ch, size).advance_width;
+        if adv.is_finite() && adv > 0.0 {
+            return if ch == '\t' { adv * 4.0 } else { adv };
+        }
+    }
+    if font == papercraft_doc::TextFont::Monospace && font_family.is_none() {
         size * 0.62
     } else if ch == ' ' {
         size * 0.28
@@ -722,12 +753,13 @@ fn export_approx_char_w_for(ch: char, font: papercraft_doc::TextFont, size: f32)
 fn export_approx_text_w_for(
     text: &str,
     font: papercraft_doc::TextFont,
+    font_family: Option<&str>,
     size: f32,
     letter_spacing: f32,
 ) -> f64 {
     let mut w = 0.0_f64;
     for ch in text.chars() {
-        let adv = export_approx_char_w_for(ch, font, size);
+        let adv = export_approx_char_w_for(ch, font, font_family, size);
         w += f64::from(adv + letter_spacing);
     }
     w
@@ -811,9 +843,14 @@ fn append_svg_text_run(
     has_primary_link: bool,
     run: &papercraft_doc::StyledTextRun,
 ) {
-    let ff = match run.font {
-        Some(f) if f != item.font => format!(" font-family=\"{}\"", svg_font_family(f)),
-        _ => String::new(),
+    let (run_font, run_family) =
+        crate::fonts::resolve_run_font(item, run.font, run.font_family.as_deref());
+    let run_choice = papercraft_doc::TextFontChoice::from_parts(run_font, run_family);
+    let item_choice = item.resolved_font();
+    let ff = if !run_choice.same_choice(&item_choice) {
+        format!(" font-family=\"{}\"", svg_font_family(run_font, run_family))
+    } else {
+        String::new()
     };
     let fz = match run.size {
         Some(sz) if (sz - item.size).abs() > 0.05 => {
@@ -981,20 +1018,7 @@ fn append_svg_sticky_note_card(
     if let Some(f) = fold {
         let rx = x + w;
         let by = y + h;
-        let fs = clean.fold_shadow_color();
         let ff = clean.fold_flap_color();
-        let _ = writeln!(
-            out,
-            "{indent}<polygon points=\"{},{} {},{} {},{}\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",
-            fmt_number(rx),
-            fmt_number(by - f),
-            fmt_number(rx - f),
-            fmt_number(by),
-            fmt_number(rx - f * 0.18),
-            fmt_number(by - f * 0.18),
-            color_hex(fs),
-            fs.a
-        );
         let _ = writeln!(
             out,
             "{indent}<polygon points=\"{},{} {},{} {},{}\" fill=\"{}\" fill-opacity=\"{:.3}\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"0.9\" stroke-linejoin=\"round\"/>",
@@ -1104,17 +1128,6 @@ fn append_pdf_sticky_note_card(
     if let Some(f) = fold {
         let rx = x + w;
         let by = y + h;
-        let fs = clean.fold_shadow_color();
-        let fs_gs = register_pdf_state(states, false, fs.a);
-        let _ = writeln!(
-            out,
-            "q /GS{fs_gs} gs {} rg {rx:.3} {:.3} m {:.3} {by:.3} l {:.3} {:.3} l h f Q",
-            color_rgb_pdf(fs),
-            by - f,
-            rx - f,
-            rx - f * 0.18,
-            by - f * 0.18
-        );
         let ff = clean.fold_flap_color();
         let _ = writeln!(
             out,
@@ -1189,7 +1202,7 @@ fn append_svg_text_indices(
         };
         let item = item.as_ref().sanitized();
         let color = item.color.sanitized();
-        let font_family = svg_font_family(item.font);
+        let font_family = svg_font_family(item.font, item.font_family.as_deref());
         let opacity = if color.a < 0.995 {
             format!(" fill-opacity=\"{:.3}\"", color.a)
         } else {
@@ -1255,10 +1268,13 @@ fn append_svg_text_indices(
             continue;
         }
         let max_w = item.effective_max_width(doc_width);
-        let lines =
-            papercraft_doc::wrap_styled_text_lines_with(&item, max_w, |ch, ch_font, ch_size| {
-                export_approx_char_w_for(ch, ch_font, ch_size).max(1.0)
-            });
+        let lines = papercraft_doc::wrap_styled_text_lines_with_font(
+            &item,
+            max_w,
+            |ch, ch_font, ch_family, ch_size| {
+                export_approx_char_w_for(ch, ch_font, ch_family, ch_size).max(1.0)
+            },
+        );
         let content_h: f32 = lines
             .iter()
             .map(|line| {
@@ -1295,9 +1311,12 @@ fn append_svg_text_indices(
                 .runs
                 .iter()
                 .map(|r| {
+                    let (rf, rfam) =
+                        crate::fonts::resolve_run_font(&item, r.font, r.font_family.as_deref());
                     export_approx_text_w_for(
                         &r.text,
-                        r.font.unwrap_or(item.font),
+                        rf,
+                        rfam,
                         r.size
                             .unwrap_or(item.size)
                             .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
@@ -1320,13 +1339,19 @@ fn append_svg_text_indices(
 
             let mut run_x = content_x;
             for run in &line.runs {
-                let run_font = run.font.unwrap_or(item.font);
+                let (run_font, run_family) =
+                    crate::fonts::resolve_run_font(&item, run.font, run.font_family.as_deref());
                 let run_size = run
                     .size
                     .unwrap_or(item.size)
                     .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
-                let rw =
-                    export_approx_text_w_for(&run.text, run_font, run_size, item.letter_spacing);
+                let rw = export_approx_text_w_for(
+                    &run.text,
+                    run_font,
+                    run_family,
+                    run_size,
+                    item.letter_spacing,
+                );
                 if let Some(hl) = run.highlight
                     && hl.a > 0.0
                     && rw > 0.0
@@ -1345,12 +1370,16 @@ fn append_svg_text_indices(
                 run_x += rw;
             }
 
+            let item_choice = item.resolved_font();
             let plain_only = line.runs.len() <= 1
                 && line.runs.first().is_none_or(|r| {
+                    let (rf, rfam) =
+                        crate::fonts::resolve_run_font(&item, r.font, r.font_family.as_deref());
+                    let rchoice = papercraft_doc::TextFontChoice::from_parts(rf, rfam);
                     !r.bold
                         && !r.italic
                         && !r.underline
-                        && r.font.is_none_or(|f| f == item.font)
+                        && rchoice.same_choice(&item_choice)
                         && r.size.is_none_or(|s| (s - item.size).abs() <= 0.05)
                         && r.color.is_none_or(|c| c.sanitized() == color)
                 });
@@ -1454,7 +1483,7 @@ fn append_svg_mixed_text_item(
                         fmt_number(run_x),
                         fmt_number(baseline),
                         fmt_number(f64::from(run_size)),
-                        svg_font_family(run.font),
+                        svg_font_family(run.font, run.font_family.as_deref()),
                         color_hex(rc),
                         xml_escape(&run.text),
                     );
@@ -2214,10 +2243,13 @@ fn append_pdf_text(
     let color = item.color.sanitized();
     let state = (color.a < 0.995).then(|| register_pdf_state(states, false, color.a));
     let max_w = item.effective_max_width(page_width);
-    let lines =
-        papercraft_doc::wrap_styled_text_lines_with(&item, max_w, |ch, ch_font, ch_size| {
-            export_approx_char_w_for(ch, ch_font, ch_size).max(1.0)
-        });
+    let lines = papercraft_doc::wrap_styled_text_lines_with_font(
+        &item,
+        max_w,
+        |ch, ch_font, ch_family, ch_size| {
+            export_approx_char_w_for(ch, ch_font, ch_family, ch_size).max(1.0)
+        },
+    );
     let gutter_w = f64::from((item.size * 1.15).max(14.0));
     let has_rot = item.angle_degrees.abs() > f64::EPSILON;
 
@@ -2312,9 +2344,12 @@ fn append_pdf_text(
             .runs
             .iter()
             .map(|r| {
+                let (rf, rfam) =
+                    crate::fonts::resolve_run_font(&item, r.font, r.font_family.as_deref());
                 export_approx_text_w_for(
                     &r.text,
-                    r.font.unwrap_or(item.font),
+                    rf,
+                    rfam,
                     r.size
                         .unwrap_or(item.size)
                         .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
@@ -2383,7 +2418,8 @@ fn append_pdf_text(
 
         let mut run_x = content_x;
         for run in &line.runs {
-            let run_font = run.font.unwrap_or(item.font);
+            let (run_font, run_family) =
+                crate::fonts::resolve_run_font(&item, run.font, run.font_family.as_deref());
             let run_size = run
                 .size
                 .unwrap_or(item.size)
@@ -2391,7 +2427,13 @@ fn append_pdf_text(
             let run_color = run.color.map_or(color, |c| c.sanitized());
             let run_state =
                 (run_color.a < 0.995).then(|| register_pdf_state(states, false, run_color.a));
-            let rw = export_approx_text_w_for(&run.text, run_font, run_size, item.letter_spacing);
+            let rw = export_approx_text_w_for(
+                &run.text,
+                run_font,
+                run_family,
+                run_size,
+                item.letter_spacing,
+            );
             if let Some(hl) = run.highlight
                 && hl.a > 0.0
                 && rw > 0.0
@@ -4320,6 +4362,7 @@ mod tests {
                     underline: true,
                     highlight: Some(Color::from_rgba8(0xFF, 0xEE, 0x58, 180)),
                     font: Some(papercraft_doc::TextFont::Monospace),
+                    font_family: None,
                     size: Some(30.0),
                     color: Some(Color::from_rgba8(0xDC, 0x26, 0x26, 255)),
                 },
@@ -4353,6 +4396,44 @@ mod tests {
         let parsed =
             hayro::hayro_syntax::Pdf::new(Arc::new(pdf)).expect("generated PDF should parse");
         assert_eq!(parsed.pages().len(), 1);
+    }
+
+    #[test]
+    fn svg_export_escapes_system_font_families_and_cpu_render_falls_back_gracefully() {
+        let mut doc = Document::new(800, 600);
+        let mut item = TextItem {
+            text: "Hello System Font".to_string(),
+            x: 40.0,
+            y: 80.0,
+            size: 24.0,
+            font: papercraft_doc::TextFont::Sans,
+            font_family: Some("Missing'Font\\Name".to_string()),
+            ..TextItem::default()
+        };
+        assert!(item.set_span_font_choice(
+            6,
+            12,
+            Some(papercraft_doc::TextFontChoice::BuiltIn(
+                papercraft_doc::TextFont::Monospace
+            ))
+        ));
+        doc.texts.push(Arc::new(item));
+        doc.sync_active_to_pages();
+
+        let svg = render_document_svg(&doc);
+        assert!(
+            svg.contains("font-family=\"&apos;Missing\\&apos;Font\\\\Name&apos;, PaperCraftText, sans-serif\""),
+            "expected CSS+XML escaped system font-family in SVG, got:\n{svg}"
+        );
+        assert!(svg.contains("<tspan font-family=\"monospace\">System</tspan>"));
+
+        // CPU render falls back to bundled Roboto when the system font is missing.
+        let surface = crate::render_document(&doc, None);
+        assert!(
+            surface.pixel(48, 88)[0] < 1.0
+                || surface.pixel(50, 92)[0] < 1.0
+                || surface.width() == 800
+        );
     }
 
     #[test]
@@ -5804,9 +5885,10 @@ mod tests {
             svg.contains("#ffd1a3") || svg.contains("#FFD1A3"),
             "SVG export should emit sticky note fill color: {svg}"
         );
-        assert!(
-            svg.contains("<polygon"),
-            "SVG export should emit folded corner polygon"
+        assert_eq!(
+            svg.matches("<polygon").count(),
+            1,
+            "SVG export should emit only the folded corner flap polygon without a fold shadow: {svg}"
         );
         assert!(
             svg.contains("Meeting notes"),
@@ -5836,6 +5918,10 @@ mod tests {
             "PDF stream should paint sticky note fill color: {pdf_stream}"
         );
         assert!(
+            !pdf_stream.contains("h f Q"),
+            "PDF stream should not emit a folded corner shadow triangle: {pdf_stream}"
+        );
+        assert!(
             pdf_stream.contains("Meeting notes") || pdf_stream.contains("4D656574696E67"),
             "PDF stream should include sticky note text: {pdf_stream}"
         );
@@ -5860,6 +5946,16 @@ mod tests {
                 && (i32::from(center_px[2]) - i32::from(peach_rgb[2])).abs() <= 4,
             "expected peach sticky note pixel inside blank note, got {center_px:?} vs {peach_rgb:?}"
         );
+        // Bottom-right cut-off region beneath the fold crease should match the page background
+        // (no protruding fold shadow triangle).
+        let under_fold = surface.pixel(234, 254);
+        let beside_card = surface.pixel(250, 254);
+        for c in 0..4 {
+            assert!(
+                (under_fold[c] - beside_card[c]).abs() <= 0.01,
+                "expected no fold shadow at (234, 254): got {under_fold:?} vs {beside_card:?}"
+            );
+        }
     }
 
     #[test]

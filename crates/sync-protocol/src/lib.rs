@@ -47,7 +47,11 @@ pub use compatibility::ServerCompatibilityStatus;
 /// `ToolbarTool::InsertSpace`), `TextItem::sticky_note` (binary v2 `EXT_TAG_TEXT_STICKY_NOTES`,
 /// tag `14`), and `NotebookPage::page_spaces` (binary v2 `EXT_TAG_PAGE_SPACES`, tag `15`) so older
 /// v9 servers cannot silently drop toolbar customization, sticky notes, or inserted spaces.
-pub const PROTOCOL_VERSION: u32 = 10;
+/// v11 adds `TextItem::font_family`, `TextSpan::font_family` (binary v2
+/// `EXT_TAG_TEXT_FONT_FAMILIES`, tag `16`), `UserStudioConfig::recent_fonts`, and
+/// `UserStudioConfig::toolbar_tool_order` so older v10 servers cannot silently drop system font
+/// selections, recent font history, or custom toolbar tool ordering.
+pub const PROTOCOL_VERSION: u32 = 11;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -1431,6 +1435,49 @@ mod tests {
             canonical_document_body_hash(&a),
             canonical_document_body_hash(&b)
         );
+
+        // System font family metadata on text items, spans, and recent_fonts affects canonical hashes.
+        let mut font_doc = Document::default();
+        let base_font_hash = canonical_document_hash(&font_doc);
+        font_doc
+            .texts
+            .push(std::sync::Arc::new(papercraft_doc::TextItem {
+                text: "Hello".to_string(),
+                font: papercraft_doc::TextFont::Sans,
+                ..papercraft_doc::TextItem::default()
+            }));
+        font_doc.sync_active_to_pages();
+        let builtin_text_hash = canonical_document_hash(&font_doc);
+        assert_ne!(base_font_hash, builtin_text_hash);
+
+        std::sync::Arc::make_mut(&mut font_doc.texts[0]).font_family = Some("Georgia".to_string());
+        font_doc.sync_active_to_pages();
+        let sys_text_hash = canonical_document_hash(&font_doc);
+        assert_ne!(builtin_text_hash, sys_text_hash);
+
+        std::sync::Arc::make_mut(&mut font_doc.texts[0]).set_span_font_choice(
+            0,
+            2,
+            Some(papercraft_doc::TextFontChoice::System(
+                "Consolas".to_string(),
+            )),
+        );
+        font_doc.sync_active_to_pages();
+        assert_ne!(sys_text_hash, canonical_document_hash(&font_doc));
+
+        let base_prefs = UserStudioConfig::default();
+        let base_prefs_hash = canonical_prefs_hash(&base_prefs);
+        let mut recent_prefs = base_prefs.clone();
+        assert!(recent_prefs.record_recent_font("Georgia"));
+        assert_ne!(base_prefs_hash, canonical_prefs_hash(&recent_prefs));
+
+        let mut ordered_prefs = base_prefs;
+        ordered_prefs.toolbar_tool_order = papercraft_doc::sanitize_toolbar_tool_order(&[
+            papercraft_doc::ToolbarTool::Select,
+            papercraft_doc::ToolbarTool::BrushPen,
+            papercraft_doc::ToolbarTool::FountainPen,
+        ]);
+        assert_ne!(base_prefs_hash, canonical_prefs_hash(&ordered_prefs));
     }
 
     #[test]

@@ -276,7 +276,7 @@ impl ActiveModal {
             Self::CustomizeToolbar => DialogSpec {
                 icon: Icon::Settings,
                 title: "Customize Toolbar",
-                subtitle: "Choose which tools stay visible and which move to the overflow menu.",
+                subtitle: "Choose which tools stay visible, drag to reorder them, or move them to the overflow menu.",
                 width: 560.0,
                 min_body_height: 0.0,
             },

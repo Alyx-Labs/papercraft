@@ -321,6 +321,25 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
 | **Android (`arm64-v8a`)** | Public Beta — GitHub Releases & [F-Droid](https://f-droid.org/packages/ink.papercraft.app/) | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release (also on [F-Droid](https://f-droid.org/packages/ink.papercraft.app/)); store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
 | **iOS & iPadOS** | Upcoming | Planned lightweight native port powered by the same decoupled `L0–L5` Rust engine | Architecture is already decoupled from the UI shell (`L6`) to support future iOS and iPadOS builds without rewriting the core |
 
+### System requirements & low-end hardware notes
+
+| Target | Minimum | Recommended |
+|---|---|---|
+| **Desktop** (Windows 10/11 `x86_64`, Linux `x86_64`, macOS 12+) | 64-bit OS, 2-core 64-bit CPU, **4 GB RAM**, DirectX 12 / Vulkan / OpenGL 3.3 GPU *(Windows 10/11 automatically falls back to built-in WARP software rendering if hardware acceleration is unavailable)* | 4-core CPU, **8 GB+ RAM**, DirectX 12 (Tier 2+) / Vulkan 1.1+ / Metal hardware GPU |
+| **Web (WebAssembly)** | Modern browser with WebGL2 or WebGPU | **8 GB+ RAM** and browser hardware acceleration enabled *(browsers add CPU/memory overhead compared to the native desktop app; on 4 GB machines, the native desktop app is recommended)* |
+| **Android** | Android 8.0+ (`arm64-v8a`) | **3 GB+ RAM** |
+
+<details>
+<summary><b>Graphics fallback flags &amp; low-end troubleshooting</b></summary>
+
+- On Windows, PaperCraft probes graphics backends in isolated subprocesses (`dx12-hw` -> `vulkan-hw` -> `dx12-warp` -> `gl`) before opening the window, caches the working profile in `library/.graphics_profile`, and automatically demotes any profile that crashed on a previous launch.
+- If you hit driver issues or want to force a specific renderer, launch with:
+  - `--software` — force CPU software rendering (`dx12-warp` on Windows).
+  - `--graphics=<auto|dx12|vulkan|gl|software>` — select a specific backend (`PAPERCRAFT_GRAPHICS` / `PAPERCRAFT_SOFTWARE=1` and `WGPU_BACKEND` are also respected).
+- Startup errors and native Windows crash codes are written to `library/papercraft.log` beside the executable.
+
+</details>
+
 ### Quick command reference
 
 | Target | Run in development mode | Generate production / release build | Output |

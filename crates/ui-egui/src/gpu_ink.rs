@@ -3003,6 +3003,139 @@ impl CallbackTrait for GpuInkPaintCallback {
     }
 }
 
+/// Returns conservative `wgpu::Limits` clamped to `adapter_limits` so older GPUs with smaller
+/// texture, buffer, or binding limits still succeed during `request_device`.
+#[must_use]
+pub fn compatible_wgpu_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
+    let base = wgpu::Limits::downlevel_webgl2_defaults();
+    wgpu::Limits {
+        max_texture_dimension_1d: adapter_limits.max_texture_dimension_1d.min(8192),
+        max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d.min(8192),
+        max_texture_dimension_3d: adapter_limits.max_texture_dimension_3d.min(256),
+        max_texture_array_layers: base
+            .max_texture_array_layers
+            .min(adapter_limits.max_texture_array_layers),
+        max_bind_groups: base.max_bind_groups.min(adapter_limits.max_bind_groups),
+        max_bind_groups_plus_vertex_buffers: base
+            .max_bind_groups_plus_vertex_buffers
+            .min(adapter_limits.max_bind_groups_plus_vertex_buffers),
+        max_bindings_per_bind_group: base
+            .max_bindings_per_bind_group
+            .min(adapter_limits.max_bindings_per_bind_group),
+        max_dynamic_uniform_buffers_per_pipeline_layout: base
+            .max_dynamic_uniform_buffers_per_pipeline_layout
+            .min(adapter_limits.max_dynamic_uniform_buffers_per_pipeline_layout),
+        max_sampled_textures_per_shader_stage: base
+            .max_sampled_textures_per_shader_stage
+            .min(adapter_limits.max_sampled_textures_per_shader_stage),
+        max_samplers_per_shader_stage: base
+            .max_samplers_per_shader_stage
+            .min(adapter_limits.max_samplers_per_shader_stage),
+        max_uniform_buffers_per_shader_stage: base
+            .max_uniform_buffers_per_shader_stage
+            .min(adapter_limits.max_uniform_buffers_per_shader_stage),
+        max_uniform_buffer_binding_size: base
+            .max_uniform_buffer_binding_size
+            .min(adapter_limits.max_uniform_buffer_binding_size),
+        max_vertex_buffers: base
+            .max_vertex_buffers
+            .min(adapter_limits.max_vertex_buffers),
+        max_vertex_attributes: base
+            .max_vertex_attributes
+            .min(adapter_limits.max_vertex_attributes),
+        max_vertex_buffer_array_stride: base
+            .max_vertex_buffer_array_stride
+            .min(adapter_limits.max_vertex_buffer_array_stride),
+        max_inter_stage_shader_variables: base
+            .max_inter_stage_shader_variables
+            .min(adapter_limits.max_inter_stage_shader_variables),
+        min_uniform_buffer_offset_alignment: base
+            .min_uniform_buffer_offset_alignment
+            .max(adapter_limits.min_uniform_buffer_offset_alignment),
+        min_storage_buffer_offset_alignment: base
+            .min_storage_buffer_offset_alignment
+            .max(adapter_limits.min_storage_buffer_offset_alignment),
+        max_color_attachments: base
+            .max_color_attachments
+            .min(adapter_limits.max_color_attachments),
+        max_color_attachment_bytes_per_sample: base
+            .max_color_attachment_bytes_per_sample
+            .min(adapter_limits.max_color_attachment_bytes_per_sample),
+        max_buffer_size: base.max_buffer_size.min(adapter_limits.max_buffer_size),
+        max_non_sampler_bindings: base
+            .max_non_sampler_bindings
+            .min(adapter_limits.max_non_sampler_bindings),
+        max_buffers_and_acceleration_structures_per_shader_stage: base
+            .max_buffers_and_acceleration_structures_per_shader_stage
+            .min(adapter_limits.max_buffers_and_acceleration_structures_per_shader_stage),
+        ..base
+    }
+}
+
+/// Builds a low-end-compatible `wgpu::DeviceDescriptor` favoring low memory usage.
+#[must_use]
+pub fn compatible_wgpu_device_descriptor(
+    adapter: &wgpu::Adapter,
+) -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        label: Some("papercraft wgpu device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: compatible_wgpu_limits(&adapter.limits()),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..Default::default()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn poll_immediate<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    let mut fut = std::pin::pin!(fut);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    for _ in 0..64 {
+        match fut.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(output) => return Some(output),
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_scope_result(scope: wgpu::ErrorScopeGuard, label: &str) -> Option<String> {
+    match poll_immediate(scope.pop()) {
+        Some(Some(err)) => Some(format!("{label}: {err}")),
+        Some(None) => None,
+        None => Some(format!("{label}: error scope did not resolve")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_gpu_ink_resources_checked(
+    device: &wgpu::Device,
+    target_format: wgpu::TextureFormat,
+) -> Result<GpuInkResources, String> {
+    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let resources = GpuInkResources::new(device, target_format);
+    let internal_err = check_scope_result(internal_scope, "internal");
+    let oom_err = check_scope_result(oom_scope, "out-of-memory");
+    let validation_err = check_scope_result(validation_scope, "validation");
+    if let Some(err) = internal_err.or(oom_err).or(validation_err) {
+        return Err(err);
+    }
+    Ok(resources)
+}
+
+/// Probes whether `GpuInkResources` shaders and pipelines compile cleanly on `device`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn probe_gpu_ink_pipelines(
+    device: &wgpu::Device,
+    target_format: wgpu::TextureFormat,
+) -> Result<(), String> {
+    create_gpu_ink_resources_checked(device, target_format).map(|_| ())
+}
+
 pub(crate) fn init_wgpu_state(
     app: &mut PaperCraftApp,
     render_state: Option<&egui_wgpu::RenderState>,
@@ -3011,9 +3144,30 @@ pub(crate) fn init_wgpu_state(
         app.wgpu_enabled = false;
         return;
     };
-    let resources = GpuInkResources::new(&state.device, state.target_format);
-    state.renderer.write().callback_resources.insert(resources);
-    app.wgpu_enabled = true;
+    state.device.on_uncaptured_error(Arc::new(|err| {
+        log::error!("wgpu uncaptured error: {err}");
+    }));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match create_gpu_ink_resources_checked(&state.device, state.target_format) {
+            Ok(resources) => {
+                state.renderer.write().callback_resources.insert(resources);
+                app.wgpu_enabled = true;
+            }
+            Err(err) => {
+                log::warn!(
+                    "GPU ink pipeline initialization failed; falling back to CPU stroke mesh rendering: {err}"
+                );
+                app.wgpu_enabled = false;
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let resources = GpuInkResources::new(&state.device, state.target_format);
+        state.renderer.write().callback_resources.insert(resources);
+        app.wgpu_enabled = true;
+    }
 }
 
 fn update_zoom_settle_state(
@@ -3706,5 +3860,112 @@ mod tests {
             assert!(!solo_scene.base_callback.hl_chunks.is_empty());
         });
         out.drop_without_applying_deltas();
+    }
+
+    fn assert_texture_and_binding_limits_within(actual: &wgpu::Limits, limit: &wgpu::Limits) {
+        assert!(actual.max_texture_dimension_1d <= limit.max_texture_dimension_1d);
+        assert!(actual.max_texture_dimension_2d <= limit.max_texture_dimension_2d);
+        assert!(actual.max_texture_dimension_3d <= limit.max_texture_dimension_3d);
+        assert!(actual.max_texture_array_layers <= limit.max_texture_array_layers);
+        assert!(actual.max_bind_groups <= limit.max_bind_groups);
+        assert!(
+            actual.max_bind_groups_plus_vertex_buffers <= limit.max_bind_groups_plus_vertex_buffers
+        );
+        assert!(actual.max_bindings_per_bind_group <= limit.max_bindings_per_bind_group);
+        assert!(
+            actual.max_dynamic_uniform_buffers_per_pipeline_layout
+                <= limit.max_dynamic_uniform_buffers_per_pipeline_layout
+        );
+        assert!(
+            actual.max_sampled_textures_per_shader_stage
+                <= limit.max_sampled_textures_per_shader_stage
+        );
+        assert!(actual.max_samplers_per_shader_stage <= limit.max_samplers_per_shader_stage);
+        assert!(
+            actual.max_uniform_buffers_per_shader_stage
+                <= limit.max_uniform_buffers_per_shader_stage
+        );
+    }
+
+    fn assert_vertex_and_attachment_limits_within(actual: &wgpu::Limits, limit: &wgpu::Limits) {
+        assert!(actual.max_uniform_buffer_binding_size <= limit.max_uniform_buffer_binding_size);
+        assert!(actual.max_vertex_buffers <= limit.max_vertex_buffers);
+        assert!(actual.max_vertex_attributes <= limit.max_vertex_attributes);
+        assert!(actual.max_vertex_buffer_array_stride <= limit.max_vertex_buffer_array_stride);
+        assert!(actual.max_inter_stage_shader_variables <= limit.max_inter_stage_shader_variables);
+        assert!(
+            actual.min_uniform_buffer_offset_alignment >= limit.min_uniform_buffer_offset_alignment
+        );
+        assert!(
+            actual.min_storage_buffer_offset_alignment >= limit.min_storage_buffer_offset_alignment
+        );
+        assert!(actual.max_color_attachments <= limit.max_color_attachments);
+        assert!(
+            actual.max_color_attachment_bytes_per_sample
+                <= limit.max_color_attachment_bytes_per_sample
+        );
+        assert!(actual.max_buffer_size <= limit.max_buffer_size);
+        assert!(actual.max_non_sampler_bindings <= limit.max_non_sampler_bindings);
+        assert!(
+            actual.max_buffers_and_acceleration_structures_per_shader_stage
+                <= limit.max_buffers_and_acceleration_structures_per_shader_stage
+        );
+    }
+
+    #[test]
+    fn compatible_wgpu_limits_clamps_weak_and_caps_high_end_adapters() {
+        let base = wgpu::Limits::downlevel_webgl2_defaults();
+        let weak = wgpu::Limits {
+            max_texture_dimension_1d: 2048,
+            max_texture_dimension_2d: 2048,
+            max_texture_dimension_3d: 128,
+            max_texture_array_layers: 128,
+            max_bind_groups: 4,
+            max_bind_groups_plus_vertex_buffers: 16,
+            max_bindings_per_bind_group: 256,
+            max_dynamic_uniform_buffers_per_pipeline_layout: 4,
+            max_sampled_textures_per_shader_stage: 8,
+            max_samplers_per_shader_stage: 8,
+            max_uniform_buffers_per_shader_stage: 8,
+            max_uniform_buffer_binding_size: 8192,
+            max_vertex_buffers: 4,
+            max_vertex_attributes: 8,
+            max_vertex_buffer_array_stride: 128,
+            max_inter_stage_shader_variables: 8,
+            min_uniform_buffer_offset_alignment: 512,
+            min_storage_buffer_offset_alignment: 1024,
+            max_color_attachments: 2,
+            max_color_attachment_bytes_per_sample: 16,
+            max_buffer_size: 64 << 20,
+            max_non_sampler_bindings: 1024,
+            max_buffers_and_acceleration_structures_per_shader_stage: 12,
+            ..base.clone()
+        };
+        let clamped = compatible_wgpu_limits(&weak);
+        assert_texture_and_binding_limits_within(&clamped, &weak);
+        assert_vertex_and_attachment_limits_within(&clamped, &weak);
+        assert_eq!(clamped.max_texture_dimension_2d, 2048);
+        assert_eq!(clamped.max_buffer_size, 64 << 20);
+        assert_eq!(clamped.min_uniform_buffer_offset_alignment, 512);
+        assert_eq!(clamped.max_uniform_buffers_per_shader_stage, 8);
+
+        let high_end = wgpu::Limits {
+            max_texture_dimension_1d: 16384,
+            max_texture_dimension_2d: 16384,
+            max_texture_dimension_3d: 2048,
+            ..wgpu::Limits::defaults()
+        };
+        let capped = compatible_wgpu_limits(&high_end);
+        assert_eq!(capped.max_texture_dimension_1d, 8192);
+        assert_eq!(capped.max_texture_dimension_2d, 8192);
+        assert_eq!(capped.max_texture_dimension_3d, 256);
+        assert_eq!(
+            capped.max_uniform_buffers_per_shader_stage,
+            base.max_uniform_buffers_per_shader_stage
+        );
+        assert_eq!(
+            capped.max_storage_buffers_per_shader_stage,
+            base.max_storage_buffers_per_shader_stage
+        );
     }
 }

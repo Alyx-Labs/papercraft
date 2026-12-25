@@ -36,7 +36,7 @@ use crate::squircle::{SquircleFrame, paint_squircle, paint_squircle_filled};
 use crate::theme::{Tokens, to_color32};
 
 const TOOLBAR_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
-const CONTEXT_TRAY_ROW_HEIGHT: f32 = 32.0;
+pub(crate) const CONTEXT_TRAY_ROW_HEIGHT: f32 = 32.0;
 const CONTEXT_TRAY_TILE_SIZE: f32 = 26.0;
 const CONTEXT_TRAY_CORNER_RADIUS: u8 = 16;
 const ZONE_ITEM_SPACING: f32 = 3.0;
@@ -347,18 +347,18 @@ fn primary_tool_idx(tool: ToolbarTool) -> Option<usize> {
 
 fn visible_primary_tools(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
     let hidden = prefs.hidden_toolbar_tools_clean();
-    ToolbarTool::PRIMARY_TOOLS
-        .iter()
-        .copied()
+    prefs
+        .ordered_primary_tools()
+        .into_iter()
         .filter(|tool| tool.is_locked() || !hidden.contains(tool))
         .collect()
 }
 
 fn visible_accessories(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
     let hidden = prefs.hidden_toolbar_tools_clean();
-    ToolbarTool::ACCESSORIES
-        .iter()
-        .copied()
+    prefs
+        .ordered_accessories()
+        .into_iter()
         .filter(|tool| !hidden.contains(tool))
         .collect()
 }
@@ -370,12 +370,16 @@ fn primary_dividers_for(visible_primary: &[ToolbarTool]) -> Vec<usize> {
     }
     // Group 0 is always Select (locked at index 0).
     dividers.push(0);
-    // Insert a divider before Text/Shapes only when both Groups 1 and 2 are non-empty.
+    // Insert a divider before Text/Shapes only when they form a contiguous trailing group
+    // after at least one other primary tool (avoiding stray dividers in custom tool orders).
     let group2_start = visible_primary
         .iter()
         .position(|t| matches!(t, ToolbarTool::Text | ToolbarTool::Shapes));
     if let Some(start) = group2_start
         && start > 1
+        && visible_primary[start..]
+            .iter()
+            .all(|t| matches!(t, ToolbarTool::Text | ToolbarTool::Shapes))
     {
         dividers.push(start - 1);
     }
@@ -1882,6 +1886,7 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
         app.view.text_color_draft = app.session.active_pen().color;
         app.view.text_size_draft = 24.0;
         app.view.text_font_draft = TextFont::Sans;
+        app.view.text_font_family_draft = None;
         app.view.text_line_spacing_draft = papercraft_doc::DEFAULT_TEXT_LINE_SPACING;
         app.view.text_letter_spacing_draft = papercraft_doc::DEFAULT_TEXT_LETTER_SPACING;
         app.view.text_max_width_draft = None;
@@ -2403,7 +2408,7 @@ fn draw_toolbar_overflow_button(
     vertical: bool,
     t: &Tokens,
 ) {
-    let hidden = app.session.prefs.hidden_toolbar_tools_clean();
+    let hidden = app.session.prefs.hidden_toolbar_tools_ordered();
     let hidden_count = hidden.len();
     let menu_open = app.view.toolbar_overflow_popover_open && hidden_count > 0;
     let active_inside = hidden_tool_is_active(app);
@@ -5927,42 +5932,28 @@ fn push_selected_text_controls(
         egui::RichText::new("Text").size(11.5).color(t.text_muted),
     );
     let full_len = item.text.len();
-    let effective_font = item.effective_font_across(0, full_len);
-    let font_label = effective_font.map_or("Mixed", TextFont::label);
-    let combo_w = crate::theme::studio_combo_box_width(ui, font_label, 68.0);
+    let effective_font = item.effective_font_choice_across(0, full_len);
+    let font_label = effective_font
+        .as_ref()
+        .map_or("Mixed", papercraft_doc::TextFontChoice::label)
+        .to_string();
+    let trigger_w = crate::font_picker::font_trigger_width(ui, &font_label);
     flow.push(
-        text_label_w + ZONE_ITEM_SPACING + combo_w,
+        text_label_w + ZONE_ITEM_SPACING + trigger_w,
         move |app, ui, t| {
             crate::theme::studio_row_label(
                 ui,
                 egui::RichText::new("Text").size(11.5).color(t.text_muted),
                 CONTEXT_TRAY_ROW_HEIGHT,
             );
-            let mut chosen_font: Option<TextFont> = None;
-            let font_response = crate::theme::studio_combo_box(
+            crate::font_picker::show_font_picker_trigger(
+                app,
                 ui,
-                ("selected_text_toolbar_font", index),
-                font_label,
-                68.0,
-                |ui| {
-                    for option in TextFont::ALL {
-                        if ui
-                            .selectable_label(effective_font == Some(*option), option.label())
-                            .clicked()
-                        {
-                            chosen_font = Some(*option);
-                        }
-                    }
-                },
+                ui.make_persistent_id(("selected_text_toolbar_font", index)),
+                &font_label,
+                crate::FontPickerTarget::SelectedText(index),
+                t,
             );
-            font_response
-                .response
-                .on_hover_text("Font — choose how the letters look");
-            if let Some(next_font) = chosen_font {
-                let _ = app
-                    .session
-                    .execute("text.update", &json!({ "index": index, "font": next_font }));
-            }
         },
     );
 
@@ -7062,7 +7053,7 @@ fn push_ruler_angle_control(app: &PaperCraftApp, flow: &mut DockFlow<'_>) {
     });
 }
 
-fn draft_text_range(app: &PaperCraftApp) -> (Option<(usize, usize)>, usize, usize) {
+pub(crate) fn draft_text_range(app: &PaperCraftApp) -> (Option<(usize, usize)>, usize, usize) {
     let len = app.view.text_draft.len();
     let sel = app
         .view
@@ -7072,12 +7063,13 @@ fn draft_text_range(app: &PaperCraftApp) -> (Option<(usize, usize)>, usize, usiz
     (sel, start, end)
 }
 
-fn draft_text_snapshot(app: &PaperCraftApp) -> TextItem {
+pub(crate) fn draft_text_snapshot(app: &PaperCraftApp) -> TextItem {
     TextItem {
         text: app.view.text_draft.clone(),
         size: app.view.text_size_draft,
         color: app.view.text_color_draft,
         font: app.view.text_font_draft,
+        font_family: app.view.text_font_family_draft.clone(),
         alignment: app.view.text_alignment_draft,
         spans: app.view.text_spans_draft.clone(),
         ..TextItem::default()
@@ -7105,14 +7097,27 @@ fn apply_draft_text_span_or_box(
     app.view.text_spans_draft = item.spans;
 }
 
-pub(crate) fn apply_draft_text_font(app: &mut PaperCraftApp, font: TextFont) {
+pub(crate) fn apply_draft_text_font_choice(
+    app: &mut PaperCraftApp,
+    fallback: TextFont,
+    choice: papercraft_doc::TextFontChoice,
+) {
+    let family = choice.system_family().map(str::to_string);
     apply_draft_text_span_or_box(
         app,
-        |v| v.text_font_draft = font,
-        |item, a, b, is_partial| {
-            item.set_span_font(a, b, is_partial.then_some(font));
+        move |v| {
+            v.text_font_draft = fallback;
+            v.text_font_family_draft = family;
+        },
+        move |item, a, b, is_partial| {
+            item.set_span_font_choice(a, b, is_partial.then_some(choice));
         },
     );
+}
+
+#[allow(dead_code)]
+pub(crate) fn apply_draft_text_font(app: &mut PaperCraftApp, font: TextFont) {
+    apply_draft_text_font_choice(app, font, papercraft_doc::TextFontChoice::BuiltIn(font));
 }
 
 pub(crate) fn apply_draft_text_size(app: &mut PaperCraftApp, size: f32) {
@@ -7149,40 +7154,34 @@ fn push_text_insert_controls(
 ) {
     let (_, range_start, range_end) = draft_text_range(app);
     let snapshot = draft_text_snapshot(app);
-    let effective_font = snapshot.effective_font_across(range_start, range_end);
-    let font_label = effective_font.map_or("Mixed", TextFont::label);
+    let effective_font = snapshot.effective_font_choice_across(range_start, range_end);
+    let font_label = effective_font
+        .as_ref()
+        .map_or("Mixed", papercraft_doc::TextFontChoice::label)
+        .to_string();
     let effective_size = snapshot.effective_size_across(range_start, range_end);
 
     let font_label_w = crate::theme::studio_row_label_width(
         ui,
         egui::RichText::new("Font").size(11.5).color(t.text_muted),
     );
-    let combo_w = crate::theme::studio_combo_box_width(ui, font_label, 82.0);
+    let trigger_w = crate::font_picker::font_trigger_width(ui, &font_label);
     flow.push(
-        font_label_w + ZONE_ITEM_SPACING + combo_w,
+        font_label_w + ZONE_ITEM_SPACING + trigger_w,
         move |app, ui, t| {
             crate::theme::studio_row_label(
                 ui,
                 egui::RichText::new("Font").size(11.5).color(t.text_muted),
                 CONTEXT_TRAY_ROW_HEIGHT,
             );
-            let mut chosen_font: Option<TextFont> = None;
-            crate::theme::studio_combo_box(ui, "text_insert_font", font_label, 82.0, |ui| {
-                for font in TextFont::ALL {
-                    if ui
-                        .selectable_label(effective_font == Some(*font), font.label())
-                        .clicked()
-                    {
-                        chosen_font = Some(*font);
-                    }
-                }
-            });
-            if let Some(font) = chosen_font {
-                apply_draft_text_font(app, font);
-                if app.view.text_editing {
-                    app.view.text_editor_needs_focus = true;
-                }
-            }
+            crate::font_picker::show_font_picker_trigger(
+                app,
+                ui,
+                ui.make_persistent_id("text_insert_font_picker"),
+                &font_label,
+                crate::FontPickerTarget::Draft,
+                t,
+            );
         },
     );
 
@@ -12626,7 +12625,7 @@ fn apply_sticker_popover_actions(
     }
 }
 
-fn pressed_outside_popover(
+pub(crate) fn pressed_outside_popover(
     ctx: &egui::Context,
     popover_rect: egui::Rect,
     anchor: Option<egui::Rect>,
@@ -12644,7 +12643,7 @@ fn pressed_outside_popover(
     !popover_rect.contains(pos) && !anchor.is_some_and(|r| r.contains(pos))
 }
 
-fn popover_anchor_pos(
+pub(crate) fn popover_anchor_pos(
     viewport: egui::Rect,
     anchor: Option<egui::Rect>,
     pop_size: Vec2,
@@ -13576,7 +13575,7 @@ fn draw_overflow_customize_button(ui: &mut egui::Ui, t: &Tokens) -> bool {
 pub(crate) fn show_overflow_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let area_id = ui.make_persistent_id("papercraft_toolbar_overflow_popover");
-    let hidden = app.session.prefs.hidden_toolbar_tools_clean();
+    let hidden = app.session.prefs.hidden_toolbar_tools_ordered();
     let mut open = app.view.toolbar_overflow_popover_open && !hidden.is_empty();
     if app.view.toolbar_overflow_popover_open && hidden.is_empty() {
         app.view.toolbar_overflow_popover_open = false;
@@ -25664,7 +25663,7 @@ mod tests {
         // 6. Read-Only mode keeps hidden Laser Pointer clickable while disabling hidden Eraser.
         assert_overflow_read_only_behavior(&ctx, &mut app, viewport, &mut time);
 
-        // 7. Dividers omit empty groups cleanly.
+        // 7. Dividers omit empty groups cleanly and avoid splitting custom-ordered groups.
         assert_eq!(
             primary_dividers_for(&[
                 ToolbarTool::Select,
@@ -25675,6 +25674,16 @@ mod tests {
         );
         assert_eq!(
             primary_dividers_for(&[ToolbarTool::Select, ToolbarTool::FountainPen]),
+            vec![0]
+        );
+        assert_eq!(
+            primary_dividers_for(&[
+                ToolbarTool::Select,
+                ToolbarTool::FountainPen,
+                ToolbarTool::Text,
+                ToolbarTool::Eraser,
+                ToolbarTool::Shapes,
+            ]),
             vec![0]
         );
     }
