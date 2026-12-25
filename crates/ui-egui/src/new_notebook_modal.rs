@@ -1016,6 +1016,9 @@ fn draw_sidebar_paper_card(
                     Color32::from_black_alpha(if t.is_dark { 65 } else { 22 }),
                 );
 
+                let preview_r = crate::squircle::PAGE_PREVIEW_CORNER_RADIUS;
+                let inner_sheet = sheet_rect.shrink(0.5);
+                let inner_r = (preview_r - 0.5).max(0.0);
                 let mut painted_backdrop = false;
                 if let Some(ref tpl_id) = active_custom_id
                     && let Some(tpl) = app
@@ -1028,17 +1031,18 @@ fn draw_sidebar_paper_card(
                     painted_backdrop = crate::pdf_view::paint_custom_template_preview_rotated(
                         ui.ctx(),
                         ui.painter(),
-                        sheet_rect,
+                        inner_sheet,
                         tpl,
                         220,
                         turns as u8,
+                        [inner_r; 4],
                     );
                     if painted_backdrop {
-                        ui.painter().rect_stroke(
+                        crate::squircle::paint_rounded_rect_border(
+                            ui.painter(),
                             sheet_rect,
-                            4.0,
+                            [preview_r; 4],
                             Stroke::new(1.0, style.border_color),
-                            StrokeKind::Inside,
                         );
                     }
                 } else if mode == NotebookModalMode::Settings
@@ -1046,20 +1050,22 @@ fn draw_sidebar_paper_card(
                     && (app.session.doc.pdf_backdrop.is_some()
                         || app.session.doc.custom_image_backdrop.is_some())
                 {
-                    painted_backdrop = crate::pdf_view::paint_doc_pdf_backdrop_with_rotation(
-                        ui.ctx(),
-                        ui.painter(),
-                        sheet_rect,
-                        &app.session.doc,
-                        220,
-                        turns as u8,
-                    );
+                    painted_backdrop =
+                        crate::pdf_view::paint_doc_pdf_backdrop_with_rotation_rounded(
+                            ui.ctx(),
+                            ui.painter(),
+                            inner_sheet,
+                            &app.session.doc,
+                            220,
+                            turns as u8,
+                            [inner_r; 4],
+                        );
                     if painted_backdrop {
-                        ui.painter().rect_stroke(
+                        crate::squircle::paint_rounded_rect_border(
+                            ui.painter(),
                             sheet_rect,
-                            4.0,
+                            [preview_r; 4],
                             Stroke::new(1.0, style.border_color),
-                            StrokeKind::Inside,
                         );
                     }
                 }
@@ -3567,7 +3573,12 @@ mod tests {
         assert_no_cover_category_first(&ctx, &mut app);
 
         let joined = texts.join(" | ");
-        for expected in ["New Notebook", "No Cover", "Classic Hardcovers", "Create Notebook"] {
+        for expected in [
+            "New Notebook",
+            "No Cover",
+            "Classic Hardcovers",
+            "Create Notebook",
+        ] {
             assert!(
                 joined.contains(expected),
                 "missing {expected:?} in: {joined}"

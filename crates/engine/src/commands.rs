@@ -481,6 +481,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Move an installed system font family to the top of the persisted recent fonts list",
     },
     CommandSpec {
+        id: "text.setDefaultFont",
+        label: "Set Default Text Font",
+        description: "Remember a built-in or system font as the default for newly inserted text",
+    },
+    CommandSpec {
         id: "space.insert",
         label: "Insert Space Band",
         description: "Split the active page horizontally and insert colored blank writing space",
@@ -817,6 +822,18 @@ struct UpdateTextParams {
 #[derive(Deserialize)]
 struct RecordRecentFontParams {
     font_family: String,
+    #[serde(default)]
+    persist: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SetDefaultTextFontParams {
+    #[serde(default)]
+    font: Option<TextFont>,
+    #[serde(default)]
+    font_family: Option<String>,
+    #[serde(default)]
+    record_recent: Option<bool>,
     #[serde(default)]
     persist: Option<bool>,
 }
@@ -1671,6 +1688,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
         "text.toggleCheckbox" => cmd_text_toggle_checkbox(session, id, params),
         "text.recordRecentFont" => cmd_text_record_recent_font(session, id, params),
+        "text.setDefaultFont" => cmd_text_set_default_font(session, id, params),
         "space.insert" => cmd_space_insert(session, id, params),
         "space.resize" => cmd_space_resize(session, id, params),
         "space.setColor" => cmd_space_set_color(session, id, params),
@@ -1797,7 +1815,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             | "pen.setPointerStyle"
             | "palette.setWildcard"
             | "palette.setColor"
-            | "text.recordRecentFont" => params
+            | "text.recordRecentFont"
+            | "text.setDefaultFont" => params
                 .get("persist")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
@@ -1832,6 +1851,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
                 || id == "text.recordRecentFont"
+                || id == "text.setDefaultFont"
                 || id.starts_with("library.")
                 || id.starts_with("template.")
                 || id.starts_with("cover."))
@@ -1859,6 +1879,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "updates.setAutoCheck"
                     | "updates.setDesktopShortcut"
                     | "text.recordRecentFont"
+                    | "text.setDefaultFont"
                     | "library.setViewPrefs"
                     | "library.folder.setColor"
                     | "library.tag.setColor"
@@ -2313,6 +2334,17 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
     let default_max_width = clean_sticky
         .as_ref()
         .map(|_| papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH);
+    let (resolved_font, resolved_font_family) = if p.font.is_none() && p.font_family.is_none() {
+        match session.prefs.default_text_font.sanitized() {
+            papercraft_doc::TextFontChoice::BuiltIn(f) => (f, None),
+            papercraft_doc::TextFontChoice::System(fam) => (TextFont::Sans, Some(fam)),
+        }
+    } else {
+        (
+            p.font.unwrap_or_default(),
+            p.font_family.as_deref().and_then(sanitize_font_family_name),
+        )
+    };
     let mut item = TextItem {
         text: p.text,
         x: p.x,
@@ -2320,8 +2352,8 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         size: p.size.unwrap_or(default_size),
         angle_degrees: p.angle_degrees.unwrap_or(0.0),
         color: p.color.unwrap_or(default_color),
-        font: p.font.unwrap_or_default(),
-        font_family: p.font_family.as_deref().and_then(sanitize_font_family_name),
+        font: resolved_font,
+        font_family: resolved_font_family,
         line_spacing: p.line_spacing.unwrap_or(DEFAULT_TEXT_LINE_SPACING),
         letter_spacing: p.letter_spacing.unwrap_or(DEFAULT_TEXT_LETTER_SPACING),
         max_width: p.max_width.or(default_max_width),
@@ -2570,6 +2602,36 @@ fn cmd_text_record_recent_font(
         session.bump_revision();
     }
     Ok(json!({ "recent_fonts": session.prefs.recent_fonts }))
+}
+
+fn cmd_text_set_default_font(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetDefaultTextFontParams = parse_params(id, params)?;
+    let choice = if let Some(raw_family) = p.font_family {
+        let Some(clean) = sanitize_font_family_name(&raw_family) else {
+            return Err(invalid(id, "font_family must not be empty"));
+        };
+        if p.record_recent.unwrap_or(true) {
+            session.prefs.record_recent_font(&clean);
+        }
+        papercraft_doc::TextFontChoice::System(clean)
+    } else if let Some(builtin) = p.font {
+        papercraft_doc::TextFontChoice::BuiltIn(builtin)
+    } else {
+        return Err(invalid(id, "either font or font_family must be provided"));
+    };
+    session.prefs.set_default_text_font(choice);
+    if p.persist.unwrap_or(true) {
+        session.persist_prefs_best_effort();
+        session.bump_revision();
+    }
+    Ok(json!({
+        "default_text_font": session.prefs.default_text_font,
+        "recent_fonts": session.prefs.recent_fonts,
+    }))
 }
 
 fn cmd_stroke_update(
@@ -11933,7 +11995,7 @@ mod tests {
         assert!(
             s.execute(
                 "theme.set",
-                &json!({ "hidden_toolbar_tools": ["QuickShapes"] })
+                &json!({ "hidden_toolbar_tools": ["ShapeRectangle"] })
             )
             .is_err()
         );
@@ -11944,7 +12006,8 @@ mod tests {
         let mut s = Session::default();
         s.sync.track_manifest = true;
         assert!(s.prefs.enabled_optional_toolbar_tools.is_empty());
-        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeRectangle));
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeTriangle));
 
         // Reject non-optional tools in enabled_optional_toolbar_tools.
         assert!(
@@ -11957,36 +12020,39 @@ mod tests {
         assert!(s.prefs.enabled_optional_toolbar_tools.is_empty());
         assert!(!s.sync.prefs_dirty_pending);
 
-        // Enabling QuickShapes deduplicates and marks prefs dirty.
+        // Enabling quick shapes deduplicates, orders canonically, and marks prefs dirty.
         let res = s
             .execute(
                 "theme.set",
                 &json!({
-                    "enabled_optional_toolbar_tools": ["QuickShapes", "QuickShapes"]
+                    "enabled_optional_toolbar_tools": ["ShapeTriangle", "ShapeRectangle", "ShapeRectangle"]
                 }),
             )
-            .expect("enable QuickShapes");
+            .expect("enable quick shapes");
         assert_eq!(
             s.prefs.enabled_optional_toolbar_tools,
-            vec![ToolbarTool::QuickShapes]
+            vec![ToolbarTool::ShapeRectangle, ToolbarTool::ShapeTriangle]
         );
         assert_eq!(
             res["enabled_optional_toolbar_tools"],
-            json!(["QuickShapes"])
+            json!(["ShapeRectangle", "ShapeTriangle"])
         );
-        assert!(s.prefs.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeRectangle));
+        assert!(s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeTriangle));
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeEllipse));
         assert!(s.sync.prefs_dirty_pending);
         assert!(!s.has_dirty_notebooks());
 
-        // Clearing disables QuickShapes again.
+        // Clearing disables every quick shape again.
         let cleared = s
             .execute(
                 "theme.set",
                 &json!({ "enabled_optional_toolbar_tools": [] }),
             )
-            .expect("disable QuickShapes");
+            .expect("disable quick shapes");
         assert!(s.prefs.enabled_optional_toolbar_tools.is_empty());
-        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeRectangle));
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::ShapeTriangle));
         assert_eq!(cleared["enabled_optional_toolbar_tools"], json!([]));
     }
 
@@ -12399,5 +12465,100 @@ mod tests {
             .expect("record font");
         }
         assert_eq!(s.prefs.recent_fonts.len(), papercraft_doc::MAX_RECENT_FONTS);
+    }
+
+    #[test]
+    fn text_set_default_font_persists_and_applies_to_text_insert() {
+        let unique = format!(
+            "papercraft_default_font_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        struct DirGuard(std::path::PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = DirGuard(dir.clone());
+
+        let mut s = Session::open_library(dir.clone());
+
+        // Validation rejects missing args and blank font_family.
+        assert!(s.execute("text.setDefaultFont", &json!({})).is_err());
+        assert!(
+            s.execute(
+                "text.setDefaultFont",
+                &json!({ "font_family": "   ", "persist": false })
+            )
+            .is_err()
+        );
+
+        // Set built-in Monospace default -> inherited by text.insert unless overridden.
+        let r_mono = s
+            .execute("text.setDefaultFont", &json!({ "font": "Monospace" }))
+            .expect("set mono default");
+        assert_eq!(
+            r_mono["default_text_font"],
+            json!({ "BuiltIn": "Monospace" })
+        );
+        let idx_mono = s
+            .execute(
+                "text.insert",
+                &json!({ "text": "Code", "x": 20.0, "y": 20.0 }),
+            )
+            .expect("insert default mono")["textIndex"]
+            .as_u64()
+            .expect("index") as usize;
+        assert_eq!(s.doc.texts[idx_mono].font, TextFont::Monospace);
+        assert_eq!(s.doc.texts[idx_mono].font_family, None);
+
+        // Explicit font overrides default without mutating prefs.
+        let idx_override = s
+            .execute(
+                "text.insert",
+                &json!({ "text": "Sans override", "x": 20.0, "y": 60.0, "font": "Sans" }),
+            )
+            .expect("insert explicit sans")["textIndex"]
+            .as_u64()
+            .expect("index") as usize;
+        assert_eq!(s.doc.texts[idx_override].font, TextFont::Sans);
+        assert_eq!(s.doc.texts[idx_override].font_family, None);
+        assert_eq!(
+            s.prefs.default_text_font,
+            papercraft_doc::TextFontChoice::BuiltIn(TextFont::Monospace)
+        );
+
+        // Set system font default -> also records in recent_fonts and survives reopening studio_prefs.json.
+        let r_sys = s
+            .execute(
+                "text.setDefaultFont",
+                &json!({ "font_family": "  Georgia  " }),
+            )
+            .expect("set system default");
+        assert_eq!(r_sys["default_text_font"], json!({ "System": "Georgia" }));
+        assert_eq!(r_sys["recent_fonts"], json!(["Georgia"]));
+        let idx_sys = s
+            .execute(
+                "text.insert",
+                &json!({ "text": "Serif", "x": 20.0, "y": 100.0 }),
+            )
+            .expect("insert default system")["textIndex"]
+            .as_u64()
+            .expect("index") as usize;
+        assert_eq!(s.doc.texts[idx_sys].font, TextFont::Sans);
+        assert_eq!(s.doc.texts[idx_sys].font_family.as_deref(), Some("Georgia"));
+
+        // Re-open session from disk and confirm default_text_font persisted cleanly.
+        let reopened = Session::open_library(dir);
+        assert_eq!(
+            reopened.prefs.default_text_font,
+            papercraft_doc::TextFontChoice::System("Georgia".to_string())
+        );
+        assert_eq!(reopened.prefs.recent_fonts, vec!["Georgia".to_string()]);
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egui::{Color32, CornerRadius, Margin, Mesh, Rect, Sense, Shape, Stroke, Vec2, pos2};
+use egui::{CornerRadius, Margin, Rect, Sense, Stroke, Vec2, pos2};
 use papercraft_doc::{
     CustomPaperTemplate, CustomTemplateKind, Document, EmbeddedImageTemplate, EmbeddedPdf,
     NotebookPage, PdfPageBackdrop,
@@ -1216,6 +1216,7 @@ fn paint_rotated_texture_slice(
     rotation: u8,
     src_v0: f32,
     src_v1: f32,
+    corner_radii: [f32; 4],
 ) {
     let [uv_tl, uv_tr, uv_br, uv_bl] = rotated_uvs(rotation);
     let t0 = src_v0.clamp(0.0, 1.0);
@@ -1226,26 +1227,17 @@ fn paint_rotated_texture_slice(
         lerp_pos2(uv_tr, uv_br, t1),
         lerp_pos2(uv_tl, uv_bl, t1),
     ];
-    let corners = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-    ];
-    let mut mesh = Mesh::with_texture(tex_id);
-    for (pos, uv) in corners.into_iter().zip(uvs) {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv,
-            color: Color32::WHITE,
-        });
-    }
-    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    p.with_clip_rect(rect).add(Shape::mesh(mesh));
+    crate::squircle::paint_rounded_textured_quad(p, rect, tex_id, uvs, corner_radii);
 }
 
-fn paint_rotated_texture(p: &egui::Painter, rect: Rect, tex_id: egui::TextureId, rotation: u8) {
-    paint_rotated_texture_slice(p, rect, tex_id, rotation, 0.0, 1.0);
+fn paint_rotated_texture(
+    p: &egui::Painter,
+    rect: Rect,
+    tex_id: egui::TextureId,
+    rotation: u8,
+    corner_radii: [f32; 4],
+) {
+    paint_rotated_texture_slice(p, rect, tex_id, rotation, 0.0, 1.0, corner_radii);
 }
 
 /// Chooses one of three quantized resolution tiers (`900`, `1500`, `2400`) from zoomed canvas dimensions.
@@ -1282,6 +1274,7 @@ fn paint_backdrop(
     backdrop: Option<PdfPageBackdrop>,
     rotation: u8,
     max_dim: u32,
+    corner_radii: [f32; 4],
 ) -> bool {
     let Some(backdrop) = backdrop else {
         return false;
@@ -1292,19 +1285,20 @@ fn paint_backdrop(
     let Some(tex_id) = resolve_backdrop_texture(ctx, pdf, backdrop.page_index, max_dim) else {
         return false;
     };
-    paint_rotated_texture(p, rect, tex_id, rotation);
+    paint_rotated_texture(p, rect, tex_id, rotation, corner_radii);
     true
 }
 
 /// Paints the active document's PDF or custom image backdrop texture into `rect` with
-/// an extra clockwise `quarter_turns` offset (used by modal previews).
-pub(crate) fn paint_doc_pdf_backdrop_with_rotation(
+/// an extra clockwise `quarter_turns` offset and circular corner rounding (used by modal previews).
+pub(crate) fn paint_doc_pdf_backdrop_with_rotation_rounded(
     ctx: &egui::Context,
     p: &egui::Painter,
     rect: Rect,
     doc: &Document,
     max_dim: u32,
     extra_quarter_turns: u8,
+    corner_radii: [f32; 4],
 ) -> bool {
     let rotation = doc.backdrop_rotation.wrapping_add(extra_quarter_turns) % 4;
     if paint_backdrop(
@@ -1315,6 +1309,7 @@ pub(crate) fn paint_doc_pdf_backdrop_with_rotation(
         doc.pdf_backdrop,
         rotation,
         max_dim,
+        corner_radii,
     ) {
         return true;
     }
@@ -1322,13 +1317,14 @@ pub(crate) fn paint_doc_pdf_backdrop_with_rotation(
         && let Some(tpl) = doc.image_templates.get(img_idx)
         && let Some(tex_id) = resolve_custom_image_texture(ctx, tpl)
     {
-        paint_rotated_texture(p, rect, tex_id, rotation);
+        paint_rotated_texture(p, rect, tex_id, rotation, corner_radii);
         return true;
     }
     false
 }
 
-/// Paints a saved [`CustomPaperTemplate`] preview into `rect` rotated by `rotation` quarter turns.
+/// Paints a saved [`CustomPaperTemplate`] preview into `rect` rotated by `rotation` quarter turns
+/// with circular corner rounding.
 pub(crate) fn paint_custom_template_preview_rotated(
     ctx: &egui::Context,
     p: &egui::Painter,
@@ -1336,6 +1332,7 @@ pub(crate) fn paint_custom_template_preview_rotated(
     tpl: &CustomPaperTemplate,
     max_dim: u32,
     rotation: u8,
+    corner_radii: [f32; 4],
 ) -> bool {
     let rot = rotation % 4;
     match tpl.kind {
@@ -1345,7 +1342,7 @@ pub(crate) fn paint_custom_template_preview_rotated(
                 png_bytes: Arc::clone(&tpl.bytes),
             };
             if let Some(tex_id) = resolve_custom_image_texture(ctx, &tpl_img) {
-                paint_rotated_texture(p, rect, tex_id, rot);
+                paint_rotated_texture(p, rect, tex_id, rot, corner_radii);
                 return true;
             }
             false
@@ -1356,7 +1353,7 @@ pub(crate) fn paint_custom_template_preview_rotated(
                 bytes: Arc::clone(&tpl.bytes),
             };
             if let Some(tex_id) = resolve_backdrop_texture(ctx, &pdf, tpl.pdf_page_index, max_dim) {
-                paint_rotated_texture(p, rect, tex_id, rot);
+                paint_rotated_texture(p, rect, tex_id, rot, corner_radii);
                 return true;
             }
             false
@@ -1376,12 +1373,25 @@ pub(crate) struct SlicedBackdropSpec<'a> {
     pub max_dim: u32,
 }
 
-/// Paints a page's PDF or custom image backdrop sliced vertically around inserted space bands.
+/// Paints a page's PDF or custom image backdrop sliced vertically around inserted space bands
+/// with sharp unrounded edges (used by the Editor canvas).
 pub(crate) fn paint_backdrop_sliced_if_present(
     ctx: &egui::Context,
     p: &egui::Painter,
     page_rect: Rect,
     spec: &SlicedBackdropSpec<'_>,
+) -> bool {
+    paint_backdrop_sliced_rounded(ctx, p, page_rect, spec, 0.0)
+}
+
+/// Paints a page's PDF or custom image backdrop sliced vertically around inserted space bands
+/// with outer corners rounded to `corner_radius` (used by thumbnail previews; pass `0.0` on canvas).
+pub(crate) fn paint_backdrop_sliced_rounded(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    page_rect: Rect,
+    spec: &SlicedBackdropSpec<'_>,
+    corner_radius: f32,
 ) -> bool {
     let tex_id = if let Some(backdrop) = spec.pdf_backdrop
         && let Some(pdf) = spec.pdfs.get(backdrop.pdf_index)
@@ -1399,12 +1409,21 @@ pub(crate) fn paint_backdrop_sliced_if_present(
     };
     let h = f64::from(spec.page_height.clamp(64, 8192)).max(1.0);
     let sy = page_rect.height() / h as f32;
+    let total_h = h as f32;
     for slice in papercraft_doc::page_backdrop_slices(spec.page_height, spec.spaces) {
         let y0 = page_rect.top() + slice.dst_y0 as f32 * sy;
         let y1 = page_rect.top() + slice.dst_y1 as f32 * sy;
         if y1 <= y0 + 0.01 {
             continue;
         }
+        let at_top = slice.dst_y0 <= 0.5;
+        let at_bottom = slice.dst_y1 >= f64::from(total_h) - 0.5;
+        let radii = [
+            if at_top { corner_radius } else { 0.0 },
+            if at_top { corner_radius } else { 0.0 },
+            if at_bottom { corner_radius } else { 0.0 },
+            if at_bottom { corner_radius } else { 0.0 },
+        ];
         let dst = Rect::from_min_max(pos2(page_rect.left(), y0), pos2(page_rect.right(), y1));
         paint_rotated_texture_slice(
             p,
@@ -1413,12 +1432,14 @@ pub(crate) fn paint_backdrop_sliced_if_present(
             spec.rotation % 4,
             slice.src_v0 as f32,
             slice.src_v1 as f32,
+            radii,
         );
     }
     true
 }
 
-/// Paints the active document's PDF or custom image backdrop texture into `rect` when present.
+/// Paints the active document's PDF or custom image backdrop texture into `rect` when present
+/// with sharp unrounded edges (used by the Editor canvas).
 pub(crate) fn paint_doc_pdf_backdrop_if_present(
     ctx: &egui::Context,
     p: &egui::Painter,
@@ -1426,10 +1447,11 @@ pub(crate) fn paint_doc_pdf_backdrop_if_present(
     doc: &Document,
     max_dim: u32,
 ) -> bool {
-    paint_doc_pdf_backdrop_with_rotation(ctx, p, rect, doc, max_dim, 0)
+    paint_doc_pdf_backdrop_with_rotation_rounded(ctx, p, rect, doc, max_dim, 0, [0.0; 4])
 }
 
-/// Paints a specific `NotebookPage`'s PDF or custom image backdrop texture into `rect` when present.
+/// Paints a specific `NotebookPage`'s PDF or custom image backdrop texture into `rect` when present
+/// with sharp unrounded edges (used by the Editor canvas).
 pub(crate) fn paint_page_pdf_backdrop_if_present(
     ctx: &egui::Context,
     p: &egui::Painter,
@@ -1437,6 +1459,20 @@ pub(crate) fn paint_page_pdf_backdrop_if_present(
     doc: &Document,
     page: &NotebookPage,
     max_dim: u32,
+) -> bool {
+    paint_page_pdf_backdrop_rounded(ctx, p, rect, doc, page, max_dim, [0.0; 4])
+}
+
+/// Paints a specific `NotebookPage`'s PDF or custom image backdrop texture into `rect` when present,
+/// clipped to circular `corner_radii` (used by thumbnail previews).
+pub(crate) fn paint_page_pdf_backdrop_rounded(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    rect: Rect,
+    doc: &Document,
+    page: &NotebookPage,
+    max_dim: u32,
+    corner_radii: [f32; 4],
 ) -> bool {
     if paint_backdrop(
         ctx,
@@ -1446,6 +1482,7 @@ pub(crate) fn paint_page_pdf_backdrop_if_present(
         page.pdf_backdrop,
         page.backdrop_rotation,
         max_dim,
+        corner_radii,
     ) {
         return true;
     }
@@ -1453,7 +1490,7 @@ pub(crate) fn paint_page_pdf_backdrop_if_present(
         && let Some(tpl) = doc.image_templates.get(img_idx)
         && let Some(tex_id) = resolve_custom_image_texture(ctx, tpl)
     {
-        paint_rotated_texture(p, rect, tex_id, page.backdrop_rotation);
+        paint_rotated_texture(p, rect, tex_id, page.backdrop_rotation, corner_radii);
         return true;
     }
     false

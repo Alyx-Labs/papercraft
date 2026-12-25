@@ -299,114 +299,106 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                     home_scroll = home_scroll.vertical_scroll_offset(y).animated(false);
                 }
                 let home_scroll_out = home_scroll.show(ui, |ui| {
-                        if compact_vertical {
-                            draw_top_chrome(app, ui);
-                            ui.add_space(10.0);
+                    if compact_vertical {
+                        draw_top_chrome(app, ui);
+                        ui.add_space(10.0);
+                    }
+                    let body_snap = collect_home_body_snapshot(app);
+                    let (scope_opacity, view_opacity) =
+                        advance_home_transitions(app, ui.ctx(), &body_snap);
+                    ui.multiply_opacity(scope_opacity * view_opacity);
+                    if body_snap.show_empty {
+                        ui.set_width(layout.content_w);
+                        if body_snap.show_trash {
+                            draw_empty_trash_state(ui, body_snap.searching, &t);
+                        } else if body_snap.searching {
+                            draw_empty_search_state(app, ui, &body_snap.scope, &t);
+                        } else {
+                            draw_empty_scope_state(ui, &body_snap.scope, &t);
                         }
-                        let body_snap = collect_home_body_snapshot(app);
-                        let (scope_opacity, view_opacity) =
-                            advance_home_transitions(app, ui.ctx(), &body_snap);
-                        ui.multiply_opacity(scope_opacity * view_opacity);
-                        if body_snap.show_empty {
-                            ui.set_width(layout.content_w);
-                            if body_snap.show_trash {
-                                draw_empty_trash_state(ui, body_snap.searching, &t);
-                            } else if body_snap.searching {
-                                draw_empty_search_state(app, ui, &body_snap.scope, &t);
-                            } else {
-                                draw_empty_scope_state(ui, &body_snap.scope, &t);
-                            }
-                            return;
-                        }
+                        return;
+                    }
 
-                        if body_snap.show_folders_section {
-                            draw_folders_section_heading(ui, &t);
-                            ui.add_space(10.0);
-                            folder_tile_rects =
+                    if body_snap.show_folders_section {
+                        draw_folders_section_heading(ui, &t);
+                        ui.add_space(10.0);
+                        folder_tile_rects =
+                            if app.session.prefs.library_view_mode == LibraryViewMode::List {
+                                draw_subfolder_list(
+                                    app,
+                                    ui,
+                                    &FolderListSpec {
+                                        nodes: &body_snap.subfolders,
+                                        parent_path: &body_snap.folder_parent_path,
+                                        show_new_folder_row: body_snap.can_add_folder_here,
+                                        list_w: layout.content_w,
+                                    },
+                                    &t,
+                                )
+                            } else {
+                                draw_subfolder_tiles(
+                                    app,
+                                    ui,
+                                    &FolderGridSpec {
+                                        nodes: &body_snap.subfolders,
+                                        parent_path: &body_snap.folder_parent_path,
+                                        show_new_folder_card: body_snap.can_add_folder_here,
+                                        cols: layout.cols,
+                                        tile_w: layout.card_w,
+                                        gap: CARD_GAP,
+                                    },
+                                    &t,
+                                )
+                            };
+                        if !body_snap.matching.is_empty() || body_snap.show_create_card {
+                            ui.add_space(22.0);
+                            draw_notebooks_section_heading(ui, &t);
+                            let notebooks_gap =
                                 if app.session.prefs.library_view_mode == LibraryViewMode::List {
-                                    draw_subfolder_list(
-                                        app,
-                                        ui,
-                                        &FolderListSpec {
-                                            nodes: &body_snap.subfolders,
-                                            parent_path: &body_snap.folder_parent_path,
-                                            show_new_folder_row: body_snap.can_add_folder_here,
-                                            list_w: layout.content_w,
-                                        },
-                                        &t,
-                                    )
-                                } else {
-                                    draw_subfolder_tiles(
-                                        app,
-                                        ui,
-                                        &FolderGridSpec {
-                                            nodes: &body_snap.subfolders,
-                                            parent_path: &body_snap.folder_parent_path,
-                                            show_new_folder_card: body_snap.can_add_folder_here,
-                                            cols: layout.cols,
-                                            tile_w: layout.card_w,
-                                            gap: CARD_GAP,
-                                        },
-                                        &t,
-                                    )
-                                };
-                            if !body_snap.matching.is_empty() || body_snap.show_create_card {
-                                ui.add_space(22.0);
-                                draw_notebooks_section_heading(ui, &t);
-                                let notebooks_gap = if app.session.prefs.library_view_mode
-                                    == LibraryViewMode::List
-                                {
                                     10.0
                                 } else {
                                     6.0
                                 };
-                                ui.add_space(notebooks_gap);
-                            }
+                            ui.add_space(notebooks_gap);
                         }
+                    }
 
-                        let mut slots: Vec<GridSlot> = if body_snap.show_trash {
-                            body_snap
-                                .matching
-                                .iter()
-                                .copied()
-                                .map(GridSlot::Trash)
-                                .collect()
-                        } else {
-                            body_snap
-                                .matching
-                                .iter()
-                                .copied()
-                                .map(GridSlot::Notebook)
-                                .collect()
-                        };
-                        if body_snap.show_create_card {
-                            slots.push(GridSlot::CreateNew);
-                        }
+                    let mut slots: Vec<GridSlot> = if body_snap.show_trash {
+                        body_snap
+                            .matching
+                            .iter()
+                            .copied()
+                            .map(GridSlot::Trash)
+                            .collect()
+                    } else {
+                        body_snap
+                            .matching
+                            .iter()
+                            .copied()
+                            .map(GridSlot::Notebook)
+                            .collect()
+                    };
+                    if body_snap.show_create_card {
+                        slots.push(GridSlot::CreateNew);
+                    }
 
-                        grid_metrics = if !body_snap.show_trash
-                            && app.session.prefs.library_view_mode == LibraryViewMode::List
-                        {
-                            draw_notebook_list(
-                                app,
-                                ui,
-                                &slots,
-                                &body_snap.tree,
-                                layout.content_w,
-                                &t,
-                            )
-                        } else {
-                            draw_notebook_grid(
-                                app,
-                                ui,
-                                &slots,
-                                &body_snap.tree,
-                                layout.cols,
-                                layout.card_w,
-                                &t,
-                            )
-                        };
-                        ui.add_space(12.0);
-                    });
+                    grid_metrics = if !body_snap.show_trash
+                        && app.session.prefs.library_view_mode == LibraryViewMode::List
+                    {
+                        draw_notebook_list(app, ui, &slots, &body_snap.tree, layout.content_w, &t)
+                    } else {
+                        draw_notebook_grid(
+                            app,
+                            ui,
+                            &slots,
+                            &body_snap.tree,
+                            layout.cols,
+                            layout.card_w,
+                            &t,
+                        )
+                    };
+                    ui.add_space(12.0);
+                });
                 let rail_right = outer_rect.right();
                 let rail_top = home_scroll_out.inner_rect.top() + 4.0;
                 let mut rail_bottom = (outer_rect.bottom() - 8.0).max(rail_top + 4.0);

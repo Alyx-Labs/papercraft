@@ -27,7 +27,7 @@ pub use export::{
 pub use fonts::{
     MAX_SYSTEM_FONT_BYTES, SystemFontFaceData, SystemFontFamilyInfo, SystemFontFamilyVariants,
     list_system_font_families, load_system_font_face, load_system_font_family_variants,
-    rasterize_font_preview_alpha, system_font_exists,
+    rasterize_font_preview_alpha, system_font_exists, try_cached_system_font_families,
 };
 pub use math::{
     DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula,

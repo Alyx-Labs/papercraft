@@ -651,7 +651,31 @@ pub enum TextFontChoice {
     System(String),
 }
 
+impl Default for TextFontChoice {
+    fn default() -> Self {
+        Self::BuiltIn(TextFont::Sans)
+    }
+}
+
 impl TextFontChoice {
+    /// Returns a sanitized copy, falling back to [`TextFont::Sans`] when a system family name
+    /// is empty or invalid.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        match self {
+            Self::BuiltIn(font) => Self::BuiltIn(*font),
+            Self::System(raw) => {
+                sanitize_font_family_name(raw).map_or_else(Self::default, Self::System)
+            }
+        }
+    }
+
+    /// Returns `true` when this choice matches the default built-in sans font.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::BuiltIn(TextFont::Sans))
+    }
+
     /// Human-readable display label shown in toolbars and pickers.
     #[must_use]
     pub fn label(&self) -> &str {
@@ -9749,7 +9773,12 @@ pub enum ToolbarTool {
     Stickers,
     StickyNote,
     InsertSpace,
-    QuickShapes,
+    ShapeLine,
+    ShapeRectangle,
+    ShapeEllipse,
+    ShapeTriangle,
+    ShapeArrow,
+    ShapePolygon,
 }
 
 impl ToolbarTool {
@@ -9770,7 +9799,12 @@ impl ToolbarTool {
         Self::Ruler,
         Self::Image,
         Self::Stickers,
-        Self::QuickShapes,
+        Self::ShapeLine,
+        Self::ShapeRectangle,
+        Self::ShapeEllipse,
+        Self::ShapeTriangle,
+        Self::ShapeArrow,
+        Self::ShapePolygon,
     ];
 
     /// Primary tools rendered in the main segmented tool strip.
@@ -9803,7 +9837,16 @@ impl ToolbarTool {
         Self::Ruler,
         Self::Image,
         Self::Stickers,
-        Self::QuickShapes,
+    ];
+
+    /// Optional individual geometric shape buttons shown in the Customize Toolbar Shapes tab.
+    pub const QUICK_SHAPES: &'static [Self] = &[
+        Self::ShapeLine,
+        Self::ShapeRectangle,
+        Self::ShapeEllipse,
+        Self::ShapeTriangle,
+        Self::ShapeArrow,
+        Self::ShapePolygon,
     ];
 
     #[must_use]
@@ -9811,11 +9854,52 @@ impl ToolbarTool {
         matches!(self, Self::Select)
     }
 
+    /// Returns `true` for individual geometric shape quick-insert buttons.
+    #[must_use]
+    pub const fn is_quick_shape(self) -> bool {
+        matches!(
+            self,
+            Self::ShapeLine
+                | Self::ShapeRectangle
+                | Self::ShapeEllipse
+                | Self::ShapeTriangle
+                | Self::ShapeArrow
+                | Self::ShapePolygon
+        )
+    }
+
+    /// Returns the matching [`ShapeKind`] when `self` is an individual quick-shape button.
+    #[must_use]
+    pub const fn shape_kind(self) -> Option<ShapeKind> {
+        match self {
+            Self::ShapeLine => Some(ShapeKind::Line),
+            Self::ShapeRectangle => Some(ShapeKind::Rectangle),
+            Self::ShapeEllipse => Some(ShapeKind::Ellipse),
+            Self::ShapeTriangle => Some(ShapeKind::Triangle),
+            Self::ShapeArrow => Some(ShapeKind::Arrow),
+            Self::ShapePolygon => Some(ShapeKind::Polygon),
+            _ => None,
+        }
+    }
+
+    /// Returns the individual toolbar button corresponding to `kind`.
+    #[must_use]
+    pub const fn from_shape_kind(kind: ShapeKind) -> Self {
+        match kind {
+            ShapeKind::Line => Self::ShapeLine,
+            ShapeKind::Rectangle => Self::ShapeRectangle,
+            ShapeKind::Ellipse => Self::ShapeEllipse,
+            ShapeKind::Triangle => Self::ShapeTriangle,
+            ShapeKind::Arrow => Self::ShapeArrow,
+            ShapeKind::Polygon => Self::ShapePolygon,
+        }
+    }
+
     /// Returns `true` for optional tools that stay disabled (off both the toolbar and overflow
     /// menu) until explicitly enabled by the user in Customize Toolbar.
     #[must_use]
     pub const fn is_default_hidden(self) -> bool {
-        matches!(self, Self::QuickShapes)
+        self.is_quick_shape()
     }
 
     #[must_use]
@@ -9830,18 +9914,13 @@ impl ToolbarTool {
     pub const fn is_accessory(self) -> bool {
         matches!(
             self,
-            Self::StickyNote
-                | Self::InsertSpace
-                | Self::Ruler
-                | Self::Image
-                | Self::Stickers
-                | Self::QuickShapes
+            Self::StickyNote | Self::InsertSpace | Self::Ruler | Self::Image | Self::Stickers
         )
     }
 
     #[must_use]
     pub const fn is_primary(self) -> bool {
-        !self.is_accessory()
+        !self.is_accessory() && !self.is_quick_shape()
     }
 
     #[must_use]
@@ -9862,7 +9941,12 @@ impl ToolbarTool {
             Self::Stickers => "Stickers & Elements",
             Self::StickyNote => "Sticky Note",
             Self::InsertSpace => "Insert Space",
-            Self::QuickShapes => "Quick Shapes",
+            Self::ShapeLine => "Line",
+            Self::ShapeRectangle => "Rectangle",
+            Self::ShapeEllipse => "Ellipse",
+            Self::ShapeTriangle => "Triangle",
+            Self::ShapeArrow => "Arrow",
+            Self::ShapePolygon => "Polygon",
         }
     }
 
@@ -9886,9 +9970,14 @@ impl ToolbarTool {
             Self::InsertSpace => {
                 "Split any page or PDF horizontally to insert colored writing space."
             }
-            Self::QuickShapes => {
-                "Place geometric shapes like squares, circles, and triangles directly on the page in one click."
+            Self::ShapeLine => "Click to drop a straight line or drag to draw at any angle.",
+            Self::ShapeRectangle => {
+                "Click to drop a square or drag to draw a rectangle of any size."
             }
+            Self::ShapeEllipse => "Click to drop a circle or drag to draw an ellipse of any size.",
+            Self::ShapeTriangle => "Click to drop a triangle or drag to draw at any size.",
+            Self::ShapeArrow => "Click to drop a directional arrow or drag to draw at any angle.",
+            Self::ShapePolygon => "Click to drop a pentagon or drag to draw a polygon of any size.",
         }
     }
 
@@ -9910,7 +9999,12 @@ impl ToolbarTool {
             "Stickers" => Some(Self::Stickers),
             "StickyNote" => Some(Self::StickyNote),
             "InsertSpace" => Some(Self::InsertSpace),
-            "QuickShapes" => Some(Self::QuickShapes),
+            "ShapeLine" => Some(Self::ShapeLine),
+            "ShapeRectangle" => Some(Self::ShapeRectangle),
+            "ShapeEllipse" => Some(Self::ShapeEllipse),
+            "ShapeTriangle" => Some(Self::ShapeTriangle),
+            "ShapeArrow" => Some(Self::ShapeArrow),
+            "ShapePolygon" => Some(Self::ShapePolygon),
             _ => None,
         }
     }
@@ -10488,6 +10582,36 @@ fn starter_preset(
     }
 }
 
+struct ColorfulStarterSpec {
+    id: &'static str,
+    name: &'static str,
+    base_theme: UiTheme,
+    ui_rgb: [u8; 3],
+    tint_intensity: f32,
+    icon_rgb: Option<[u8; 3]>,
+    button_rgb: [u8; 3],
+    canvas_rgb: [u8; 3],
+}
+
+fn colorful_starter_preset(spec: ColorfulStarterSpec) -> InfiniteThemePreset {
+    let [ur, ug, ub] = spec.ui_rgb;
+    let [br, bg, bb] = spec.button_rgb;
+    let [cr, cg, cb] = spec.canvas_rgb;
+    InfiniteThemePreset {
+        id: spec.id.to_string(),
+        name: spec.name.to_string(),
+        base_theme: spec.base_theme,
+        color: Color::from_rgba8(ur, ug, ub, 0xFF),
+        tint_intensity: spec.tint_intensity,
+        auto_contrast: true,
+        icon_color: spec
+            .icon_rgb
+            .map(|[r, g, b]| Color::from_rgba8(r, g, b, 0xFF)),
+        button_color: Some(Color::from_rgba8(br, bg, bb, 0xFF)),
+        canvas_color: Some(Color::from_rgba8(cr, cg, cb, 0xFF)),
+    }
+}
+
 /// Curated immutable Starter Presets provided by the studio across Dark and Light modes.
 #[must_use]
 pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
@@ -10549,6 +10673,168 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             [0x37, 0x35, 0x2F],
             [0xF7, 0xF6, 0xF3],
         ),
+        // Colorful Light themes (soft pastel chrome + bold saturated headers).
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_sakura_breeze",
+            name: "Sakura Breeze",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0xF4, 0xA6, 0xC1],
+            tint_intensity: 95.0,
+            icon_rgb: None,
+            button_rgb: [0xC8, 0x3E, 0x72],
+            canvas_rgb: [0xFC, 0xEA, 0xF1],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_peach_sorbet",
+            name: "Peach Sorbet",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0xF6, 0xB0, 0x7A],
+            tint_intensity: 95.0,
+            icon_rgb: None,
+            button_rgb: [0xC2, 0x4E, 0x32],
+            canvas_rgb: [0xFD, 0xF0, 0xE4],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_honey_butter",
+            name: "Honey Butter",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0xF2, 0xC9, 0x5E],
+            tint_intensity: 95.0,
+            icon_rgb: None,
+            button_rgb: [0xB4, 0x53, 0x09],
+            canvas_rgb: [0xFC, 0xF4, 0xDF],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_mint_cream",
+            name: "Mint Cream",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0x8C, 0xD5, 0xC0],
+            tint_intensity: 95.0,
+            icon_rgb: None,
+            button_rgb: [0x0F, 0x76, 0x6E],
+            canvas_rgb: [0xE6, 0xF5, 0xF0],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_lilac_cloud",
+            name: "Lilac Cloud",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0xC2, 0xB0, 0xF5],
+            tint_intensity: 95.0,
+            icon_rgb: None,
+            button_rgb: [0x6D, 0x28, 0xD9],
+            canvas_rgb: [0xF1, 0xEC, 0xFC],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_matcha_studio",
+            name: "Matcha Studio",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0x3B, 0x6B, 0x46],
+            tint_intensity: 96.0,
+            icon_rgb: None,
+            button_rgb: [0x2E, 0x5A, 0x38],
+            canvas_rgb: [0xE9, 0xF0, 0xE5],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_terracotta",
+            name: "Terracotta",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0xA3, 0x41, 0x2E],
+            tint_intensity: 96.0,
+            icon_rgb: None,
+            button_rgb: [0xC2, 0x41, 0x0C],
+            canvas_rgb: [0xF8, 0xE9, 0xE4],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_berry_blossom",
+            name: "Berry Blossom",
+            base_theme: UiTheme::Light,
+            ui_rgb: [0xA8, 0x24, 0x5A],
+            tint_intensity: 98.0,
+            icon_rgb: None,
+            button_rgb: [0xBE, 0x18, 0x5D],
+            canvas_rgb: [0xF8, 0xE5, 0xEE],
+        }),
+        // Colorful Dark themes (hue-infused surfaces with two-tone icon and button accents).
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_twilight_indigo",
+            name: "Twilight Indigo",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0x63, 0x66, 0xF1],
+            tint_intensity: 92.0,
+            icon_rgb: Some([0xC7, 0xD2, 0xFE]),
+            button_rgb: [0xF4, 0x3F, 0x5E],
+            canvas_rgb: [0x13, 0x16, 0x28],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_synthwave",
+            name: "Synthwave",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0xD9, 0x46, 0xEF],
+            tint_intensity: 92.0,
+            icon_rgb: Some([0x67, 0xE8, 0xF9]),
+            button_rgb: [0xEC, 0x48, 0x99],
+            canvas_rgb: [0x17, 0x0D, 0x24],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_emerald_canopy",
+            name: "Emerald Canopy",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0x10, 0xB9, 0x81],
+            tint_intensity: 88.0,
+            icon_rgb: Some([0xD1, 0xFA, 0xE5]),
+            button_rgb: [0xF5, 0x9E, 0x0B],
+            canvas_rgb: [0x0D, 0x1A, 0x15],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_sunset_ember",
+            name: "Sunset Ember",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0xF9, 0x73, 0x16],
+            tint_intensity: 90.0,
+            icon_rgb: Some([0xFF, 0xED, 0xD5]),
+            button_rgb: [0xEA, 0x58, 0x0C],
+            canvas_rgb: [0x1F, 0x13, 0x0E],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_berry_pop",
+            name: "Berry Pop",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0xF4, 0x3F, 0x5E],
+            tint_intensity: 88.0,
+            icon_rgb: Some([0xFC, 0xE7, 0xF3]),
+            button_rgb: [0x14, 0xB8, 0xA6],
+            canvas_rgb: [0x1F, 0x10, 0x1B],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_lagoon_teal",
+            name: "Lagoon Teal",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0x14, 0xB8, 0xA6],
+            tint_intensity: 90.0,
+            icon_rgb: Some([0xCC, 0xFB, 0xF1]),
+            button_rgb: [0x0D, 0x94, 0x88],
+            canvas_rgb: [0x0B, 0x1B, 0x1E],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_espresso_gold",
+            name: "Espresso Gold",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0xDD, 0xA4, 0x48],
+            tint_intensity: 85.0,
+            icon_rgb: Some([0xF6, 0xE7, 0xCA]),
+            button_rgb: [0xC5, 0x89, 0x28],
+            canvas_rgb: [0x1C, 0x15, 0x10],
+        }),
+        colorful_starter_preset(ColorfulStarterSpec {
+            id: "starter_cyber_lime",
+            name: "Cyber Lime",
+            base_theme: UiTheme::Dark,
+            ui_rgb: [0x84, 0xCC, 0x16],
+            tint_intensity: 84.0,
+            icon_rgb: Some([0xEC, 0xFC, 0xCB]),
+            button_rgb: [0x65, 0xA3, 0x0D],
+            canvas_rgb: [0x12, 0x19, 0x0E],
+        }),
     ]
 }
 
@@ -11492,6 +11778,9 @@ pub struct UserStudioConfig {
     /// Recently selected installed system font families, ordered most-recent-first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_fonts: Vec<String>,
+    /// Last selected text font automatically used as the default when inserting new text.
+    #[serde(default, skip_serializing_if = "TextFontChoice::is_default")]
+    pub default_text_font: TextFontChoice,
 }
 
 impl Default for UserStudioConfig {
@@ -11547,6 +11836,7 @@ impl Default for UserStudioConfig {
             auto_check_updates: default_auto_check_updates(),
             auto_create_desktop_shortcut: default_auto_create_desktop_shortcut(),
             recent_fonts: Vec::new(),
+            default_text_font: TextFontChoice::default(),
         }
     }
 }
@@ -12154,7 +12444,16 @@ impl UserStudioConfig {
             auto_check_updates: self.auto_check_updates,
             auto_create_desktop_shortcut: self.auto_create_desktop_shortcut,
             recent_fonts: sanitize_recent_fonts(&self.recent_fonts),
+            default_text_font: self.default_text_font.sanitized(),
         }
+    }
+
+    /// Updates [`Self::default_text_font`] with a sanitized copy. Returns `true` if changed.
+    pub fn set_default_text_font(&mut self, choice: TextFontChoice) -> bool {
+        let clean = choice.sanitized();
+        let changed = self.default_text_font != clean;
+        self.default_text_font = clean;
+        changed
     }
 
     /// Moves or inserts `family` at the front of [`Self::recent_fonts`], deduplicating
@@ -12214,6 +12513,15 @@ impl UserStudioConfig {
         self.toolbar_tool_order_clean()
             .into_iter()
             .filter(|tool| tool.is_accessory())
+            .collect()
+    }
+
+    /// Returns individual quick-shape toolbar buttons in the user's configured order.
+    #[must_use]
+    pub fn ordered_quick_shapes(&self) -> Vec<ToolbarTool> {
+        self.toolbar_tool_order_clean()
+            .into_iter()
+            .filter(|tool| tool.is_quick_shape())
             .collect()
     }
 
@@ -14261,7 +14569,8 @@ mod tests {
         assert_eq!(names, vec!["My Studio"]);
         assert!(migrated.infinite_theme.enabled);
 
-        // Built-in Starter Presets carry exact curated palettes, 0% surface tint, and Auto-contrast ON.
+        // Built-in Starter Presets keep the 8 original flat presets (0% tint) plus 16 colorful
+        // Light/Dark studio themes with tinted chrome, primary button accents, and Auto-contrast ON.
         let starters = starter_infinite_theme_presets();
         let starter_names: Vec<&str> = starters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
@@ -14275,10 +14584,43 @@ mod tests {
                 "Dracula",
                 "Solarized Light",
                 "Notion Light",
+                "Sakura Breeze",
+                "Peach Sorbet",
+                "Honey Butter",
+                "Mint Cream",
+                "Lilac Cloud",
+                "Matcha Studio",
+                "Terracotta",
+                "Berry Blossom",
+                "Twilight Indigo",
+                "Synthwave",
+                "Emerald Canopy",
+                "Sunset Ember",
+                "Berry Pop",
+                "Lagoon Teal",
+                "Espresso Gold",
+                "Cyber Lime",
             ]
         );
-        for starter in &starters {
-            assert!((starter.tint_intensity - 0.0).abs() < 1e-6);
+        let mut seen_ids = std::collections::HashSet::new();
+        for (idx, starter) in starters.iter().enumerate() {
+            assert!(
+                seen_ids.insert(starter.id.as_str()),
+                "duplicate starter preset id `{}`",
+                starter.id
+            );
+            assert!(
+                !REMOVED_STARTER_INFINITE_PRESET_IDS.contains(&starter.id.as_str()),
+                "starter preset id `{}` collides with removed legacy id",
+                starter.id
+            );
+            if idx < 8 {
+                assert!((starter.tint_intensity - 0.0).abs() < 1e-6);
+            } else {
+                assert!(starter.tint_intensity >= 80.0);
+                assert!(starter.button_color.is_some());
+                assert!(starter.canvas_color.is_some());
+            }
             assert!(starter.auto_contrast);
             assert!(is_starter_infinite_preset_id(&starter.id));
         }
@@ -14876,64 +15218,96 @@ mod tests {
     fn quick_shapes_is_disabled_by_default_and_roundtrips() {
         let def = UserStudioConfig::default();
         assert!(def.enabled_optional_toolbar_tools.is_empty());
-        assert!(!def.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
-        assert!(!def.can_hide_toolbar_tool(ToolbarTool::QuickShapes));
-        assert!(
-            !def.hidden_toolbar_tools_ordered()
-                .contains(&ToolbarTool::QuickShapes)
+        assert_eq!(ToolbarTool::QUICK_SHAPES.len(), 6);
+        for &tool in ToolbarTool::QUICK_SHAPES {
+            assert!(tool.is_quick_shape());
+            assert!(tool.is_default_hidden());
+            assert!(!tool.is_primary());
+            assert!(!tool.is_accessory());
+            let kind = tool.shape_kind().expect("quick shape maps to ShapeKind");
+            assert_eq!(ToolbarTool::from_shape_kind(kind), tool);
+            assert!(!def.is_toolbar_tool_visible(tool));
+            assert!(!def.can_hide_toolbar_tool(tool));
+            assert!(!def.hidden_toolbar_tools_ordered().contains(&tool));
+        }
+        assert_eq!(def.ordered_quick_shapes(), ToolbarTool::QUICK_SHAPES);
+        assert_eq!(
+            ToolbarTool::from_serialized_name("ShapeRectangle"),
+            Some(ToolbarTool::ShapeRectangle)
         );
         assert_eq!(
-            ToolbarTool::from_serialized_name("QuickShapes"),
-            Some(ToolbarTool::QuickShapes)
+            ToolbarTool::from_serialized_name("ShapeTriangle"),
+            Some(ToolbarTool::ShapeTriangle)
+        );
+        assert_eq!(ToolbarTool::from_serialized_name("QuickShapes"), None);
+    }
+
+    #[test]
+    fn quick_shapes_legacy_decode_and_ordering_roundtrip() {
+        // Legacy configs omit the field and keep every quick shape disabled.
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy config");
+        assert!(legacy.enabled_optional_toolbar_tools.is_empty());
+        assert!(
+            ToolbarTool::QUICK_SHAPES
+                .iter()
+                .all(|&tool| !legacy.is_toolbar_tool_visible(tool))
         );
 
-        // Legacy configs omit the field and keep QuickShapes disabled.
-        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy config");
-        assert!(!legacy.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
-        assert!(legacy.enabled_optional_toolbar_tools.is_empty());
-
-        // Passing QuickShapes in hidden_toolbar_tools is safely ignored during sanitization/decode.
-        let ignored_hidden: UserStudioConfig =
-            serde_json::from_str(r#"{"hidden_toolbar_tools":["QuickShapes","Ruler"]}"#)
-                .expect("decode hidden with optional tool");
+        // Passing quick shapes in hidden_toolbar_tools is safely ignored during sanitization/decode.
+        let ignored_hidden: UserStudioConfig = serde_json::from_str(
+            r#"{"hidden_toolbar_tools":["ShapeRectangle","ShapeTriangle","Ruler"]}"#,
+        )
+        .expect("decode hidden with optional tools");
         assert_eq!(
             ignored_hidden.hidden_toolbar_tools,
             vec![ToolbarTool::Ruler]
         );
-        assert!(!ignored_hidden.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(!ignored_hidden.is_toolbar_tool_visible(ToolbarTool::ShapeRectangle));
+        assert!(!ignored_hidden.is_toolbar_tool_visible(ToolbarTool::ShapeTriangle));
 
-        // Enabling QuickShapes persists and restores cleanly while rejecting non-optional entries.
+        // Enabling a subset persists and restores cleanly while rejecting non-optional entries.
         let cfg = UserStudioConfig {
             enabled_optional_toolbar_tools: vec![
                 ToolbarTool::Ruler,
-                ToolbarTool::QuickShapes,
-                ToolbarTool::QuickShapes,
+                ToolbarTool::ShapeTriangle,
+                ToolbarTool::ShapeRectangle,
+                ToolbarTool::ShapeRectangle,
             ],
+            toolbar_tool_order: sanitize_toolbar_tool_order(&[
+                ToolbarTool::Select,
+                ToolbarTool::ShapeTriangle,
+                ToolbarTool::ShapeRectangle,
+            ]),
             ..UserStudioConfig::default()
         };
         let clean = cfg.sanitized();
         assert_eq!(
             clean.enabled_optional_toolbar_tools,
-            vec![ToolbarTool::QuickShapes]
+            vec![ToolbarTool::ShapeRectangle, ToolbarTool::ShapeTriangle]
         );
-        assert!(clean.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(clean.is_toolbar_tool_visible(ToolbarTool::ShapeRectangle));
+        assert!(clean.is_toolbar_tool_visible(ToolbarTool::ShapeTriangle));
+        assert!(!clean.is_toolbar_tool_visible(ToolbarTool::ShapeEllipse));
+        assert_eq!(
+            &clean.ordered_quick_shapes()[..2],
+            &[ToolbarTool::ShapeTriangle, ToolbarTool::ShapeRectangle]
+        );
         let encoded = serde_json::to_string(&clean).expect("serialize enabled optional tools");
         let decoded: UserStudioConfig =
             serde_json::from_str(&encoded).expect("deserialize enabled optional tools");
         assert_eq!(
             decoded.enabled_optional_toolbar_tools,
-            vec![ToolbarTool::QuickShapes]
+            vec![ToolbarTool::ShapeRectangle, ToolbarTool::ShapeTriangle]
         );
-        assert!(decoded.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
 
-        // Unknown future tool strings are ignored without failing config decode.
+        // Legacy/unknown tool strings (including old "QuickShapes") are ignored on decode.
         let future_cfg: UserStudioConfig = serde_json::from_str(
-            r#"{"enabled_optional_toolbar_tools":["FutureTool","Ruler","QuickShapes"]}"#,
+            r#"{"enabled_optional_toolbar_tools":["QuickShapes","FutureTool","Ruler","ShapePolygon"]}"#,
         )
         .expect("decode with unknown future optional tool");
         assert_eq!(
             future_cfg.enabled_optional_toolbar_tools,
-            vec![ToolbarTool::QuickShapes]
+            vec![ToolbarTool::ShapePolygon]
         );
 
         // Corrupt non-array values return an explicit error instead of silently resetting.
@@ -15184,6 +15558,47 @@ mod tests {
         assert_eq!(
             ToolbarTool::from_serialized_name("InsertSpace"),
             Some(ToolbarTool::InsertSpace)
+        );
+    }
+
+    #[test]
+    fn default_text_font_legacy_serde_roundtrip_and_sanitization() {
+        // Legacy payload without `default_text_font` defaults cleanly to BuiltIn(Sans).
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy prefs");
+        assert_eq!(
+            legacy.default_text_font,
+            TextFontChoice::BuiltIn(TextFont::Sans)
+        );
+        let serialized_default = serde_json::to_value(&legacy).expect("serialize default");
+        assert!(serialized_default.get("default_text_font").is_none());
+
+        let mut prefs = UserStudioConfig::default();
+        assert!(prefs.set_default_text_font(TextFontChoice::BuiltIn(TextFont::Monospace)));
+        assert!(!prefs.set_default_text_font(TextFontChoice::BuiltIn(TextFont::Monospace)));
+        let mono_json = serde_json::to_string(&prefs).expect("serialize mono");
+        let mono_rt: UserStudioConfig = serde_json::from_str(&mono_json).expect("deserialize mono");
+        assert_eq!(
+            mono_rt.default_text_font,
+            TextFontChoice::BuiltIn(TextFont::Monospace)
+        );
+
+        assert!(prefs.set_default_text_font(TextFontChoice::System("  Georgia\t ".to_string())));
+        assert_eq!(
+            prefs.default_text_font,
+            TextFontChoice::System("Georgia".to_string())
+        );
+        let sys_json = serde_json::to_string(&prefs).expect("serialize sys");
+        let sys_rt: UserStudioConfig = serde_json::from_str(&sys_json).expect("deserialize sys");
+        assert_eq!(
+            sys_rt.default_text_font,
+            TextFontChoice::System("Georgia".to_string())
+        );
+
+        // Blank/control-only system font names sanitize back to BuiltIn(Sans).
+        assert!(prefs.set_default_text_font(TextFontChoice::System("   \n\t ".to_string())));
+        assert_eq!(
+            prefs.default_text_font,
+            TextFontChoice::BuiltIn(TextFont::Sans)
         );
     }
 }

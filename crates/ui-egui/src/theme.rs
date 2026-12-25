@@ -2129,4 +2129,65 @@ mod tests {
         assert_eq!(inf_light.blueprint_blue(), light.accent);
         assert_eq!(inf_dark.blueprint_blue(), dark.accent);
     }
+
+    #[test]
+    fn all_starter_infinite_theme_presets_satisfy_contrast_and_distinctness() {
+        let starters = papercraft_doc::starter_infinite_theme_presets();
+        assert!(starters.len() >= 24);
+        assert_eq!(starters.len() % 2, 0, "starter grid should have full rows");
+
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_names = std::collections::HashSet::new();
+        for preset in &starters {
+            assert!(seen_ids.insert(preset.id.as_str()));
+            assert!(seen_names.insert(preset.name.as_str()));
+            assert!(preset.auto_contrast);
+            let t = Tokens::for_theme_with_infinite(preset.base_theme, preset.to_infinite_config());
+            let name = &preset.name;
+            for bg in [t.panel_bg, t.toolbar_bg, t.field_bg, t.accent_soft] {
+                assert!(
+                    contrast_ratio(t.text, bg) >= 7.0,
+                    "{name}: text contrast too low"
+                );
+                assert!(
+                    contrast_ratio(t.text_muted, bg) >= 4.45,
+                    "{name}: text_muted contrast too low"
+                );
+                assert!(
+                    contrast_ratio(t.accent, bg) >= 4.45,
+                    "{name}: accent contrast too low"
+                );
+            }
+            for bg in [t.header_bg, t.header_track_bg, t.header_control_hover] {
+                assert!(
+                    contrast_ratio(t.header_fg, bg) >= 4.45,
+                    "{name}: header_fg contrast too low"
+                );
+                assert!(
+                    contrast_ratio(t.header_fg_muted, bg) >= 4.45,
+                    "{name}: header_fg_muted contrast too low"
+                );
+            }
+            assert!(
+                contrast_ratio(t.tab_strip_fg, t.tab_strip_bg) >= 4.45,
+                "{name}: tab_strip_fg contrast too low"
+            );
+            assert!(
+                contrast_ratio(t.header_active_fg, t.header_active_bg) >= 4.45,
+                "{name}: header_active_fg contrast too low"
+            );
+            assert!(
+                contrast_ratio(t.brand_craft, t.header_bg) >= 4.45,
+                "{name}: brand_craft contrast too low"
+            );
+            assert!(
+                contrast_ratio(t.primary_btn_fg, t.primary_btn_bg) >= 4.45,
+                "{name}: primary_btn_fg contrast too low"
+            );
+            assert!(
+                contrast_ratio(t.primary_btn_bg, t.panel_bg) >= 1.28,
+                "{name}: primary_btn_bg blends into panel_bg"
+            );
+        }
+    }
 }

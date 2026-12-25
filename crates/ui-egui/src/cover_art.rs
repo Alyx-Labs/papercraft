@@ -1137,8 +1137,8 @@ fn slice_uv_rect_left_aligned(tex_size: [usize; 2], target_rect: Rect) -> Rect {
     }
 }
 
-/// Paints a flat full-bleed notebook Cover Page onto `rect` (used by the Editor canvas and
-/// Pages sidebar thumbnails) using a canonical zoom-invariant GPU texture sliced on the GPU.
+/// Paints a flat full-bleed notebook Cover Page onto `rect` (used by the Editor canvas) using
+/// a canonical zoom-invariant GPU texture sliced on the GPU, with sharp borderless edges.
 pub(crate) fn paint_flat_cover_page(
     ctx: &egui::Context,
     p: &egui::Painter,
@@ -1147,30 +1147,62 @@ pub(crate) fn paint_flat_cover_page(
     custom_cover: Option<&EmbeddedCoverImage>,
     max_dim: u32,
 ) {
+    paint_flat_cover_page_rounded(ctx, p, rect, cover, custom_cover, max_dim, 0.0);
+}
+
+/// Paints a flat notebook Cover Page clipped to uniform circular corner `radius` (used by
+/// thumbnail previews; pass `0.0` for sharp canvas sheets).
+pub(crate) fn paint_flat_cover_page_rounded(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    rect: Rect,
+    cover: NotebookCover,
+    custom_cover: Option<&EmbeddedCoverImage>,
+    max_dim: u32,
+    radius: f32,
+) {
     if !rect.is_positive() {
         return;
     }
-    let clip = p.clip_rect().intersect(rect);
+    let clip = p.clip_rect().intersect(rect.expand(0.5));
     if !clip.is_positive() {
         return;
     }
+    let radii = [radius; 4];
+    let paint_tex = |tex_id: egui::TextureId, uv: Rect| {
+        let uvs = [
+            uv.left_top(),
+            uv.right_top(),
+            uv.right_bottom(),
+            uv.left_bottom(),
+        ];
+        let clipped = p.with_clip_rect(if radius <= 0.25 {
+            p.clip_rect().intersect(rect)
+        } else {
+            clip
+        });
+        crate::squircle::paint_rounded_textured_quad(&clipped, rect, tex_id, uvs, radii);
+    };
     if let Some(cov) = custom_cover.and_then(EmbeddedCoverImage::sanitized)
         && let Some(tex) = FlatCustomCoverCache::get_or_insert(ctx, &cov)
     {
-        let uv = slice_uv_rect(tex.size(), rect);
-        p.with_clip_rect(clip)
-            .image(tex.id(), rect, uv, Color32::WHITE);
+        paint_tex(tex.id(), slice_uv_rect(tex.size(), rect));
         return;
     }
     let size_px = canonical_flat_cover_size(max_dim);
     if let Some(tex) = FlatCoverCache::get_or_insert(ctx, cover, size_px) {
-        let uv = slice_uv_rect_left_aligned(tex.size(), rect);
-        p.with_clip_rect(clip)
-            .image(tex.id(), rect, uv, Color32::WHITE);
-    } else {
-        p.with_clip_rect(clip).rect_filled(
+        paint_tex(tex.id(), slice_uv_rect_left_aligned(tex.size(), rect));
+    } else if radius <= 0.25 {
+        p.with_clip_rect(p.clip_rect().intersect(rect)).rect_filled(
             rect,
-            CornerRadius::same(2),
+            CornerRadius::ZERO,
+            crate::theme::to_color32(cover.primary_color()),
+        );
+    } else {
+        crate::squircle::paint_rounded_rect_filled(
+            &p.with_clip_rect(clip),
+            rect,
+            radii,
             crate::theme::to_color32(cover.primary_color()),
         );
     }

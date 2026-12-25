@@ -299,6 +299,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     app.view.modal_open_seq = app.view.modal_open_seq.wrapping_add(1);
     crate::canvas::commit_pending_text(app);
     app.view.shape_insert_mode = false;
+    app.view.shape_quick_tap_insert = false;
     app.view.shape_drag_start = None;
     app.view.shape_drag_end = None;
     app.view.shape_drag_touch_id = None;
@@ -309,7 +310,6 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     app.view.text_insert_mode = false;
     app.view.text_style_open = false;
     app.view.toolbar_overflow_popover_open = false;
-    app.view.quick_shapes_popover_open = false;
     if target != ActiveModal::ConfirmDeleteNotebook {
         app.view.pending_delete_notebook = None;
     }

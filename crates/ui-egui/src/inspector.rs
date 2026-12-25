@@ -250,8 +250,14 @@ fn draw_pointer_size_slider(
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
     let track_rect = Rect::from_min_max(
-        pos2(rect.left() + 5.0, rect.center().y - POINTER_SLIDER_TRACK_H * 0.5),
-        pos2(rect.right() - 5.0, rect.center().y + POINTER_SLIDER_TRACK_H * 0.5),
+        pos2(
+            rect.left() + 5.0,
+            rect.center().y - POINTER_SLIDER_TRACK_H * 0.5,
+        ),
+        pos2(
+            rect.right() - 5.0,
+            rect.center().y + POINTER_SLIDER_TRACK_H * 0.5,
+        ),
     );
     let cap_pad = POINTER_SLIDER_TRACK_H * 0.5;
     let travel_min_x = track_rect.left() + cap_pad;
@@ -332,7 +338,12 @@ fn draw_pointer_size_slider(
             cr,
             fill_color,
         );
-        p.rect_stroke(track_rect, cr, Stroke::new(1.0, track_border), StrokeKind::Inside);
+        p.rect_stroke(
+            track_rect,
+            cr,
+            Stroke::new(1.0, track_border),
+            StrokeKind::Inside,
+        );
 
         let thumb_r = crate::motion::lerp_f32(
             POINTER_SLIDER_THUMB_R,
@@ -457,7 +468,8 @@ fn draw_pointer_style_tile(
 
 fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let current_style = app.session.prefs.pen_pointer_style;
-    let current_scale = UserStudioConfig::sanitize_pen_pointer_scale(app.session.prefs.pen_pointer_scale);
+    let current_scale =
+        UserStudioConfig::sanitize_pen_pointer_scale(app.session.prefs.pen_pointer_scale);
     let preview_scale = pointer_preview_scale(current_scale);
     let custom_active = current_style.uses_custom_canvas_pointer();
     let is_customized = current_style != PenPointerStyle::default()
@@ -2709,7 +2721,8 @@ pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     }
     let tab_opacity = app.view.motion.settings_tab.opacity();
 
-    let settings_scroll_id = ui.make_persistent_id(egui::IdSalt::new("papercraft_inspector_settings_scroll"));
+    let settings_scroll_id =
+        ui.make_persistent_id(egui::IdSalt::new("papercraft_inspector_settings_scroll"));
     let pending_scroll_y = crate::scrollbar::take_pending_offset(ui.ctx(), settings_scroll_id);
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("papercraft_inspector_settings_scroll")
@@ -3082,7 +3095,7 @@ mod auto_contrast_ui_tests {
         app: &mut PaperCraftApp,
         shapes_inf: &[egui::epaint::ClippedShape],
         time_s: &mut f64,
-    ) {
+    ) -> Vec<egui::epaint::ClippedShape> {
         let starter_names: Vec<String> = papercraft_doc::starter_infinite_theme_presets()
             .into_iter()
             .map(|p| p.name)
@@ -3098,6 +3111,22 @@ mod auto_contrast_ui_tests {
                 "Dracula",
                 "Solarized Light",
                 "Notion Light",
+                "Sakura Breeze",
+                "Peach Sorbet",
+                "Honey Butter",
+                "Mint Cream",
+                "Lilac Cloud",
+                "Matcha Studio",
+                "Terracotta",
+                "Berry Blossom",
+                "Twilight Indigo",
+                "Synthwave",
+                "Emerald Canopy",
+                "Sunset Ember",
+                "Berry Pop",
+                "Lagoon Teal",
+                "Espresso Gold",
+                "Cyber Lime",
             ]
         );
         let orange_row_r = find_text_rect_in_shapes(shapes_inf, "Orange Dark")
@@ -3106,7 +3135,7 @@ mod auto_contrast_ui_tests {
         assert!(find_text_rect_in_shapes(shapes_inf, "Discord Dark").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Spotify Dark").is_some());
 
-        // Scroll the fixed System Themes list down to reveal bottom palettes too.
+        // Scroll the fixed System Themes list down to reveal mid palettes and new colorful themes.
         let mut scroll_in = base_input();
         scroll_in
             .events
@@ -3126,6 +3155,52 @@ mod auto_contrast_ui_tests {
                 "curated starter preset `{lower}` should be visible after scrolling"
             );
         }
+        let scroll_anchor = orange_row_r.center();
+        let mut shapes_bottom = shapes_scrolled.clone();
+        for _ in 0..8 {
+            if find_text_rect_in_shapes(&shapes_bottom, "Cyber Lime").is_some() {
+                break;
+            }
+            let mut scroll_more = base_input();
+            scroll_more
+                .events
+                .push(egui::Event::PointerMoved(scroll_anchor));
+            scroll_more.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -240.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = run_editor_frame(ctx, app, scroll_more, time_s);
+            shapes_bottom = run_editor_frame(ctx, app, base_input(), time_s);
+        }
+        for colorful in ["Espresso Gold", "Cyber Lime"] {
+            assert!(
+                find_text_rect_in_shapes(&shapes_bottom, colorful).is_some(),
+                "colorful starter preset `{colorful}` should be visible after scrolling to bottom"
+            );
+        }
+        // Scroll back to the top so subsequent assertions start from row 0.
+        let mut shapes_after = shapes_bottom.clone();
+        for _ in 0..10 {
+            if find_text_rect_in_shapes(&shapes_after, "Orange Dark").is_some() {
+                break;
+            }
+            let mut scroll_back = base_input();
+            scroll_back
+                .events
+                .push(egui::Event::PointerMoved(scroll_anchor));
+            scroll_back.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 240.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = run_editor_frame(ctx, app, scroll_back, time_s);
+            shapes_after = run_editor_frame(ctx, app, base_input(), time_s);
+        }
         for removed in [
             "GitHub Dark",
             "Catppuccin Mocha",
@@ -3140,10 +3215,12 @@ mod auto_contrast_ui_tests {
         ] {
             assert!(
                 find_text_rect_in_shapes(shapes_inf, removed).is_none()
-                    && find_text_rect_in_shapes(&shapes_scrolled, removed).is_none(),
+                    && find_text_rect_in_shapes(&shapes_scrolled, removed).is_none()
+                    && find_text_rect_in_shapes(&shapes_bottom, removed).is_none(),
                 "removed starter preset `{removed}` must not appear"
             );
         }
+        shapes_after
     }
 
     fn assert_infinite_sidebar_opens_preset_modal(
@@ -3184,9 +3261,9 @@ mod auto_contrast_ui_tests {
         assert!(find_text_rect_in_shapes(&shapes_inf, "Theme Presets").is_some());
         assert!(find_text_rect_in_shapes(&shapes_inf, "System Themes").is_some());
         assert!(find_text_rect_in_shapes(&shapes_inf, "Surface tint").is_none());
-        let my_presets_tab_r = find_text_rect_in_shapes(&shapes_inf, "My Presets")
+        let shapes_after = assert_curated_starter_list_renders(ctx, app, &shapes_inf, time_s);
+        let my_presets_tab_r = find_text_rect_in_shapes(&shapes_after, "My Presets")
             .expect("My Presets switch tab inside Infinite sidebar");
-        assert_curated_starter_list_renders(ctx, app, &shapes_inf, time_s);
 
         // Switching to My Presets starts empty with guidance, while Starter Presets remain read-only.
         let shapes_my_empty = click_at(ctx, app, my_presets_tab_r.center(), time_s);
@@ -4032,17 +4109,15 @@ mod tests {
             auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_custom, "Stylus shortcuts")
                 .expect("Stylus shortcuts header");
         let reset_pos = {
-            fn find_after_y(
-                shape: &egui::Shape,
-                needle: &str,
-                min_y: f32,
-            ) -> Option<egui::Pos2> {
+            fn find_after_y(shape: &egui::Shape, needle: &str, min_y: f32) -> Option<egui::Pos2> {
                 match shape {
                     egui::Shape::Text(t) if t.galley.text() == needle => {
                         let rect = t.galley.rect.translate(t.pos.to_vec2());
                         (rect.center().y > min_y).then_some(rect.center())
                     }
-                    egui::Shape::Vec(list) => list.iter().find_map(|s| find_after_y(s, needle, min_y)),
+                    egui::Shape::Vec(list) => {
+                        list.iter().find_map(|s| find_after_y(s, needle, min_y))
+                    }
                     _ => None,
                 }
             }
@@ -4293,7 +4368,8 @@ mod tests {
         );
         let slider_y = size_label_rect.bottom() + 14.0;
         let slider_right_x = size_label_rect.left() + 260.0;
-        let shapes_resized = click_tall(&ctx, &mut app, pos2(slider_right_x, slider_y), &mut time_s);
+        let shapes_resized =
+            click_tall(&ctx, &mut app, pos2(slider_right_x, slider_y), &mut time_s);
         assert!(
             app.session.prefs.pen_pointer_scale > 1.2,
             "clicking right half of pointer size slider should increase scale, got {}",
@@ -4301,11 +4377,9 @@ mod tests {
         );
 
         // Reset restores default style (NibRing), size (100%), and hide-while-writing (false).
-        let reset_rect = auto_contrast_ui_tests::find_exact_text_rect_in_shapes(
-            &shapes_resized,
-            "Reset",
-        )
-        .expect("Reset button inside Canvas Pointer card");
+        let reset_rect =
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_resized, "Reset")
+                .expect("Reset button inside Canvas Pointer card");
         let _ = click_tall(&ctx, &mut app, reset_rect.center(), &mut time_s);
         assert_eq!(
             app.session.prefs.pen_pointer_style,

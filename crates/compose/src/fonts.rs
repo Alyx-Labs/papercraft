@@ -13,8 +13,32 @@ use resvg::usvg::fontdb;
 pub const MAX_SYSTEM_FONT_BYTES: u64 = 32 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FILE_BYTES_CACHE_ENTRIES: usize = 64;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_FILE_BYTES_CACHE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FONTDUE_CACHE_ENTRIES: usize = 64;
 const MAX_PREVIEW_CHARS: usize = 64;
+
+type FontdueCacheMap = HashMap<(String, bool, bool), (u64, Option<Arc<fontdue::Font>>)>;
+
+struct SystemFontCatalogIndex {
+    list: Arc<[SystemFontFamilyInfo]>,
+    by_lower: HashMap<String, usize>,
+}
+
+impl SystemFontCatalogIndex {
+    fn from_list(list: Arc<[SystemFontFamilyInfo]>) -> Self {
+        let mut by_lower = HashMap::with_capacity(list.len());
+        for (idx, info) in list.iter().enumerate() {
+            by_lower.insert(info.name.to_ascii_lowercase(), idx);
+        }
+        Self { list, by_lower }
+    }
+
+    fn get_by_family(&self, clean: &str) -> Option<&SystemFontFamilyInfo> {
+        let idx = *self.by_lower.get(&clean.to_ascii_lowercase())?;
+        self.list.get(idx)
+    }
+}
 
 /// Summary metadata for one installed system font family.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,18 +123,46 @@ fn should_skip_family_name(name: &str) -> bool {
     name.starts_with('.') || name.starts_with('@')
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn catalog_index_cell() -> &'static OnceLock<SystemFontCatalogIndex> {
+    static CATALOG_INDEX: OnceLock<SystemFontCatalogIndex> = OnceLock::new();
+    &CATALOG_INDEX
+}
+
+fn catalog_index() -> &'static SystemFontCatalogIndex {
+    #[cfg(target_arch = "wasm32")]
+    {
+        static EMPTY: OnceLock<SystemFontCatalogIndex> = OnceLock::new();
+        EMPTY.get_or_init(|| SystemFontCatalogIndex::from_list(Arc::from([])))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        catalog_index_cell()
+            .get_or_init(|| SystemFontCatalogIndex::from_list(build_system_font_catalog()))
+    }
+}
+
+/// Returns the cached OS system font catalog if it has already been scanned, without blocking.
+///
+/// Returns `Some(empty)` immediately on WebAssembly where OS font enumeration is unavailable.
+#[must_use]
+pub fn try_cached_system_font_families() -> Option<Arc<[SystemFontFamilyInfo]>> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(Arc::from([]))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        catalog_index_cell().get().map(|idx| Arc::clone(&idx.list))
+    }
+}
+
 /// Lists all discovered OS system font families sorted alphabetically (case-insensitive).
 ///
 /// Returns an empty slice on WebAssembly where direct OS font enumeration is unavailable.
 #[must_use]
 pub fn list_system_font_families() -> Arc<[SystemFontFamilyInfo]> {
-    static CATALOG: OnceLock<Arc<[SystemFontFamilyInfo]>> = OnceLock::new();
-    Arc::clone(CATALOG.get_or_init(build_system_font_catalog))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn build_system_font_catalog() -> Arc<[SystemFontFamilyInfo]> {
-    Arc::from([])
+    Arc::clone(&catalog_index().list)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -163,26 +215,68 @@ pub fn system_font_exists(family: &str) -> bool {
     let Some(clean) = sanitize_font_family_name(family) else {
         return false;
     };
-    list_system_font_families()
-        .iter()
-        .any(|info| info.name.eq_ignore_ascii_case(&clean))
+    catalog_index().get_by_family(&clean).is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FontBytesCache {
+    entries: HashMap<PathBuf, (u64, Arc<Vec<u8>>)>,
+    total_bytes: usize,
+    seq: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FontBytesCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            seq: 0,
+        }
+    }
+
+    fn get(&mut self, path: &PathBuf) -> Option<Arc<Vec<u8>>> {
+        let entry = self.entries.get_mut(path)?;
+        self.seq = self.seq.saturating_add(1);
+        entry.0 = self.seq;
+        Some(Arc::clone(&entry.1))
+    }
+
+    fn insert(&mut self, path: PathBuf, bytes: Arc<Vec<u8>>) {
+        let added = bytes.len();
+        if let Some((_, prev)) = self.entries.remove(&path) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= MAX_FILE_BYTES_CACHE_ENTRIES
+                || self.total_bytes.saturating_add(added) > MAX_FILE_BYTES_CACHE_TOTAL_BYTES)
+        {
+            let Some(old_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, removed)) = self.entries.remove(&old_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            }
+        }
+        self.seq = self.seq.saturating_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(added);
+        self.entries.insert(path, (self.seq, bytes));
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_font_file_bytes_cached(path: &PathBuf) -> Option<Arc<Vec<u8>>> {
-    type FontBytesCache = HashMap<PathBuf, (u64, Arc<Vec<u8>>)>;
     static CACHE: OnceLock<Mutex<FontBytesCache>> = OnceLock::new();
-    static SEQ: OnceLock<Mutex<u64>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let seq_lock = SEQ.get_or_init(|| Mutex::new(0));
-    if let Ok(mut map) = cache.lock()
-        && let Some(entry) = map.get_mut(path)
+    let cache = CACHE.get_or_init(|| Mutex::new(FontBytesCache::new()));
+    if let Ok(mut guard) = cache.lock()
+        && let Some(bytes) = guard.get(path)
     {
-        if let Ok(mut seq) = seq_lock.lock() {
-            *seq = seq.saturating_add(1);
-            entry.0 = *seq;
-        }
-        return Some(Arc::clone(&entry.1));
+        return Some(bytes);
     }
 
     let metadata = std::fs::metadata(path).ok()?;
@@ -191,24 +285,8 @@ fn read_font_file_bytes_cached(path: &PathBuf) -> Option<Arc<Vec<u8>>> {
     }
     let bytes = Arc::new(std::fs::read(path).ok()?);
 
-    if let Ok(mut map) = cache.lock() {
-        if !map.contains_key(path) && map.len() >= MAX_FILE_BYTES_CACHE_ENTRIES {
-            let evict_key = map
-                .iter()
-                .min_by_key(|(_, (used, _))| *used)
-                .map(|(k, _)| k.clone());
-            if let Some(old_key) = evict_key {
-                map.remove(&old_key);
-            }
-        }
-        let next_seq = seq_lock
-            .lock()
-            .map(|mut s| {
-                *s = s.saturating_add(1);
-                *s
-            })
-            .unwrap_or(0);
-        map.insert(path.clone(), (next_seq, Arc::clone(&bytes)));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(path.clone(), Arc::clone(&bytes));
     }
     Some(bytes)
 }
@@ -216,10 +294,7 @@ fn read_font_file_bytes_cached(path: &PathBuf) -> Option<Arc<Vec<u8>>> {
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_canonical_system_family(db: &fontdb::Database, family: &str) -> Option<String> {
     let clean = sanitize_font_family_name(family)?;
-    if let Some(info) = list_system_font_families()
-        .iter()
-        .find(|info| info.name.eq_ignore_ascii_case(&clean))
-    {
+    if let Some(info) = catalog_index().get_by_family(&clean) {
         return Some(info.name.clone());
     }
     for face in db.faces() {
@@ -292,9 +367,8 @@ fn is_distinct_face(base: &SystemFontFaceData, candidate: &SystemFontFaceData) -
 pub fn load_system_font_family_variants(family: &str) -> Option<SystemFontFamilyVariants> {
     let regular = load_system_font_face(family, false, false)?;
     let canonical_name = regular.family.clone();
-    let monospaced = list_system_font_families()
-        .iter()
-        .find(|info| info.name.eq_ignore_ascii_case(&canonical_name))
+    let monospaced = catalog_index()
+        .get_by_family(&canonical_name)
         .is_some_and(|info| info.monospaced);
     let bold = load_system_font_face(&canonical_name, true, false)
         .filter(|face| is_distinct_face(&regular, face));
@@ -315,6 +389,26 @@ pub fn load_system_font_family_variants(family: &str) -> Option<SystemFontFamily
     })
 }
 
+fn fontdue_cache() -> (&'static Mutex<FontdueCacheMap>, &'static Mutex<u64>) {
+    static CACHE: OnceLock<Mutex<FontdueCacheMap>> = OnceLock::new();
+    static SEQ: OnceLock<Mutex<u64>> = OnceLock::new();
+    (
+        CACHE.get_or_init(|| Mutex::new(HashMap::new())),
+        SEQ.get_or_init(|| Mutex::new(0)),
+    )
+}
+
+fn peek_cached_fontdue_font(
+    clean: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<Option<Arc<fontdue::Font>>> {
+    let key = (clean.to_ascii_lowercase(), bold, italic);
+    let (cache, _) = fontdue_cache();
+    let map = cache.lock().ok()?;
+    map.get(&key).map(|(_, font)| font.clone())
+}
+
 /// Resolves and caches a `fontdue::Font` for an installed system font family.
 ///
 /// Returns `None` when `font_family` is `None`, missing on this device, or unparseable,
@@ -324,14 +418,9 @@ pub(crate) fn resolve_fontdue_font(
     bold: bool,
     italic: bool,
 ) -> Option<Arc<fontdue::Font>> {
-    type CacheMap = HashMap<(String, bool, bool), (u64, Option<Arc<fontdue::Font>>)>;
-    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
-    static SEQ: OnceLock<Mutex<u64>> = OnceLock::new();
-
     let clean = font_family.and_then(sanitize_font_family_name)?;
     let key = (clean.to_ascii_lowercase(), bold, italic);
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let seq_lock = SEQ.get_or_init(|| Mutex::new(0));
+    let (cache, seq_lock) = fontdue_cache();
     if let Ok(mut map) = cache.lock()
         && let Some(entry) = map.get_mut(&key)
     {
@@ -484,7 +573,20 @@ pub fn rasterize_font_preview_alpha(
     let size = font_size_px.clamp(8.0, 96.0);
     let max_w = max_width_px.clamp(16, 1024);
     let height = height_px.clamp(12, 128);
-    let font = resolve_fontdue_font(Some(family), false, false)?;
+    let clean_family = sanitize_font_family_name(family)?;
+    let font = match peek_cached_fontdue_font(&clean_family, false, false) {
+        Some(Some(cached)) => cached,
+        Some(None) => return None,
+        None => {
+            let face = load_system_font_face(&clean_family, false, false)?;
+            let settings = fontdue::FontSettings {
+                collection_index: face.face_index,
+                scale: size,
+                ..fontdue::FontSettings::default()
+            };
+            Arc::new(fontdue::Font::from_bytes(face.bytes.as_slice(), settings).ok()?)
+        }
+    };
 
     let mut glyphs = Vec::new();
     let mut pen_x = 0.0_f32;

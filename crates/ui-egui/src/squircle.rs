@@ -14,6 +14,9 @@
 
 use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Shape, Stroke, pos2};
 
+/// Subtle rounded corner radius (in logical points) shared by miniature page previews.
+pub(crate) const PAGE_PREVIEW_CORNER_RADIUS: f32 = 4.0;
+
 /// Normalized straight-edge tangent reach of Apple's iOS continuous corner curve.
 const APPLE_CORNER_EXTENT: f32 = 1.528_664_8;
 
@@ -289,6 +292,405 @@ pub(crate) fn paint_squircle_corners_filled(
     fill: Color32,
 ) {
     paint_squircle_corners(painter, rect, radii, fill, Stroke::NONE);
+}
+
+/// Generates a strictly convex, clockwise-wound polygon approximating a circular rounded
+/// rectangle with independent corner radii `[nw, ne, se, sw]`.
+#[must_use]
+pub(crate) fn rounded_rect_points_per_corner(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+    if !rect.is_positive() || !rect.width().is_finite() || !rect.height().is_finite() {
+        return Vec::new();
+    }
+    let w = rect.width();
+    let h = rect.height();
+    let mut r = radii.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let mut scale = 1.0_f32;
+    for (sum, edge) in [
+        (r[0] + r[1], w),
+        (r[2] + r[3], w),
+        (r[1] + r[2], h),
+        (r[3] + r[0], h),
+    ] {
+        if sum > edge && sum > 0.0 {
+            scale = scale.min(edge / sum);
+        }
+    }
+    for rv in &mut r {
+        *rv *= scale;
+    }
+
+    let [r_nw, r_ne, r_se, r_sw] = r;
+    let mut points = Vec::with_capacity(32);
+    let left = rect.left();
+    let right = rect.right();
+    let top = rect.top();
+    let bottom = rect.bottom();
+
+    let push_arc = |pts: &mut Vec<Pos2>, center: Pos2, rad: f32, start_angle: f32| {
+        if rad <= 0.25 {
+            push_dedup(pts, center);
+            return;
+        }
+        let segs = (rad * 1.5).ceil().clamp(4.0, 10.0) as usize;
+        for step in 0..=segs {
+            let t = step as f32 / segs as f32;
+            let angle = start_angle + t * std::f32::consts::FRAC_PI_2;
+            push_dedup(
+                pts,
+                pos2(center.x + rad * angle.cos(), center.y + rad * angle.sin()),
+            );
+        }
+    };
+
+    // Clockwise in screen space (+Y down): NE -> SE -> SW -> NW.
+    push_arc(
+        &mut points,
+        pos2(right - r_ne, top + r_ne),
+        r_ne,
+        -std::f32::consts::FRAC_PI_2,
+    );
+    push_arc(&mut points, pos2(right - r_se, bottom - r_se), r_se, 0.0);
+    push_arc(
+        &mut points,
+        pos2(left + r_sw, bottom - r_sw),
+        r_sw,
+        std::f32::consts::FRAC_PI_2,
+    );
+    push_arc(
+        &mut points,
+        pos2(left + r_nw, top + r_nw),
+        r_nw,
+        std::f32::consts::PI,
+    );
+
+    if let (Some(&first), Some(&last)) = (points.first(), points.last()) {
+        let dx = first.x - last.x;
+        let dy = first.y - last.y;
+        if dx * dx + dy * dy <= DEDUP_EPS_SQ {
+            points.pop();
+        }
+    }
+    points
+}
+
+/// Paints a filled circular rounded rectangle with independent corner radii `[nw, ne, se, sw]`.
+pub(crate) fn paint_rounded_rect_filled(
+    painter: &egui::Painter,
+    rect: Rect,
+    radii: [f32; 4],
+    fill: Color32,
+) {
+    if fill == Color32::TRANSPARENT || !rect.is_positive() {
+        return;
+    }
+    let points = rounded_rect_points_per_corner(rect, radii);
+    if points.len() >= 3 {
+        painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
+    }
+}
+
+/// Paints an inside-aligned circular rounded-rectangle border matching
+/// [`rounded_rect_points_per_corner`].
+pub(crate) fn paint_rounded_rect_border(
+    painter: &egui::Painter,
+    rect: Rect,
+    radii: [f32; 4],
+    stroke: Stroke,
+) {
+    if !has_visible_stroke(stroke) || !rect.is_positive() {
+        return;
+    }
+    let half = stroke.width * 0.5;
+    let inset = rect.shrink(half);
+    let (geom_rect, geom_radii) = if inset.is_positive() {
+        (inset, radii.map(|r| (r - half).max(0.0)))
+    } else {
+        (rect, radii)
+    };
+    let points = rounded_rect_points_per_corner(geom_rect, geom_radii);
+    if points.len() >= 3 {
+        painter.add(Shape::convex_polygon(points, Color32::TRANSPARENT, stroke));
+    }
+}
+
+#[inline]
+fn lerp_uv(a: Pos2, b: Pos2, t: f32) -> Pos2 {
+    pos2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+#[inline]
+fn rect_uv_at(rect: Rect, uvs: [Pos2; 4], pt: Pos2) -> Pos2 {
+    let w = rect.width().max(1e-5);
+    let h = rect.height().max(1e-5);
+    let tx = ((pt.x - rect.left()) / w).clamp(0.0, 1.0);
+    let ty = ((pt.y - rect.top()) / h).clamp(0.0, 1.0);
+    let top_uv = lerp_uv(uvs[0], uvs[1], tx);
+    let bot_uv = lerp_uv(uvs[3], uvs[2], tx);
+    lerp_uv(top_uv, bot_uv, ty)
+}
+
+#[inline]
+fn normalized_outward_normal(a: Pos2, b: Pos2) -> egui::Vec2 {
+    // In screen space (+Y down) for clockwise edge a -> b, outward normal is (dy, -dx).
+    let d = b - a;
+    let len = d.length();
+    if len <= 1e-5 {
+        egui::Vec2::ZERO
+    } else {
+        egui::vec2(d.y / len, -d.x / len)
+    }
+}
+
+/// Paints a textured axis-aligned rectangle clipped to circular corner radii `[nw, ne, se, sw]`
+/// with a premultiplied-alpha feather skirt so curved corners stay anti-aliased even without an
+/// opaque border. Unrounded quads (`radii <= 0.25`) emit a plain 4-vertex quad with zero overhead.
+pub(crate) fn paint_rounded_textured_quad(
+    painter: &egui::Painter,
+    rect: Rect,
+    tex_id: egui::TextureId,
+    uvs: [Pos2; 4],
+    radii: [f32; 4],
+) {
+    if !rect.is_positive() || !rect.width().is_finite() || !rect.height().is_finite() {
+        return;
+    }
+    if radii.iter().all(|&r| !r.is_finite() || r <= 0.25) {
+        let corners = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+        let mut mesh = egui::Mesh::with_texture(tex_id);
+        for (pos, uv) in corners.into_iter().zip(uvs) {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv,
+                color: Color32::WHITE,
+            });
+        }
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        painter.with_clip_rect(rect).add(Shape::mesh(mesh));
+        return;
+    }
+
+    let pts = rounded_rect_points_per_corner(rect, radii);
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+
+    let mut mesh = egui::Mesh::with_texture(tex_id);
+    mesh.vertices.reserve(1 + n * 2);
+    mesh.indices.reserve(n * 9);
+
+    let center = rect.center();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: rect_uv_at(rect, uvs, center),
+        color: Color32::WHITE,
+    });
+    for &pt in &pts {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: pt,
+            uv: rect_uv_at(rect, uvs, pt),
+            color: Color32::WHITE,
+        });
+    }
+    for i in 0..n {
+        let a = 1 + i as u32;
+        let b = 1 + ((i + 1) % n) as u32;
+        mesh.indices.extend_from_slice(&[0, a, b]);
+    }
+
+    // Clamp flush sharp edges (e.g. slice seams with [0, 0] radii) so adjacent slices never gap.
+    let top_flush = radii[0] <= 0.25 && radii[1] <= 0.25;
+    let bottom_flush = radii[2] <= 0.25 && radii[3] <= 0.25;
+    let left_flush = radii[0] <= 0.25 && radii[3] <= 0.25;
+    let right_flush = radii[1] <= 0.25 && radii[2] <= 0.25;
+    let feather = 0.5_f32;
+    let outer_rect = Rect::from_min_max(
+        pos2(
+            rect.left() - if left_flush { 0.0 } else { feather },
+            rect.top() - if top_flush { 0.0 } else { feather },
+        ),
+        pos2(
+            rect.right() + if right_flush { 0.0 } else { feather },
+            rect.bottom() + if bottom_flush { 0.0 } else { feather },
+        ),
+    );
+
+    let outer_base = 1 + n as u32;
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let curr = pts[i];
+        let next = pts[(i + 1) % n];
+        let n_avg = normalized_outward_normal(prev, curr) + normalized_outward_normal(curr, next);
+        let dir = if n_avg.length_sq() > 1e-6 {
+            n_avg.normalized()
+        } else {
+            egui::Vec2::ZERO
+        };
+        let outer_pos = pos2(
+            (curr.x + dir.x * feather).clamp(outer_rect.left(), outer_rect.right()),
+            (curr.y + dir.y * feather).clamp(outer_rect.top(), outer_rect.bottom()),
+        );
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: outer_pos,
+            uv: rect_uv_at(rect, uvs, curr),
+            color: Color32::TRANSPARENT,
+        });
+    }
+    for i in 0..n {
+        let next_i = (i + 1) % n;
+        let i0 = 1 + i as u32;
+        let i1 = 1 + next_i as u32;
+        let o0 = outer_base + i as u32;
+        let o1 = outer_base + next_i as u32;
+        mesh.indices.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
+    }
+
+    painter
+        .with_clip_rect(painter.clip_rect().intersect(outer_rect))
+        .add(Shape::mesh(mesh));
+}
+
+/// Target rounded rectangle used by [`paint_clipped_textured_quad`].
+pub(crate) struct RoundedClipRect {
+    pub rect: Rect,
+    pub radii: [f32; 4],
+}
+
+fn quad_enters_rounded_corners(clip: &RoundedClipRect, corners: [Pos2; 4]) -> bool {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for pt in corners {
+        min_x = min_x.min(pt.x);
+        min_y = min_y.min(pt.y);
+        max_x = max_x.max(pt.x);
+        max_y = max_y.max(pt.y);
+    }
+    let bbox = Rect::from_min_max(pos2(min_x, min_y), pos2(max_x, max_y));
+    let [nw, ne, se, sw] = clip.radii;
+    let r = clip.rect;
+    let corner_boxes = [
+        (nw, Rect::from_min_size(r.left_top(), egui::Vec2::splat(nw))),
+        (
+            ne,
+            Rect::from_min_max(pos2(r.right() - ne, r.top()), pos2(r.right(), r.top() + ne)),
+        ),
+        (
+            se,
+            Rect::from_min_max(
+                pos2(r.right() - se, r.bottom() - se),
+                pos2(r.right(), r.bottom()),
+            ),
+        ),
+        (
+            sw,
+            Rect::from_min_max(
+                pos2(r.left(), r.bottom() - sw),
+                pos2(r.left() + sw, r.bottom()),
+            ),
+        ),
+    ];
+    corner_boxes
+        .into_iter()
+        .any(|(rad, cbox)| rad > 0.25 && bbox.intersects(cbox))
+}
+
+fn clip_poly_half_plane(poly: &[(Pos2, Pos2)], edge_a: Pos2, edge_b: Pos2) -> Vec<(Pos2, Pos2)> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let ab = edge_b - edge_a;
+    // Clockwise polygon in screen space (+Y down): interior side satisfies cross(ab, p - a) >= 0.
+    let signed_dist = |p: Pos2| ab.x * (p.y - edge_a.y) - ab.y * (p.x - edge_a.x);
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let mut prev = poly[poly.len() - 1];
+    let mut prev_d = signed_dist(prev.0);
+    for &curr in poly {
+        let curr_d = signed_dist(curr.0);
+        let prev_in = prev_d >= -1e-4;
+        let curr_in = curr_d >= -1e-4;
+        if curr_in != prev_in {
+            let denom = prev_d - curr_d;
+            if denom.abs() > 1e-6 {
+                let t = (prev_d / denom).clamp(0.0, 1.0);
+                out.push((
+                    pos2(
+                        prev.0.x + (curr.0.x - prev.0.x) * t,
+                        prev.0.y + (curr.0.y - prev.0.y) * t,
+                    ),
+                    lerp_uv(prev.1, curr.1, t),
+                ));
+            }
+        }
+        if curr_in {
+            out.push(curr);
+        }
+        prev = curr;
+        prev_d = curr_d;
+    }
+    out
+}
+
+/// Paints an arbitrarily oriented textured quad clipped cleanly to a circular rounded rectangle.
+pub(crate) fn paint_clipped_textured_quad(
+    painter: &egui::Painter,
+    clip: &RoundedClipRect,
+    tex_id: egui::TextureId,
+    corners: [Pos2; 4],
+) {
+    if !clip.rect.is_positive() {
+        return;
+    }
+    if clip.radii.iter().all(|&r| !r.is_finite() || r <= 0.25)
+        || !quad_enters_rounded_corners(clip, corners)
+    {
+        crate::canvas::paint_textured_image_quad(
+            &painter.with_clip_rect(clip.rect),
+            tex_id,
+            corners,
+        );
+        return;
+    }
+    let clip_poly = rounded_rect_points_per_corner(clip.rect, clip.radii);
+    if clip_poly.len() < 3 {
+        return;
+    }
+    let mut poly = vec![
+        (corners[0], pos2(0.0, 0.0)),
+        (corners[1], pos2(1.0, 0.0)),
+        (corners[2], pos2(1.0, 1.0)),
+        (corners[3], pos2(0.0, 1.0)),
+    ];
+    for i in 0..clip_poly.len() {
+        let a = clip_poly[i];
+        let b = clip_poly[(i + 1) % clip_poly.len()];
+        poly = clip_poly_half_plane(&poly, a, b);
+        if poly.len() < 3 {
+            return;
+        }
+    }
+    let mut mesh = egui::Mesh::with_texture(tex_id);
+    mesh.vertices.reserve(poly.len());
+    mesh.indices.reserve((poly.len() - 2) * 3);
+    for (pos, uv) in poly {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: Color32::WHITE,
+        });
+    }
+    for i in 1..(mesh.vertices.len() as u32 - 1) {
+        mesh.indices.extend_from_slice(&[0, i, i + 1]);
+    }
+    painter
+        .with_clip_rect(painter.clip_rect().intersect(clip.rect))
+        .add(Shape::mesh(mesh));
 }
 
 /// Paints a filled and inside-stroked continuous-corner squircle with independent corner radii
@@ -730,6 +1132,156 @@ mod tests {
                 inner_rects[idx].top(),
                 inner_rects[0].top()
             );
+        }
+    }
+
+    #[test]
+    fn rounded_rect_points_per_corner_stays_convex_clockwise_and_bounded() {
+        let rect = Rect::from_min_size(pos2(10.0, 12.0), Vec2::new(80.0, 108.0));
+        for (label, radii) in [
+            ("uniform_4", [4.0; 4]),
+            ("top_slice", [4.0, 4.0, 0.0, 0.0]),
+            ("bottom_slice", [0.0, 0.0, 4.0, 4.0]),
+            ("right_cover", [0.0, 8.0, 8.0, 0.0]),
+            ("oversized_clamped", [999.0, 999.0, 999.0, 999.0]),
+        ] {
+            let pts = rounded_rect_points_per_corner(rect, radii);
+            assert!(pts.len() >= 4, "{label}: expected valid polygon");
+            let mut area2 = 0.0_f32;
+            for i in 0..pts.len() {
+                let a = pts[i];
+                let b = pts[(i + 1) % pts.len()];
+                let c = pts[(i + 2) % pts.len()];
+                let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+                assert!(
+                    cross >= -1e-4,
+                    "{label}: non-convex turn ({cross}) at vertex {i}"
+                );
+                area2 += a.x * b.y - b.x * a.y;
+                assert!(
+                    a.x >= rect.left() - 1e-4
+                        && a.x <= rect.right() + 1e-4
+                        && a.y >= rect.top() - 1e-4
+                        && a.y <= rect.bottom() + 1e-4,
+                    "{label}: vertex {a:?} escaped rect {rect:?}"
+                );
+            }
+            assert!(area2 > 0.0, "{label}: expected clockwise winding");
+        }
+        assert!(rounded_rect_points_per_corner(Rect::NOTHING, [4.0; 4]).is_empty());
+        assert!(
+            rounded_rect_points_per_corner(
+                Rect::from_min_size(pos2(f32::NAN, 0.0), Vec2::new(10.0, 10.0)),
+                [4.0; 4]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn rounded_textured_quad_clips_corners_and_preserves_unrounded_fast_path() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(20.0, 20.0), Vec2::new(80.0, 100.0));
+        let uvs = [
+            pos2(0.0, 0.0),
+            pos2(1.0, 0.0),
+            pos2(1.0, 1.0),
+            pos2(0.0, 1.0),
+        ];
+
+        // Unrounded path emits the plain 4-vertex quad with zero feather overhead.
+        let out_sharp = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_rounded_textured_quad(
+                ui.painter(),
+                rect,
+                egui::TextureId::Managed(0),
+                uvs,
+                [0.0; 4],
+            );
+        });
+        let sharp_mesh = out_sharp
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("sharp mesh");
+        out_sharp.drop_without_applying_deltas();
+        assert_eq!(sharp_mesh.vertices.len(), 4);
+        assert_eq!(sharp_mesh.indices.len(), 6);
+
+        // Rounded top slice keeps opaque interior clipped off top corners and bottom seam flush.
+        let out_round = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_rounded_textured_quad(
+                ui.painter(),
+                rect,
+                egui::TextureId::Managed(0),
+                uvs,
+                [3.5, 3.5, 0.0, 0.0],
+            );
+        });
+        let round_mesh = out_round
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("rounded mesh");
+        out_round.drop_without_applying_deltas();
+        assert!(round_mesh.vertices.len() > 20);
+        for v in &round_mesh.vertices {
+            assert!(
+                v.pos.y <= rect.bottom() + 1e-4,
+                "flush bottom seam must not feather downward: {:?}",
+                v.pos
+            );
+            if v.color == Color32::WHITE {
+                let d_tl = (v.pos - rect.left_top()).length();
+                assert!(
+                    d_tl > 1.0,
+                    "opaque vertex must not occupy clipped top-left corner: {:?}",
+                    v.pos
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_textured_quad_trims_overlapping_corners_inside_rounded_sheet() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::new(60.0, 80.0));
+        let clip = RoundedClipRect {
+            rect,
+            radii: [6.0; 4],
+        };
+        let corners = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_clipped_textured_quad(ui.painter(), &clip, egui::TextureId::Managed(0), corners);
+        });
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("clipped mesh");
+        out.drop_without_applying_deltas();
+        assert!(mesh.vertices.len() > 16);
+        for v in &mesh.vertices {
+            assert!((v.pos - rect.left_top()).length() > 2.0);
+            assert!((v.pos - rect.right_top()).length() > 2.0);
+            assert!((v.pos - rect.right_bottom()).length() > 2.0);
+            assert!((v.pos - rect.left_bottom()).length() > 2.0);
+            assert!(v.uv.x >= -1e-4 && v.uv.x <= 1.0 + 1e-4);
+            assert!(v.uv.y >= -1e-4 && v.uv.y <= 1.0 + 1e-4);
         }
     }
 }

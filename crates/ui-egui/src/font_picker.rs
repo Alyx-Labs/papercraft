@@ -78,8 +78,72 @@ enum FontBrowserRow {
     Notice(&'static str),
 }
 
+/// Resolves the user's persisted default text font into `(fallback_builtin, optional_system_family)`.
+#[must_use]
+pub(crate) fn resolved_default_text_font(
+    prefs: &papercraft_doc::UserStudioConfig,
+    catalog: &crate::system_fonts::SystemFontCatalog,
+) -> (TextFont, Option<String>) {
+    match prefs.default_text_font.sanitized() {
+        TextFontChoice::BuiltIn(font) => (font, None),
+        TextFontChoice::System(name) => {
+            let fallback = if catalog.is_monospaced(&name) {
+                TextFont::Monospace
+            } else {
+                TextFont::Sans
+            };
+            (fallback, Some(name))
+        }
+    }
+}
+
+/// Applies the user's persisted default text font to the inline text draft state.
+pub(crate) fn apply_default_text_font_to_draft(app: &mut PaperCraftApp) {
+    let (fallback, family) =
+        resolved_default_text_font(&app.session.prefs, &app.system_fonts.catalog);
+    app.view.text_font_draft = fallback;
+    app.view.text_font_family_draft = family;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FontBrowserCacheKey {
+    query_lower: String,
+    catalog_ready_gen: u64,
+    catalog_loading: bool,
+    recents_snapshot_gen: u64,
+}
+
+/// Cached flat row model for the searchable font browser to avoid rebuilding every frame.
+#[derive(Default)]
+pub(crate) struct FontBrowserRowsCache {
+    key: Option<FontBrowserCacheKey>,
+    rows: Vec<FontBrowserRow>,
+    #[cfg(test)]
+    rebuild_count: usize,
+}
+
+fn ensure_browser_rows_cached(app: &mut PaperCraftApp, query_lower: &str) {
+    let next_key = FontBrowserCacheKey {
+        query_lower: query_lower.to_owned(),
+        catalog_ready_gen: app.system_fonts.catalog.ready_gen(),
+        catalog_loading: app.system_fonts.catalog.is_loading(),
+        recents_snapshot_gen: app.view.font_browser_recents_gen,
+    };
+    if app.font_browser_rows.key.as_ref() == Some(&next_key) {
+        return;
+    }
+    let rows = build_browser_rows(app, query_lower);
+    app.font_browser_rows.key = Some(next_key);
+    app.font_browser_rows.rows = rows;
+    #[cfg(test)]
+    {
+        app.font_browser_rows.rebuild_count = app.font_browser_rows.rebuild_count.saturating_add(1);
+    }
+}
+
 /// Applies a built-in or system font choice to either the active inline text draft
-/// or the currently selected committed text box, recording system fonts in Recents.
+/// or the currently selected committed text box, remembering it as the default for new text
+/// and recording system fonts in Recents.
 pub(crate) fn apply_font_choice_to_target(
     app: &mut PaperCraftApp,
     target: FontPickerTarget,
@@ -87,7 +151,12 @@ pub(crate) fn apply_font_choice_to_target(
     ctx: &egui::Context,
 ) {
     let (fallback, family) = match &choice {
-        TextFontChoice::BuiltIn(font) => (*font, None),
+        TextFontChoice::BuiltIn(font) => {
+            let _ = app
+                .session
+                .execute("text.setDefaultFont", &json!({ "font": font }));
+            (*font, None)
+        }
         TextFontChoice::System(raw) => {
             let Some(clean) = sanitize_font_family_name(raw) else {
                 return;
@@ -98,10 +167,11 @@ pub(crate) fn apply_font_choice_to_target(
             } else {
                 TextFont::Sans
             };
-            let _ = app
-                .session
-                .execute("text.recordRecentFont", &json!({ "font_family": clean }));
-            let _ = app.install_system_fonts_and_invalidate(ctx, std::slice::from_ref(&clean));
+            let _ = app.session.execute(
+                "text.setDefaultFont",
+                &json!({ "font_family": clean, "record_recent": true }),
+            );
+            app.request_system_fonts_async(ctx, std::slice::from_ref(&clean));
             ctx.request_repaint();
             (fallback, Some(clean))
         }
@@ -182,6 +252,8 @@ pub(crate) fn show_font_picker_trigger(
     target: FontPickerTarget,
     t: &Tokens,
 ) {
+    // Pre-warm the background OS font catalog so opening the picker is instant.
+    app.system_fonts.catalog.ensure_catalog_started(ui.ctx());
     let width = font_trigger_width(ui, label);
     let active = (app.view.font_popover_open || app.view.font_browser_open)
         && app.view.font_picker_target == target;
@@ -260,20 +332,39 @@ fn truncate_label_for_width(painter: &egui::Painter, label: &str, max_w: f32) ->
         return label.to_owned();
     }
     let ellipsis = "…";
-    let mut chars: Vec<char> = label.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let mut candidate: String = chars.iter().collect();
+    let chars: Vec<char> = label.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid == 0 {
+            lo = 1;
+            continue;
+        }
+        let mut candidate: String = chars.iter().take(mid).collect();
         candidate.push_str(ellipsis);
         let w = painter
-            .layout_no_wrap(candidate.clone(), font.clone(), Color32::WHITE)
+            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
             .size()
             .x;
         if w <= max_w {
-            return candidate;
+            best = mid;
+            lo = mid.saturating_add(1);
+        } else {
+            let Some(next_hi) = mid.checked_sub(1) else {
+                break;
+            };
+            hi = next_hi;
         }
     }
-    ellipsis.to_owned()
+    if best == 0 {
+        ellipsis.to_owned()
+    } else {
+        let mut out: String = chars.iter().take(best).collect();
+        out.push_str(ellipsis);
+        out
+    }
 }
 
 fn collect_quick_recent_system_fonts(
@@ -602,6 +693,7 @@ pub(crate) fn show_font_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         app.view.font_browser_anchor = app.view.font_popover_anchor;
         app.view.font_browser_search.clear();
         app.view.font_browser_recents_snapshot = app.session.prefs.recent_fonts.clone();
+        app.view.font_browser_recents_gen = app.view.font_browser_recents_gen.wrapping_add(1);
         app.view.font_browser_focus_search = !app.view.touch_ergonomics_active;
         app.system_fonts.catalog.ensure_catalog_started(&ctx);
         crate::mark_text_edit_programmatically_mutated(&ctx);
@@ -668,6 +760,7 @@ fn build_browser_rows(app: &PaperCraftApp, query_lower: &str) -> Vec<FontBrowser
     }
 
     let families = app.system_fonts.catalog.families();
+    let names_lower = app.system_fonts.catalog.names_lower();
     if families.is_empty() {
         rows.push(FontBrowserRow::Header("System Fonts"));
         let msg = if cfg!(target_arch = "wasm32") {
@@ -681,8 +774,15 @@ fn build_browser_rows(app: &PaperCraftApp, query_lower: &str) -> Vec<FontBrowser
 
     let filtered: Vec<&str> = families
         .iter()
-        .map(|f| f.name.as_str())
-        .filter(|name| matches_query(name))
+        .enumerate()
+        .filter(|(idx, f)| {
+            query_lower.is_empty()
+                || names_lower.get(*idx).map_or_else(
+                    || f.name.to_ascii_lowercase().contains(query_lower),
+                    |low| low.contains(query_lower),
+                )
+        })
+        .map(|(_, f)| f.name.as_str())
         .collect();
     if filtered.is_empty() {
         if builtins.is_empty() && recents.is_empty() {
@@ -858,8 +958,6 @@ pub(crate) fn show_font_browser_popover(app: &mut PaperCraftApp, ui: &mut egui::
     };
     let render_pos = pos2(pop_pos.x, pop_pos.y + pop_frame.settle_offset_y(settle_dir));
 
-    let query_lower = app.view.font_browser_search.trim().to_ascii_lowercase();
-    let rows = build_browser_rows(app, &query_lower);
     let mut close_clicked = false;
     let mut chosen: Option<TextFontChoice> = None;
 
@@ -898,7 +996,11 @@ pub(crate) fn show_font_browser_popover(app: &mut PaperCraftApp, ui: &mut egui::
                     render_browser_search_bar(app, ui, &t);
                     ui.add_space(10.0);
 
+                    let query_lower = app.view.font_browser_search.trim().to_ascii_lowercase();
+                    ensure_browser_rows_cached(app, &query_lower);
                     let scroll_h = ui.available_height().max(80.0);
+                    let rows = &app.font_browser_rows.rows;
+                    let previews = &mut app.system_fonts.previews;
                     egui::ScrollArea::vertical()
                         .id_salt("papercraft_font_browser_scroll")
                         .auto_shrink([false, false])
@@ -965,7 +1067,7 @@ pub(crate) fn show_font_browser_popover(app: &mut PaperCraftApp, ui: &mut egui::
                                                 installed: *installed,
                                                 pos: *pos,
                                             },
-                                            &mut app.system_fonts.previews,
+                                            previews,
                                             &t,
                                         );
                                         if resp.clicked() {
@@ -1151,5 +1253,83 @@ mod tests {
             app.session.doc.texts[0].font_family.as_deref(),
             Some("UninstalledSampleFontXYZ987")
         );
+    }
+
+    #[test]
+    fn selected_font_is_remembered_across_new_text_insertions_and_edits() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+
+        // Select Monospace in draft mode -> remembered in prefs.
+        apply_font_choice_to_target(
+            &mut app,
+            FontPickerTarget::Draft,
+            TextFontChoice::BuiltIn(TextFont::Monospace),
+            &ctx,
+        );
+        assert_eq!(
+            app.session.prefs.default_text_font,
+            TextFontChoice::BuiltIn(TextFont::Monospace)
+        );
+        assert_eq!(app.view.text_font_draft, TextFont::Monospace);
+        assert_eq!(app.view.text_font_family_draft, None);
+
+        // Editing an existing Sans text box temporarily shows Sans, and finishing restores Monospace.
+        app.session
+            .execute(
+                "text.insert",
+                &json!({ "text": "Old Sans note", "x": 40.0, "y": 40.0, "font": "Sans" }),
+            )
+            .expect("insert sans note");
+        let existing = app.session.doc.texts[0].clone();
+        crate::canvas::start_editing_text_item(&mut app, 0, &existing);
+        assert_eq!(app.view.text_font_draft, TextFont::Sans);
+        crate::canvas::clear_inline_text_editor_state(&mut app, true);
+        assert_eq!(app.view.text_font_draft, TextFont::Monospace);
+
+        // Toggling the Text tool uses the remembered default font instead of resetting to Sans.
+        crate::toolbar::toggle_text_insert_tool(&mut app);
+        assert!(app.view.text_insert_mode);
+        assert_eq!(app.view.text_font_draft, TextFont::Monospace);
+        assert_eq!(app.view.text_font_family_draft, None);
+
+        // Selecting a font for a committed text box also remembers it for subsequent new text.
+        apply_font_choice_to_target(
+            &mut app,
+            FontPickerTarget::SelectedText(0),
+            TextFontChoice::System("Georgia".to_string()),
+            &ctx,
+        );
+        assert_eq!(
+            app.session.prefs.default_text_font,
+            TextFontChoice::System("Georgia".to_string())
+        );
+        assert_eq!(
+            app.session.doc.texts[0].font_family.as_deref(),
+            Some("Georgia")
+        );
+        apply_default_text_font_to_draft(&mut app);
+        assert_eq!(app.view.text_font_family_draft.as_deref(), Some("Georgia"));
+    }
+
+    #[test]
+    fn browser_rows_cache_reuses_rows_until_query_or_recents_change() {
+        let mut app = PaperCraftApp::default();
+        ensure_browser_rows_cached(&mut app, "");
+        assert_eq!(app.font_browser_rows.rebuild_count, 1);
+
+        ensure_browser_rows_cached(&mut app, "");
+        assert_eq!(app.font_browser_rows.rebuild_count, 1);
+
+        ensure_browser_rows_cached(&mut app, "mono");
+        assert_eq!(app.font_browser_rows.rebuild_count, 2);
+
+        ensure_browser_rows_cached(&mut app, "mono");
+        assert_eq!(app.font_browser_rows.rebuild_count, 2);
+
+        app.view.font_browser_recents_gen = app.view.font_browser_recents_gen.wrapping_add(1);
+        ensure_browser_rows_cached(&mut app, "mono");
+        assert_eq!(app.font_browser_rows.rebuild_count, 3);
     }
 }

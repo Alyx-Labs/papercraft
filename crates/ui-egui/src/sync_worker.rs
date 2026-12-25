@@ -809,6 +809,7 @@ pub(crate) fn prepare_workspace_switch(app: &mut PaperCraftApp) {
     app.view.text_draft_last_edit_ms = 0.0;
     app.view.text_draft_dirty_since_ms = 0.0;
     app.view.shape_insert_mode = false;
+    app.view.shape_quick_tap_insert = false;
     app.view.shape_drag_start = None;
     app.view.shape_drag_end = None;
     app.view.shape_drag_touch_id = None;

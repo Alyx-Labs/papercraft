@@ -230,7 +230,9 @@ fn pending_offset_id(scroll_id: Id) -> Id {
 /// Stores a scroll offset to apply on the next frame before `ScrollArea` lays out its content.
 pub(crate) fn set_pending_offset(ctx: &egui::Context, scroll_id: Id, offset: f32) {
     if offset.is_finite() {
-        ctx.data_mut(|d| d.insert_temp(pending_offset_id(scroll_id), PendingOffset(offset.max(0.0))));
+        ctx.data_mut(|d| {
+            d.insert_temp(pending_offset_id(scroll_id), PendingOffset(offset.max(0.0)))
+        });
     }
 }
 
@@ -252,8 +254,7 @@ pub(crate) fn clear_pending_offset(ctx: &egui::Context, scroll_id: Id) {
 #[must_use]
 pub(crate) fn input_context(app: &PaperCraftApp) -> (bool, bool, Option<Pos2>, bool) {
     let pen_in_proximity = app.stylus.is_pen_in_proximity();
-    let pen_mode =
-        pen_in_proximity || app.stylus.pointer_device_kind() == PointerDeviceKind::Pen;
+    let pen_mode = pen_in_proximity || app.stylus.pointer_device_kind() == PointerDeviceKind::Pen;
     let touch_mode = app.view.touch_ergonomics_active
         || app.stylus.pointer_device_kind() == PointerDeviceKind::Touch;
     let pen_hover_pos = if pen_in_proximity {
@@ -439,7 +440,11 @@ fn paint_scrollbar_shapes(
         } else {
             Color32::BLACK
         };
-        painter.rect_filled(track_rect, track_radius, track_base.gamma_multiply(track_alpha));
+        painter.rect_filled(
+            track_rect,
+            track_radius,
+            track_base.gamma_multiply(track_alpha),
+        );
     }
 
     let base_rest = if t.is_dark {
@@ -447,7 +452,11 @@ fn paint_scrollbar_shapes(
     } else {
         lerp_color(t.text_muted, t.text, 0.25)
     };
-    let lifted = lerp_color(base_rest, t.text, (hover_t * 0.65 + scroll_t * 0.25).clamp(0.0, 1.0));
+    let lifted = lerp_color(
+        base_rest,
+        t.text,
+        (hover_t * 0.65 + scroll_t * 0.25).clamp(0.0, 1.0),
+    );
     let thumb_rgb = lerp_color(lifted, t.accent, active_t * 0.85);
 
     let (rest_alpha, scroll_boost, hover_alpha, active_alpha) = if t.is_dark {
@@ -461,7 +470,11 @@ fn paint_scrollbar_shapes(
 
     let radius = (width * 0.5).clamp(2.0, 12.0);
     if spec.contrast_halo {
-        let halo_base = if t.is_dark { t.canvas_bg } else { Color32::WHITE };
+        let halo_base = if t.is_dark {
+            t.canvas_bg
+        } else {
+            Color32::WHITE
+        };
         let halo_alpha = lerp_f32(0.32, 0.42, hover_t.max(active_t));
         painter.rect(
             thumb_rect,
@@ -523,7 +536,8 @@ pub(crate) fn render_scrollbar(
     let ctx = ui.ctx();
     let pass_nr = ctx.cumulative_pass_nr();
     let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
-    let mut anim = load_or_init_anim_state(ctx, spec.id, metrics.rest_width, current_offset, pass_nr);
+    let mut anim =
+        load_or_init_anim_state(ctx, spec.id, metrics.rest_width, current_offset, pass_nr);
 
     let (thumb_start_prev, thumb_len, travel) = compute_thumb_span(
         track_min,
@@ -554,8 +568,8 @@ pub(crate) fn render_scrollbar(
                 if thumb_hit_rect.contains(pointer_pos) {
                     pointer_main - thumb_start_prev
                 } else {
-                    let centered_start = (pointer_main - thumb_len * 0.5)
-                        .clamp(track_min, track_min + travel);
+                    let centered_start =
+                        (pointer_main - thumb_len * 0.5).clamp(track_min, track_min + travel);
                     pointer_main - centered_start
                 }
             });
@@ -662,8 +676,7 @@ pub(crate) fn render_scrollbar(
         metrics.min_thumb_len,
     );
     let painter = ui.painter().with_clip_rect(bar_clip);
-    let _thumb_rect =
-        paint_scrollbar_shapes(&painter, spec, anim, thumb_start, final_thumb_len, t);
+    let _thumb_rect = paint_scrollbar_shapes(&painter, spec, anim, thumb_start, final_thumb_len, t);
 
     ScrollBarOutcome {
         new_offset,
@@ -762,10 +775,19 @@ mod tests {
         assert!((start_end - (410.0 - 46.0)).abs() < 1e-4);
 
         // NaN / Infinity / inverted track must never produce NaN.
-        let (s_nan, l_nan, tr_nan) =
-            compute_thumb_span(f32::NAN, f32::INFINITY, f32::NAN, -10.0, f32::INFINITY, 46.0);
+        let (s_nan, l_nan, tr_nan) = compute_thumb_span(
+            f32::NAN,
+            f32::INFINITY,
+            f32::NAN,
+            -10.0,
+            f32::INFINITY,
+            46.0,
+        );
         assert!(s_nan.is_finite() && l_nan.is_finite() && tr_nan.is_finite());
-        assert_eq!(offset_from_thumb_pointer(f32::NAN, 10.0, 0.0, 100.0, 500.0), 0.0);
+        assert_eq!(
+            offset_from_thumb_pointer(f32::NAN, 10.0, 0.0, 100.0, 500.0),
+            0.0
+        );
         assert_eq!(offset_from_thumb_pointer(50.0, 10.0, 0.0, 0.0, 500.0), 0.0);
     }
 
@@ -775,8 +797,8 @@ mod tests {
         let t = Tokens::dark();
         let id = Id::unique("test_tactile_bar");
         let rail = Rect::from_min_max(pos2(300.0, 0.0), pos2(320.0, 400.0));
-        let make_spec = |pen_mode: bool, pen_hover_pos: Option<Pos2>, pen_in_contact: bool| {
-            ScrollBarSpec {
+        let make_spec =
+            |pen_mode: bool, pen_hover_pos: Option<Pos2>, pen_in_contact: bool| ScrollBarSpec {
                 id,
                 axis: ScrollAxis::Vertical,
                 rail_rect: rail,
@@ -790,8 +812,7 @@ mod tests {
                 pen_in_contact,
                 contrast_halo: false,
                 edge_inset: 2.0,
-            }
-        };
+            };
 
         // 1. Starts already tactile at rest (never 2px!).
         let rest = run_scrollbar_frame(
@@ -834,7 +855,10 @@ mod tests {
                 make_spec(false, None, false),
                 &t,
             );
-            assert!(out.width_px >= prev_w - 1e-4, "hover width must expand monotonically");
+            assert!(
+                out.width_px >= prev_w - 1e-4,
+                "hover width must expand monotonically"
+            );
             if step == 3 {
                 mid_w = out.width_px;
             }
@@ -918,7 +942,10 @@ mod tests {
         );
         assert!(down_out.dragging);
         let jumped_offset = down_out.new_offset.expect("track click must jump offset");
-        assert!(jumped_offset > 400.0 && jumped_offset < 1200.0, "got {jumped_offset}");
+        assert!(
+            jumped_offset > 400.0 && jumped_offset < 1200.0,
+            "got {jumped_offset}"
+        );
 
         for step in 97..=125 {
             drag_out = run_scrollbar_frame(

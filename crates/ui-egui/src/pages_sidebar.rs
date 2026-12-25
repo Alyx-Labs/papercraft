@@ -15,7 +15,11 @@ use crate::icons::{
     Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
 };
 use crate::modal::{self, ActiveModal};
-use crate::squircle::{SquircleFrame, paint_squircle, paint_squircle_filled};
+use crate::squircle::{
+    PAGE_PREVIEW_CORNER_RADIUS, RoundedClipRect, SquircleFrame, paint_clipped_textured_quad,
+    paint_rounded_rect_border, paint_rounded_rect_filled, paint_rounded_textured_quad,
+    paint_squircle, paint_squircle_filled,
+};
 use crate::theme::{Tokens, to_color32};
 
 /// Fixed Pages sidebar width: wider than the 280px Library standard, slightly narrower
@@ -356,7 +360,8 @@ pub(crate) fn show_contents(
         }
         area
     };
-    let sidebar_interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+    let sidebar_interactive =
+        app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
     let (footer_layout, scroll_rect, grid_tiles, drag_drop_target) = if compact_scroll {
         let outer_scroll = build_scroll_area("pages_sidebar_compact_scroll", avail_h.max(48.0))
             .show_viewport(ui, |ui, viewport| {
@@ -468,8 +473,7 @@ pub(crate) fn show_contents(
                 egui::pos2(rail_right - 18.0, scroll_out.inner_rect.top() + 2.0),
                 egui::pos2(
                     rail_right,
-                    (scroll_out.inner_rect.bottom() - 2.0)
-                        .max(scroll_out.inner_rect.top() + 2.0),
+                    (scroll_out.inner_rect.bottom() - 2.0).max(scroll_out.inner_rect.top() + 2.0),
                 ),
             );
             crate::scrollbar::attach_vertical_to_scroll_area(
@@ -1412,24 +1416,28 @@ fn paint_page_sheet_contents(
         crate::effective_page_ink_context(page, &app.session.prefs);
     let paper_colors = eff_paper_color.resolved_colors(theme, auto_contrast);
     let has_backdrop = page.pdf_backdrop.is_some() || page.custom_image_backdrop.is_some();
+    let preview_r = PAGE_PREVIEW_CORNER_RADIUS;
+    let content_rect = if sheet_rect.width() > 4.0 && sheet_rect.height() > 4.0 {
+        sheet_rect.shrink(0.5)
+    } else {
+        sheet_rect
+    };
+    let inner_r = (preview_r - 0.5).max(0.0);
+    let inner_radii = [inner_r; 4];
+
     if page.is_cover {
         #[cfg(target_arch = "wasm32")]
         let thumb_cover_max_dim = 160;
         #[cfg(not(target_arch = "wasm32"))]
         let thumb_cover_max_dim = 240;
-        crate::cover_art::paint_flat_cover_page(
+        crate::cover_art::paint_flat_cover_page_rounded(
             ui.ctx(),
             ui.painter(),
-            sheet_rect,
+            content_rect,
             app.session.doc.cover,
             app.session.doc.custom_cover.as_ref(),
             thumb_cover_max_dim,
-        );
-        ui.painter().rect_stroke(
-            sheet_rect,
-            4.0,
-            egui::Stroke::new(1.0, opts.border_color),
-            egui::StrokeKind::Inside,
+            inner_r,
         );
     } else {
         let eff_tpl = if has_backdrop {
@@ -1442,7 +1450,7 @@ fn paint_page_sheet_contents(
             sheet_rect,
             eff_tpl,
             paper_colors,
-            opts.border_color,
+            Color32::TRANSPARENT,
         );
         if has_backdrop {
             #[cfg(target_arch = "wasm32")]
@@ -1450,19 +1458,20 @@ fn paint_page_sheet_contents(
             #[cfg(not(target_arch = "wasm32"))]
             let thumb_pdf_max_dim = 240;
             if page.page_spaces.is_empty() {
-                crate::pdf_view::paint_page_pdf_backdrop_if_present(
+                crate::pdf_view::paint_page_pdf_backdrop_rounded(
                     ui.ctx(),
                     ui.painter(),
-                    sheet_rect,
+                    content_rect,
                     &app.session.doc,
                     page,
                     thumb_pdf_max_dim,
+                    inner_radii,
                 );
             } else {
-                crate::pdf_view::paint_backdrop_sliced_if_present(
+                crate::pdf_view::paint_backdrop_sliced_rounded(
                     ui.ctx(),
                     ui.painter(),
-                    sheet_rect,
+                    content_rect,
                     &crate::pdf_view::SlicedBackdropSpec {
                         page_height: page.height,
                         spaces: &page.page_spaces,
@@ -1473,23 +1482,33 @@ fn paint_page_sheet_contents(
                         rotation: page.backdrop_rotation,
                         max_dim: thumb_pdf_max_dim,
                     },
+                    inner_r,
                 );
             }
         }
         if !page.page_spaces.is_empty() {
-            let sy = sheet_rect.height() / (page.height.clamp(64, 8192) as f32).max(1.0);
+            let page_h = page.height.clamp(64, 8192) as f32;
+            let sy = content_rect.height() / page_h.max(1.0);
             for band in papercraft_doc::normalize_page_spaces(&page.page_spaces, page.height) {
-                let y0 = sheet_rect.top() + band.y as f32 * sy;
-                let y1 = sheet_rect.top() + band.bottom() as f32 * sy;
+                let y0 = content_rect.top() + band.y as f32 * sy;
+                let y1 = content_rect.top() + band.bottom() as f32 * sy;
                 let r = egui::Rect::from_min_max(
-                    egui::pos2(sheet_rect.left(), y0),
-                    egui::pos2(sheet_rect.right(), y1),
+                    egui::pos2(content_rect.left(), y0),
+                    egui::pos2(content_rect.right(), y1),
                 );
-                ui.painter().rect_filled(r, 0.0, to_color32(band.color));
+                let at_top = band.y <= 0.5;
+                let at_bottom = band.bottom() >= f64::from(page_h) - 0.5;
+                let band_radii = [
+                    if at_top { inner_r } else { 0.0 },
+                    if at_top { inner_r } else { 0.0 },
+                    if at_bottom { inner_r } else { 0.0 },
+                    if at_bottom { inner_r } else { 0.0 },
+                ];
+                paint_rounded_rect_filled(ui.painter(), r, band_radii, to_color32(band.color));
             }
         }
     }
-    paint_thumbnail_images(ui, sheet_rect, page);
+    paint_thumbnail_images_rounded(ui, content_rect, page, inner_radii);
     paint_thumbnail_foreground_cached(
         ui,
         sheet_rect,
@@ -1505,7 +1524,14 @@ fn paint_page_sheet_contents(
                 || app.session.live_eraser.is_some()
                 || crate::pdf_view::is_sidebar_scroll_active(ui.ctx()),
             frame_counter: app.frame_counter,
+            clip_radii: inner_radii,
         },
+    );
+    paint_rounded_rect_border(
+        ui.painter(),
+        sheet_rect,
+        [preview_r; 4],
+        egui::Stroke::new(1.0, opts.border_color),
     );
 }
 
@@ -3116,14 +3142,34 @@ fn rasterize_thumbnail_strokes_image(
     image
 }
 
-fn paint_thumb_texture_quad(p: &egui::Painter, rect: egui::Rect, tex_id: egui::TextureId) {
-    let mut mesh = egui::Mesh::with_texture(tex_id);
-    mesh.add_rect_with_uv(
-        rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
-    p.add(egui::Shape::mesh(mesh));
+fn paint_thumb_texture_quad(
+    p: &egui::Painter,
+    sheet_rect: egui::Rect,
+    tex_id: egui::TextureId,
+    clip_radii: [f32; 4],
+) {
+    let inset = if clip_radii.iter().any(|&r| r > 0.25)
+        && sheet_rect.width() > 4.0
+        && sheet_rect.height() > 4.0
+    {
+        0.5
+    } else {
+        0.0
+    };
+    let target = sheet_rect.shrink(inset);
+    let w = sheet_rect.width().max(1e-5);
+    let h = sheet_rect.height().max(1e-5);
+    let u0 = inset / w;
+    let v0 = inset / h;
+    let u1 = 1.0 - u0;
+    let v1 = 1.0 - v0;
+    let uvs = [
+        egui::pos2(u0, v0),
+        egui::pos2(u1, v0),
+        egui::pos2(u1, v1),
+        egui::pos2(u0, v1),
+    ];
+    paint_rounded_textured_quad(p, target, tex_id, uvs, clip_radii);
 }
 
 struct ThumbForegroundTarget<'a> {
@@ -3135,6 +3181,7 @@ struct ThumbForegroundTarget<'a> {
     auto_contrast: bool,
     defer_rebuild: bool,
     frame_counter: u64,
+    clip_radii: [f32; 4],
 }
 
 fn try_append_thumb_stroke(
@@ -3388,7 +3435,7 @@ fn paint_thumbnail_foreground_cached(
     };
     let clipped = ui.painter().with_clip_rect(sheet_rect);
     if let Some(tex) = &entry.stroke_texture {
-        paint_thumb_texture_quad(&clipped, sheet_rect, tex.id());
+        paint_thumb_texture_quad(&clipped, sheet_rect, tex.id(), target.clip_radii);
     }
     if !entry.texts.is_empty() {
         let ppp = clipped.pixels_per_point();
@@ -3468,33 +3515,48 @@ pub(crate) fn paint_first_page_sheet_base(
             papercraft_doc::UiTheme::Dark => Color32::from_rgb(0xE2, 0xE6, 0xEE),
             papercraft_doc::UiTheme::Light => Color32::from_rgb(0xF1, 0xF5, 0xF9),
         };
-        painter.rect_filled(stack_rect, egui::CornerRadius::same(3), stack_fill);
-        painter.rect_stroke(
+        let stack_inner = stack_rect.shrink(0.5);
+        if stack_inner.is_positive() {
+            paint_rounded_rect_filled(painter, stack_inner, [2.5; 4], stack_fill);
+        }
+        paint_rounded_rect_border(
+            painter,
             stack_rect,
-            egui::CornerRadius::same(3),
+            [3.0; 4],
             egui::Stroke::new(1.0, border_color.gamma_multiply(0.85)),
-            egui::StrokeKind::Inside,
         );
         face
     } else {
         cover_rect
     };
-    let radius = if sheet_rect.width() <= 24.0 { 2.0 } else { 4.0 };
+    let radius = if sheet_rect.width() <= 24.0 {
+        2.0
+    } else {
+        PAGE_PREVIEW_CORNER_RADIUS
+    };
+    let content_rect = if sheet_rect.width() > 4.0 && sheet_rect.height() > 4.0 {
+        sheet_rect.shrink(0.5)
+    } else {
+        sheet_rect
+    };
+    let inner_r = (radius - 0.5).max(0.0);
+    let inner_radii = [inner_r; 4];
     let _ = doc.with_resolved_page(0, |page| {
         let (auto_contrast, eff_paper_color) = crate::effective_page_ink_context(page, prefs);
         let paper_colors = eff_paper_color.resolved_colors(prefs.theme, auto_contrast);
         let has_backdrop = page.pdf_backdrop.is_some() || page.custom_image_backdrop.is_some();
         let bg = crate::theme::to_color32(paper_colors.background);
         if sheet_rect.width() <= 24.0 || has_backdrop {
-            painter.rect_filled(sheet_rect, radius, bg);
+            painter.rect_filled(content_rect, inner_r.floor(), bg);
             if has_backdrop {
-                crate::pdf_view::paint_page_pdf_backdrop_if_present(
+                crate::pdf_view::paint_page_pdf_backdrop_rounded(
                     ctx,
                     painter,
-                    sheet_rect,
+                    content_rect,
                     doc,
                     page,
                     PDF_THUMB_MAX_DIM,
+                    inner_radii,
                 );
             }
         } else {
@@ -3503,15 +3565,15 @@ pub(crate) fn paint_first_page_sheet_base(
                 sheet_rect,
                 page.paper_template,
                 paper_colors,
-                border_color,
+                Color32::TRANSPARENT,
             );
         }
     });
-    painter.rect_stroke(
+    paint_rounded_rect_border(
+        painter,
         sheet_rect,
-        radius,
+        [radius; 4],
         egui::Stroke::new(1.0, border_color),
-        egui::StrokeKind::Inside,
     );
     sheet_rect
 }
@@ -3536,13 +3598,23 @@ pub(crate) fn paint_notebook_first_page_preview(
     if !opts.show_foreground || !sheet_rect.is_positive() {
         return sheet_rect;
     }
-    let radius = if sheet_rect.width() <= 24.0 { 2.0 } else { 4.0 };
+    let radius = if sheet_rect.width() <= 24.0 {
+        2.0
+    } else {
+        PAGE_PREVIEW_CORNER_RADIUS
+    };
+    let content_rect = if sheet_rect.width() > 4.0 && sheet_rect.height() > 4.0 {
+        sheet_rect.shrink(0.5)
+    } else {
+        sheet_rect
+    };
+    let inner_radii = [(radius - 0.5).max(0.0); 4];
     let _ = doc.with_resolved_page(0, |page| {
         if !page.has_annotations() {
             return;
         }
         let (auto_contrast, _) = crate::effective_page_ink_context(page, prefs);
-        paint_thumbnail_images(ui, sheet_rect, page);
+        paint_thumbnail_images_rounded(ui, content_rect, page, inner_radii);
         paint_thumbnail_foreground_cached(
             ui,
             sheet_rect,
@@ -3555,14 +3627,15 @@ pub(crate) fn paint_notebook_first_page_preview(
                 auto_contrast,
                 defer_rebuild: false,
                 frame_counter: opts.frame_counter,
+                clip_radii: inner_radii,
             },
         );
     });
-    ui.painter().rect_stroke(
+    paint_rounded_rect_border(
+        ui.painter(),
         sheet_rect,
-        radius,
+        [radius; 4],
         egui::Stroke::new(1.0, opts.border_color),
-        egui::StrokeKind::Inside,
     );
     sheet_rect
 }
@@ -3578,11 +3651,15 @@ pub(crate) fn paint_cover_page_annotations(
     if !doc.has_cover_page() || !face_rect.is_positive() {
         return;
     }
+    let r = (face_rect.width().min(face_rect.height()) * 0.085)
+        .clamp(1.0, 12.0)
+        .round();
+    let cover_radii = [0.0, r, r, 0.0];
     let _ = doc.with_resolved_page(0, |page| {
         if !page.has_annotations() {
             return;
         }
-        paint_thumbnail_images(ui, face_rect, page);
+        paint_thumbnail_images_rounded(ui, face_rect, page, cover_radii);
         paint_thumbnail_foreground_cached(
             ui,
             face_rect,
@@ -3595,18 +3672,27 @@ pub(crate) fn paint_cover_page_annotations(
                 auto_contrast: false,
                 defer_rebuild: false,
                 frame_counter,
+                clip_radii: cover_radii,
             },
         );
     });
 }
 
-fn paint_thumbnail_images(ui: &egui::Ui, sheet_rect: egui::Rect, page: &NotebookPage) {
+fn paint_thumbnail_images_rounded(
+    ui: &egui::Ui,
+    sheet_rect: egui::Rect,
+    page: &NotebookPage,
+    clip_radii: [f32; 4],
+) {
     if page.images.is_empty() {
         return;
     }
     let sx = sheet_rect.width() / page.width.max(1) as f32;
     let sy = sheet_rect.height() / page.height.max(1) as f32;
-    let clipped = ui.painter().with_clip_rect(sheet_rect);
+    let clip = RoundedClipRect {
+        rect: sheet_rect,
+        radii: clip_radii,
+    };
     let mut order: Vec<usize> = (0..page.images.len()).collect();
     order.sort_by_key(|&idx| {
         element_layer_rank(LayerElementKind::Image, page.images[idx].z_order, idx)
@@ -3634,7 +3720,7 @@ fn paint_thumbnail_images(ui: &egui::Ui, sheet_rect: egui::Rect, page: &Notebook
             to_thumb(corners_page[2]),
             to_thumb(corners_page[3]),
         ];
-        crate::canvas::paint_textured_image_quad(&clipped, handle.id(), corners);
+        paint_clipped_textured_quad(ui.painter(), &clip, handle.id(), corners);
     }
 }
 
@@ -7049,6 +7135,7 @@ mod tests {
                             auto_contrast: false,
                             defer_rebuild: false,
                             frame_counter: 1,
+                            clip_radii: [3.5; 4],
                         },
                     );
                 });
@@ -8258,6 +8345,141 @@ mod tests {
             metrics.first_tile_rect.top() < initial_top - 200.0,
             "dragging tactile sidebar scrollbar must scroll page thumbnails: before={initial_top}, after={}",
             metrics.first_tile_rect.top()
+        );
+    }
+
+    #[test]
+    fn backdrop_and_ruled_page_previews_share_rounded_corners_and_single_border() {
+        let mut png_bytes = Vec::new();
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode png");
+
+        let mut app = PaperCraftApp::default();
+        Arc::make_mut(&mut app.session.doc).image_templates.push(
+            papercraft_doc::EmbeddedImageTemplate {
+                name: "test.png".to_string(),
+                png_bytes: Arc::new(png_bytes),
+            },
+        );
+        let mut backdrop_page = app
+            .session
+            .doc
+            .with_resolved_page(0, Clone::clone)
+            .expect("page 0");
+        backdrop_page.custom_image_backdrop = Some(0);
+        let ruled_page = app
+            .session
+            .doc
+            .with_resolved_page(0, Clone::clone)
+            .expect("page 0");
+
+        let ctx = egui::Context::default();
+        let sheet_rect =
+            egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 140.0));
+        let border_col = Color32::from_rgba_unmultiplied(0x5A, 0xB4, 0xE6, 0x8C);
+
+        let render_sheet = |page: &NotebookPage| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(200.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    paint_page_sheet_contents(
+                        &app,
+                        ui,
+                        sheet_rect,
+                        page,
+                        SheetPreviewOpts {
+                            page_idx: 0,
+                            border_color: border_col,
+                            stroke_cache_scope: "test_rounded_preview",
+                        },
+                    );
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        let backdrop_shapes = render_sheet(&backdrop_page);
+        let mesh = backdrop_shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("backdrop mesh");
+        assert!(
+            mesh.vertices.len() > 20,
+            "backdrop preview must emit rounded mesh, got {} vertices",
+            mesh.vertices.len()
+        );
+        for v in &mesh.vertices {
+            if v.color == Color32::WHITE {
+                assert!(
+                    (v.pos - sheet_rect.left_top()).length() > 1.2,
+                    "opaque backdrop vertex must stay clipped from sharp corner: {:?}",
+                    v.pos
+                );
+            }
+        }
+        let backdrop_borders: Vec<_> = backdrop_shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p)
+                    if p.stroke.color == egui::epaint::ColorMode::Solid(border_col) =>
+                {
+                    Some(p)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            backdrop_borders.len(),
+            1,
+            "backdrop preview must emit exactly one rounded border on top"
+        );
+        assert!(matches!(
+            backdrop_shapes.last().map(|c| &c.shape),
+            Some(egui::Shape::Path(p)) if p.stroke.color == egui::epaint::ColorMode::Solid(border_col)
+        ));
+
+        let ruled_shapes = render_sheet(&ruled_page);
+        let ruled_borders: Vec<_> = ruled_shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p)
+                    if p.stroke.color == egui::epaint::ColorMode::Solid(border_col) =>
+                {
+                    Some(p)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ruled_borders.len(),
+            1,
+            "ruled preview must emit exactly one rounded border"
+        );
+        assert!(
+            (ruled_borders[0].visual_bounding_rect().left()
+                - backdrop_borders[0].visual_bounding_rect().left())
+            .abs()
+                <= 0.1
+                && (ruled_borders[0].visual_bounding_rect().top()
+                    - backdrop_borders[0].visual_bounding_rect().top())
+                .abs()
+                    <= 0.1
         );
     }
 }

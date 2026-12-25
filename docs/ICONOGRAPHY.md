@@ -87,7 +87,7 @@ Additional Lucide `1.72.0` outline assets for secondary tool modes, shape stylin
 - `panel-right.svg` (`Icon::PanelRight`) — Right toolbar docking option in Appearance settings
 - `printer.svg` (`Icon::Print`) — direct print action in toolbar, menus, shortcuts, and Print Notebook modal
 - `minus.svg` (`Icon::Minus`) — clean zoom-out button icon in the bottom canvas HUD (shared with `Icon::LineShape`)
-- `shapes.svg` (`Icon::QuickShapes`) — optional Quick Shapes toolbar button for one-tap geometric shape insertion (disabled by default)
+- `shapes.svg` (`Icon::QuickShapes`) — **Shapes** tab icon in the Customize Toolbar modal for enabling individual geometric shape buttons on the toolbar (all off by default)
 - `maximize-2.svg` / `minimize-2.svg` (`Icon::Fullscreen` / `Icon::ExitFullscreen`) — enter and exit cross-platform fullscreen toggle in the editor toolbar
 - `blueprint.svg` (`Icon::Blueprint`) — drafting compass icon (filled `currentColor` artwork tinted with PaperCraft's signature blue) for toggling Blueprint drafting mode in the Pages sidebar header and indicating pages with annotations outside page boundaries
 

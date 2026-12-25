@@ -55,10 +55,12 @@ pub use compatibility::ServerCompatibilityStatus;
 /// `UserStudioConfig::pen_pointer_scale`, and
 /// `UserStudioConfig::hide_pointer_while_writing` so older v11 servers cannot silently drop canvas
 /// pointer preferences when re-serializing `studio_prefs`.
-/// v13 adds `ToolbarTool::QuickShapes` and `UserStudioConfig::enabled_optional_toolbar_tools` so
-/// older v12 servers cannot silently drop opt-in quick-insert toolbar items when re-serializing
-/// `studio_prefs`.
-pub const PROTOCOL_VERSION: u32 = 13;
+/// v13 adds `ToolbarTool::QUICK_SHAPES` (`ShapeLine`..`ShapePolygon`) and
+/// `UserStudioConfig::enabled_optional_toolbar_tools` so older v12 servers cannot silently drop
+/// opt-in quick-insert toolbar shapes when re-serializing `studio_prefs`.
+/// v14 adds `UserStudioConfig::default_text_font` so older v13 servers cannot silently drop the
+/// user's remembered default text font when re-serializing `studio_prefs`.
+pub const PROTOCOL_VERSION: u32 = 14;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -1499,9 +1501,30 @@ mod tests {
         assert_ne!(base_prefs_hash, canonical_prefs_hash(&hide_pointer_prefs));
 
         let mut quick_shapes_prefs = base_prefs;
-        quick_shapes_prefs.enabled_optional_toolbar_tools =
-            vec![papercraft_doc::ToolbarTool::QuickShapes];
+        quick_shapes_prefs.enabled_optional_toolbar_tools = vec![
+            papercraft_doc::ToolbarTool::ShapeRectangle,
+            papercraft_doc::ToolbarTool::ShapeTriangle,
+        ];
         assert_ne!(base_prefs_hash, canonical_prefs_hash(&quick_shapes_prefs));
+    }
+
+    #[test]
+    fn canonical_prefs_hash_tracks_default_text_font() {
+        let base_prefs = UserStudioConfig::default();
+        let base_prefs_hash = canonical_prefs_hash(&base_prefs);
+
+        let mut mono_default_prefs = base_prefs.clone();
+        mono_default_prefs.default_text_font =
+            papercraft_doc::TextFontChoice::BuiltIn(papercraft_doc::TextFont::Monospace);
+        let mono_default_hash = canonical_prefs_hash(&mono_default_prefs);
+        assert_ne!(base_prefs_hash, mono_default_hash);
+
+        let mut sys_default_prefs = base_prefs;
+        sys_default_prefs.default_text_font =
+            papercraft_doc::TextFontChoice::System("Georgia".to_string());
+        let sys_default_hash = canonical_prefs_hash(&sys_default_prefs);
+        assert_ne!(base_prefs_hash, sys_default_hash);
+        assert_ne!(mono_default_hash, sys_default_hash);
     }
 
     #[test]

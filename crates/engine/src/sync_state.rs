@@ -4492,6 +4492,25 @@ pub(crate) fn prefs_matches_default_ignoring_uncustomized_toolbar(
     normalized == UserStudioConfig::default()
 }
 
+fn merge_non_overwrite_font_prefs(
+    target: &mut UserStudioConfig,
+    incoming_default: papercraft_doc::TextFontChoice,
+    incoming_recents: Vec<String>,
+) {
+    if target.default_text_font.is_default() && !incoming_default.is_default() {
+        target.default_text_font = incoming_default;
+    }
+    for fam in incoming_recents {
+        if !target
+            .recent_fonts
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&fam))
+        {
+            target.recent_fonts.push(fam);
+        }
+    }
+}
+
 pub(crate) fn merge_studio_prefs(
     target: &mut UserStudioConfig,
     incoming: UserStudioConfig,
@@ -4622,7 +4641,10 @@ pub(crate) fn merge_studio_prefs(
         target.library_sort_ascending = incoming.library_sort_ascending;
         target.auto_check_updates = incoming.auto_check_updates;
         target.auto_create_desktop_shortcut = incoming.auto_create_desktop_shortcut;
+        target.recent_fonts = incoming.recent_fonts;
+        target.default_text_font = incoming.default_text_font;
     } else {
+        merge_non_overwrite_font_prefs(target, incoming.default_text_font, incoming.recent_fonts);
         for preset in incoming.infinite_theme_presets {
             if !target
                 .infinite_theme_presets
@@ -6364,7 +6386,10 @@ mod tests {
             papercraft_doc::ToolbarTool::Eraser,
             papercraft_doc::ToolbarTool::Ruler,
         ];
-        incoming.enabled_optional_toolbar_tools = vec![papercraft_doc::ToolbarTool::QuickShapes];
+        incoming.enabled_optional_toolbar_tools = vec![
+            papercraft_doc::ToolbarTool::ShapeRectangle,
+            papercraft_doc::ToolbarTool::ShapeTriangle,
+        ];
         incoming.toolbar_tool_order = papercraft_doc::sanitize_toolbar_tool_order(&[
             papercraft_doc::ToolbarTool::Select,
             papercraft_doc::ToolbarTool::BrushPen,
@@ -6401,7 +6426,10 @@ mod tests {
         );
         assert_eq!(
             target.enabled_optional_toolbar_tools,
-            vec![papercraft_doc::ToolbarTool::QuickShapes]
+            vec![
+                papercraft_doc::ToolbarTool::ShapeRectangle,
+                papercraft_doc::ToolbarTool::ShapeTriangle,
+            ]
         );
         assert_eq!(target.toolbar_tool_order, incoming.toolbar_tool_order);
         assert_eq!(
@@ -6446,6 +6474,49 @@ mod tests {
         super::merge_studio_prefs(&mut pinned_target, pinned_incoming, true);
         assert!(pinned_target.dock_presets_pinned);
         assert!(!pinned_target.show_sticker_names);
+    }
+
+    #[test]
+    fn merge_studio_prefs_merges_default_and_recent_fonts() {
+        let mut font_target = papercraft_doc::UserStudioConfig {
+            recent_fonts: vec!["Georgia".to_string()],
+            ..Default::default()
+        };
+        let font_incoming = papercraft_doc::UserStudioConfig {
+            default_text_font: papercraft_doc::TextFontChoice::System("Verdana".to_string()),
+            recent_fonts: vec!["georgia".to_string(), "Verdana".to_string()],
+            ..Default::default()
+        };
+        super::merge_studio_prefs(&mut font_target, font_incoming.clone(), false);
+        assert_eq!(
+            font_target.default_text_font,
+            papercraft_doc::TextFontChoice::System("Verdana".to_string())
+        );
+        assert_eq!(
+            font_target.recent_fonts,
+            vec!["Georgia".to_string(), "Verdana".to_string()]
+        );
+
+        let mut font_keep = papercraft_doc::UserStudioConfig {
+            default_text_font: papercraft_doc::TextFontChoice::BuiltIn(
+                papercraft_doc::TextFont::Monospace,
+            ),
+            ..Default::default()
+        };
+        super::merge_studio_prefs(&mut font_keep, font_incoming.clone(), false);
+        assert_eq!(
+            font_keep.default_text_font,
+            papercraft_doc::TextFontChoice::BuiltIn(papercraft_doc::TextFont::Monospace)
+        );
+        super::merge_studio_prefs(&mut font_keep, font_incoming, true);
+        assert_eq!(
+            font_keep.default_text_font,
+            papercraft_doc::TextFontChoice::System("Verdana".to_string())
+        );
+        assert_eq!(
+            font_keep.recent_fonts,
+            vec!["georgia".to_string(), "Verdana".to_string()]
+        );
     }
 
     #[test]

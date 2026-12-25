@@ -39,7 +39,7 @@ pub use papercraft_compose::{
     preprocess_latex_formula, rasterize_font_preview_alpha, render_math_equation,
     render_math_equation_cached, render_pdf_page_png, render_svg_to_rgba_premultiplied,
     scan_mixed_math_segments, strip_math_delimiters, system_font_exists,
-    text_has_mixed_math_delimiters, with_pdf_renderer,
+    text_has_mixed_math_delimiters, try_cached_system_font_families, with_pdf_renderer,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 pub use sync_state::WorkspaceLockHandoff;

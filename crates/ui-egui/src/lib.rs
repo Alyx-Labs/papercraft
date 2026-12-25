@@ -39,7 +39,6 @@ pub mod page_format_picker;
 pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_drawer;
-pub(crate) mod quick_shapes_popover;
 pub(crate) mod scrollbar;
 pub(crate) mod selection_popup;
 pub mod shortcuts_modal;
@@ -127,6 +126,7 @@ pub enum ToolbarCustomizeTab {
     #[default]
     Tools,
     Accessories,
+    Shapes,
 }
 
 /// Active section tab inside the Settings studio drawer.
@@ -669,6 +669,7 @@ pub struct ViewState {
     pub text_style_open: bool,
     pub paste_requested: bool,
     pub shape_insert_mode: bool,
+    pub shape_quick_tap_insert: bool,
     pub selected_shape_kind: ShapeKind,
     pub shape_angle_degrees: f64,
     pub shape_curve: f64,
@@ -843,12 +844,11 @@ pub struct ViewState {
     pub font_browser_search: String,
     pub font_browser_focus_search: bool,
     pub font_browser_recents_snapshot: Vec<String>,
+    pub font_browser_recents_gen: u64,
     pub snap_popover_open: bool,
     pub snap_popover_anchor: Option<egui::Rect>,
     pub toolbar_overflow_popover_open: bool,
     pub toolbar_overflow_popover_anchor: Option<egui::Rect>,
-    pub quick_shapes_popover_open: bool,
-    pub quick_shapes_popover_anchor: Option<egui::Rect>,
     pub toolbar_customize_tab: ToolbarCustomizeTab,
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
@@ -964,6 +964,7 @@ impl Default for ViewState {
             text_style_open: false,
             paste_requested: false,
             shape_insert_mode: false,
+            shape_quick_tap_insert: false,
             selected_shape_kind: ShapeKind::Rectangle,
             shape_angle_degrees: 0.0,
             shape_curve: papercraft_doc::GeometricShape::DEFAULT_SOFT_CORNER_CURVE,
@@ -1126,12 +1127,11 @@ impl Default for ViewState {
             font_browser_search: String::new(),
             font_browser_focus_search: false,
             font_browser_recents_snapshot: Vec::new(),
+            font_browser_recents_gen: 0,
             snap_popover_open: false,
             snap_popover_anchor: None,
             toolbar_overflow_popover_open: false,
             toolbar_overflow_popover_anchor: None,
-            quick_shapes_popover_open: false,
-            quick_shapes_popover_anchor: None,
             toolbar_customize_tab: ToolbarCustomizeTab::default(),
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
@@ -2054,6 +2054,7 @@ pub struct PaperCraftApp {
     pub(crate) image_textures: HashMap<usize, canvas::CachedPageImageTexture>,
     pub(crate) canvas_cache: canvas::CanvasRenderCache,
     pub(crate) system_fonts: system_fonts::SystemFontUiManager,
+    pub(crate) font_browser_rows: font_picker::FontBrowserRowsCache,
     autosave: Option<BackgroundAutosave>,
     pub(crate) sync_worker: sync_worker::BackgroundSyncWorker,
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -2162,12 +2163,21 @@ impl PaperCraftApp {
             None
         };
         let prefer_touch_layout = hooks.prefer_touch_layout;
+        let (initial_text_font, initial_text_font_family) =
+            match session.prefs.default_text_font.sanitized() {
+                papercraft_doc::TextFontChoice::BuiltIn(f) => (f, None),
+                papercraft_doc::TextFontChoice::System(fam) => {
+                    (papercraft_doc::TextFont::Sans, Some(fam))
+                }
+            };
         let view = ViewState {
             notebook_title_draft: session.doc.title.clone(),
             notebook_cover_draft: session.doc.cover,
             export_path_stem: inspector::title_to_export_stem(&session.doc.title),
             pages_sidebar_open: !prefer_touch_layout,
             touch_ergonomics_active: prefer_touch_layout,
+            text_font_draft: initial_text_font,
+            text_font_family_draft: initial_text_font_family,
             account,
             active_modal: initial_modal,
             ..Default::default()
@@ -2185,6 +2195,7 @@ impl PaperCraftApp {
             image_textures: HashMap::new(),
             canvas_cache: canvas::CanvasRenderCache::default(),
             system_fonts: system_fonts::SystemFontUiManager::default(),
+            font_browser_rows: font_picker::FontBrowserRowsCache::default(),
             autosave: None,
             sync_worker: sync_worker::BackgroundSyncWorker::new(),
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -5219,7 +5230,6 @@ impl PaperCraftApp {
             || self.view.font_browser_open
             || self.view.snap_popover_open
             || self.view.toolbar_overflow_popover_open
-            || self.view.quick_shapes_popover_open
             || self.view.text_style_open
             || self.view.text_link_editor_open;
         if !any_open {
@@ -5232,7 +5242,6 @@ impl PaperCraftApp {
         self.view.font_browser_open = false;
         self.view.snap_popover_open = false;
         self.view.toolbar_overflow_popover_open = false;
-        self.view.quick_shapes_popover_open = false;
         self.view.text_style_open = false;
         self.view.text_link_editor_open = false;
         true
@@ -5257,8 +5266,7 @@ impl PaperCraftApp {
             || self.view.font_popover_open
             || self.view.font_browser_open
             || self.view.snap_popover_open
-            || self.view.toolbar_overflow_popover_open
-            || self.view.quick_shapes_popover_open;
+            || self.view.toolbar_overflow_popover_open;
         if popover_handles_escape && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return;
         }
@@ -5310,6 +5318,7 @@ impl PaperCraftApp {
         }
         if self.view.shape_insert_mode {
             self.view.shape_insert_mode = false;
+            self.view.shape_quick_tap_insert = false;
             self.view.clear_shape_drag();
             return true;
         }
@@ -5564,6 +5573,7 @@ impl PaperCraftApp {
                     self.view.text_link_draft = None;
                     self.view.text_link_input.clear();
                     self.view.shape_insert_mode = false;
+                    self.view.shape_quick_tap_insert = false;
                     self.view.clear_shape_drag();
                     self.view.smoothing_popover_open = false;
                     self.view.font_popover_open = false;
@@ -5571,7 +5581,6 @@ impl PaperCraftApp {
                     self.view.elements_popover_open = false;
                     self.view.snap_popover_open = false;
                     self.view.toolbar_overflow_popover_open = false;
-                    self.view.quick_shapes_popover_open = false;
                     color_picker::commit_palette_name_draft(self);
                     self.view.color_picker.close();
                     let _ = self
@@ -6107,6 +6116,7 @@ impl PaperCraftApp {
         self.view.rich_fonts_installed = true;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn install_system_fonts_and_invalidate(
         &mut self,
         ctx: &egui::Context,
@@ -6119,46 +6129,72 @@ impl PaperCraftApp {
         false
     }
 
+    pub(crate) fn request_system_fonts_async(&mut self, ctx: &egui::Context, requested: &[String]) {
+        self.system_fonts.request_families_async(ctx, requested);
+    }
+
     fn sync_active_system_fonts(&mut self, ctx: &egui::Context) {
         self.system_fonts.catalog.poll_catalog();
+        if self.system_fonts.poll_loaded_families(ctx) {
+            self.canvas_cache.invalidate_text_caches();
+        }
+        self.system_fonts.poll_completed_previews(ctx);
+        if !cfg!(test) && self.view.screen == AppScreen::Editor {
+            self.system_fonts.catalog.ensure_catalog_started(ctx);
+        }
+
         let mut needed: Vec<String> = Vec::new();
-        let mut push_unique = |raw: &str| {
-            if !needed.iter().any(|prev| prev.eq_ignore_ascii_case(raw)) {
+        let mut push_if_missing = |raw: &str, mgr: &system_fonts::SystemFontUiManager| {
+            if !mgr.is_family_known_or_loading(raw)
+                && !needed.iter().any(|prev| prev.eq_ignore_ascii_case(raw))
+            {
                 needed.push(raw.to_string());
             }
         };
+
+        // Always do an O(1) check on active draft and remembered default font.
         if let Some(ref fam) = self.view.text_font_family_draft {
-            push_unique(fam);
+            push_if_missing(fam, &self.system_fonts);
+        }
+        if let Some(fam) = self.session.prefs.default_text_font.system_family() {
+            push_if_missing(fam, &self.system_fonts);
         }
         for sp in &self.view.text_spans_draft {
             if let Some(ref fam) = sp.font_family {
-                push_unique(fam);
+                push_if_missing(fam, &self.system_fonts);
             }
         }
-        for item in &self.session.doc.texts {
-            if let Some(ref fam) = item.font_family {
-                push_unique(fam);
-            }
-            for sp in &item.spans {
-                if let Some(ref fam) = sp.font_family {
-                    push_unique(fam);
-                }
-            }
-        }
-        for page in &self.session.doc.pages {
-            for item in &page.texts {
+
+        // Only rescan all document pages when the session revision changes.
+        let doc_rev = self.session.revision;
+        if self.system_fonts.needs_doc_rescan(doc_rev) {
+            for item in &self.session.doc.texts {
                 if let Some(ref fam) = item.font_family {
-                    push_unique(fam);
+                    push_if_missing(fam, &self.system_fonts);
                 }
                 for sp in &item.spans {
                     if let Some(ref fam) = sp.font_family {
-                        push_unique(fam);
+                        push_if_missing(fam, &self.system_fonts);
                     }
                 }
             }
+            for page in &self.session.doc.pages {
+                for item in &page.texts {
+                    if let Some(ref fam) = item.font_family {
+                        push_if_missing(fam, &self.system_fonts);
+                    }
+                    for sp in &item.spans {
+                        if let Some(ref fam) = sp.font_family {
+                            push_if_missing(fam, &self.system_fonts);
+                        }
+                    }
+                }
+            }
+            self.system_fonts.mark_doc_scanned(doc_rev);
         }
+
         if !needed.is_empty() {
-            let _ = self.install_system_fonts_and_invalidate(ctx, &needed);
+            self.request_system_fonts_async(ctx, &needed);
         }
     }
 
@@ -6410,9 +6446,9 @@ impl PaperCraftApp {
                 toolbar::show_smoothing_popover(self, ui);
                 font_picker::show_font_popover(self, ui);
                 font_picker::show_font_browser_popover(self, ui);
+                self.system_fonts.flush_preview_requests(&ctx);
                 toolbar::show_snap_popover(self, ui);
                 toolbar::show_overflow_popover(self, ui);
-                quick_shapes_popover::show(self, ui);
             }
         }
         if self.view.motion.screen.rendered != self.view.screen
@@ -6559,10 +6595,10 @@ impl PaperCraftApp {
         self.view.text_style_open = false;
         self.view.text_link_editor_open = false;
         self.view.shape_insert_mode = false;
+        self.view.shape_quick_tap_insert = false;
         self.view.clear_shape_drag();
         self.view.snap_popover_open = false;
         self.view.toolbar_overflow_popover_open = false;
-        self.view.quick_shapes_popover_open = false;
         self.view.ruler_drag_mode = None;
         self.view.ruler_drag_touch_id = None;
         self.view.ruler_drag_anchor = None;
@@ -7584,13 +7620,13 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.image_textures.clear();
     app.view.text_style_open = false;
     app.view.shape_insert_mode = false;
+    app.view.shape_quick_tap_insert = false;
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
     app.view.font_popover_open = false;
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
-    app.view.quick_shapes_popover_open = false;
     app.view.color_picker.close();
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
@@ -7660,13 +7696,13 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.text_link_editor_open = false;
     app.view.selection_drag = None;
     app.view.shape_insert_mode = false;
+    app.view.shape_quick_tap_insert = false;
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
     app.view.font_popover_open = false;
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
-    app.view.quick_shapes_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -7805,6 +7841,7 @@ impl PaperCraftApp {
                 self.view.text_insert_mode = false;
                 self.view.text_style_open = false;
                 self.view.shape_insert_mode = false;
+                self.view.shape_quick_tap_insert = false;
                 self.view.clear_shape_drag();
                 self.view.ruler_active = false;
                 self.view.image_insert_error = None;
@@ -8156,12 +8193,20 @@ fn centered_paste_text_geometry(app: &PaperCraftApp, cleaned: &str) -> (f64, f64
         papercraft_doc::MAX_TEXT_BOX_WIDTH,
     );
 
+    let (paste_font, paste_font_family) = if app.view.text_insert_mode {
+        (
+            app.view.text_font_draft,
+            app.view.text_font_family_draft.clone(),
+        )
+    } else {
+        font_picker::resolved_default_text_font(&app.session.prefs, &app.system_fonts.catalog)
+    };
     let mut probe = papercraft_doc::TextItem {
         text: cleaned.to_string(),
         size: app.view.text_size_draft,
         color: app.view.text_color_draft,
-        font: app.view.text_font_draft,
-        font_family: app.view.text_font_family_draft.clone(),
+        font: paste_font,
+        font_family: paste_font_family,
         line_spacing: app.view.text_line_spacing_draft,
         letter_spacing: app.view.text_letter_spacing_draft,
         max_width: Some(wrap_cap),
@@ -8244,12 +8289,23 @@ pub(crate) fn insert_text_on_page(
             "letter_spacing": item.letter_spacing,
             "max_width": item.max_width,
         });
+        if let Some(ref fam) = item.font_family {
+            p["font_family"] = json!(fam);
+        }
         if let Some(link) = resolved_link {
             p["link_url"] = json!(link);
         }
         p
     } else {
         let (x, y, max_width) = centered_paste_text_geometry(app, &cleaned);
+        let (paste_font, paste_font_family) = if app.view.text_insert_mode {
+            (
+                app.view.text_font_draft,
+                app.view.text_font_family_draft.clone(),
+            )
+        } else {
+            font_picker::resolved_default_text_font(&app.session.prefs, &app.system_fonts.catalog)
+        };
         let auto_link = sanitize_link_url(cleaned.trim());
         let resolved_link = explicit_link
             .as_deref()
@@ -8271,8 +8327,8 @@ pub(crate) fn insert_text_on_page(
             "y": y,
             "size": app.view.text_size_draft,
             "color": app.view.text_color_draft,
-            "font": app.view.text_font_draft,
-            "font_family": app.view.text_font_family_draft,
+            "font": paste_font,
+            "font_family": paste_font_family,
             "line_spacing": app.view.text_line_spacing_draft,
             "letter_spacing": app.view.text_letter_spacing_draft,
         });
@@ -8295,6 +8351,7 @@ pub(crate) fn insert_text_on_page(
             app.view.text_link_draft = None;
             app.view.text_link_input.clear();
             app.view.shape_insert_mode = false;
+            app.view.shape_quick_tap_insert = false;
             app.view.clear_shape_drag();
             app.view.ruler_active = false;
             app.view.clear_selection();
@@ -8367,6 +8424,7 @@ pub(crate) fn select_stamped_result(app: &mut PaperCraftApp, res: &serde_json::V
             .execute("tool.select", &json!({ "tool": "Select" }));
         app.view.text_insert_mode = false;
         app.view.shape_insert_mode = false;
+        app.view.shape_quick_tap_insert = false;
         app.view.selected_text = selected.iter().find_map(|o| match o {
             SelectedObject::Text(idx) => Some(*idx),
             _ => None,
@@ -8621,13 +8679,13 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.image_textures.clear();
     app.view.text_style_open = false;
     app.view.shape_insert_mode = false;
+    app.view.shape_quick_tap_insert = false;
     app.view.clear_shape_drag();
     app.view.smoothing_popover_open = false;
     app.view.font_popover_open = false;
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
-    app.view.quick_shapes_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -9338,7 +9396,6 @@ pub(crate) fn apply_toolbar_position(
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
-    app.view.quick_shapes_popover_open = false;
     app.view.color_picker.close();
 }
 

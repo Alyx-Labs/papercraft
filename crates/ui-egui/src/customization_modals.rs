@@ -130,10 +130,6 @@ impl PreviewPainter {
         Rect::from_two_pos(self.rot_pt(rect.min), self.rot_pt(rect.max))
     }
 
-    fn rect_filled(&self, rect: Rect, corner_radius: impl Into<egui::CornerRadius>, fill: Color32) {
-        self.p.rect_filled(self.rot_rect(rect), corner_radius, fill);
-    }
-
     fn rect_stroke(
         &self,
         rect: Rect,
@@ -196,7 +192,11 @@ pub(crate) fn paint_paper_preview_colors_rotated(
     let line = ensure_preview_line_contrast(bg, to_color32(colors.line));
     let margin = to_color32(colors.margin);
 
-    rp.rect_filled(unrot_rect, 4.0, bg);
+    let radius = crate::squircle::PAGE_PREVIEW_CORNER_RADIUS;
+    let fill_rect = rect.shrink(0.5);
+    if fill_rect.is_positive() {
+        crate::squircle::paint_rounded_rect_filled(p, fill_rect, [(radius - 0.5).max(0.0); 4], bg);
+    }
 
     let left = unrot_rect.left() + 4.0;
     let right = unrot_rect.right() - 4.0;
@@ -395,12 +395,9 @@ pub(crate) fn paint_paper_preview_colors_rotated(
         }
     }
 
-    rp.rect_stroke(
-        unrot_rect,
-        4.0,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
+    if border.a() > 0 {
+        crate::squircle::paint_rounded_rect_border(p, rect, [radius; 4], Stroke::new(1.0, border));
+    }
 }
 
 fn paint_horizontal_rules(
@@ -1484,7 +1481,10 @@ pub(crate) fn paint_tint_chip_swatch(
 ) {
     let bg = to_color32(color.background_color());
     let line = ensure_preview_line_contrast(bg, to_color32(color.line_color()));
-    p.rect_filled(rect, 3.0, bg);
+    let fill_rect = rect.shrink(0.5);
+    if fill_rect.is_positive() {
+        crate::squircle::paint_rounded_rect_filled(p, fill_rect, [2.5; 4], bg);
+    }
     let y1 = rect.top() + rect.height() * 0.38;
     let y2 = rect.top() + rect.height() * 0.68;
     p.line_segment(
@@ -1495,7 +1495,7 @@ pub(crate) fn paint_tint_chip_swatch(
         [pos2(rect.left() + 3.0, y2), pos2(rect.right() - 3.0, y2)],
         Stroke::new(0.9, line),
     );
-    p.rect_stroke(rect, 3.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    crate::squircle::paint_rounded_rect_border(p, rect, [3.0; 4], Stroke::new(1.0, border));
 }
 
 #[cfg(test)]
@@ -2708,6 +2708,79 @@ mod tests {
             assert!(top_std.bottom() < label.top());
             assert!(all.bottom() < save.top());
         }
+    }
+
+    #[test]
+    fn paper_preview_insets_fill_inside_rounded_border_and_skips_transparent_border() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::new(72.0, 96.0));
+        let colors = PaperColor::PureWhite.resolved_colors(UiTheme::Light, false);
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(200.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                paint_paper_preview_colors_rotated(
+                    ui.painter(),
+                    rect,
+                    PaperTemplate::RuledNarrow,
+                    colors,
+                    Color32::from_rgb(0x3E, 0x45, 0x52),
+                    0,
+                );
+            },
+        );
+        let paths: Vec<egui::epaint::PathShape> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        assert_eq!(paths.len(), 2, "expected inset rounded fill and border");
+        let fill_bounds = paths[0].visual_bounding_rect();
+        assert!(
+            fill_bounds.left() >= rect.left() + 0.4 && fill_bounds.right() <= rect.right() - 0.4,
+            "paper fill must stay inset inside border centerline: {fill_bounds:?} vs {rect:?}"
+        );
+        assert!((paths[1].stroke.width - 1.0).abs() < 1e-4);
+
+        let out_borderless = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(200.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                paint_paper_preview_colors_rotated(
+                    ui.painter(),
+                    rect,
+                    PaperTemplate::RuledNarrow,
+                    colors,
+                    Color32::TRANSPARENT,
+                    0,
+                );
+            },
+        );
+        let borderless_paths = out_borderless
+            .shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Path(_)))
+            .count();
+        out_borderless.drop_without_applying_deltas();
+        assert_eq!(
+            borderless_paths, 1,
+            "transparent border should emit only the inset fill path"
+        );
     }
 
     #[test]

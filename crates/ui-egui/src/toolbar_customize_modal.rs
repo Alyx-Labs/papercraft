@@ -44,7 +44,12 @@ pub(crate) const fn tool_icon(tool: ToolbarTool) -> Icon {
         ToolbarTool::Stickers => Icon::Sticker,
         ToolbarTool::StickyNote => Icon::StickyNote,
         ToolbarTool::InsertSpace => Icon::InsertSpace,
-        ToolbarTool::QuickShapes => Icon::QuickShapes,
+        ToolbarTool::ShapeLine => Icon::LineShape,
+        ToolbarTool::ShapeRectangle => Icon::RectangleShape,
+        ToolbarTool::ShapeEllipse => Icon::EllipseShape,
+        ToolbarTool::ShapeTriangle => Icon::TriangleShape,
+        ToolbarTool::ShapeArrow => Icon::ArrowShape,
+        ToolbarTool::ShapePolygon => Icon::PolygonShape,
     }
 }
 
@@ -80,8 +85,14 @@ pub(crate) fn toggle_tool_visibility(app: &mut PaperCraftApp, tool: ToolbarTool)
         let mut enabled = app.session.prefs.enabled_optional_toolbar_tools_clean();
         if let Some(idx) = enabled.iter().position(|&item| item == tool) {
             enabled.remove(idx);
-            if tool == ToolbarTool::QuickShapes {
-                app.view.quick_shapes_popover_open = false;
+            if let Some(kind) = tool.shape_kind()
+                && app.view.shape_insert_mode
+                && app.view.selected_shape_kind == kind
+                && app.view.shape_quick_tap_insert
+            {
+                app.view.shape_insert_mode = false;
+                app.view.shape_quick_tap_insert = false;
+                app.view.clear_shape_drag();
             }
         } else {
             enabled.push(tool);
@@ -101,7 +112,7 @@ pub(crate) fn toggle_tool_visibility(app: &mut PaperCraftApp, tool: ToolbarTool)
 
 /// Restores all tools and accessories to their default visibility and canonical order.
 pub(crate) fn reset_toolbar_customization(app: &mut PaperCraftApp) {
-    app.view.quick_shapes_popover_open = false;
+    app.view.shape_quick_tap_insert = false;
     let _ = app.session.execute(
         "theme.set",
         &json!({
@@ -121,6 +132,7 @@ fn tab_tools_ordered(prefs: &UserStudioConfig, tab: ToolbarCustomizeTab) -> Vec<
     match tab {
         ToolbarCustomizeTab::Tools => prefs.ordered_primary_tools(),
         ToolbarCustomizeTab::Accessories => prefs.ordered_accessories(),
+        ToolbarCustomizeTab::Shapes => prefs.ordered_quick_shapes(),
     }
 }
 
@@ -759,8 +771,10 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     let active_idx = match tab {
         ToolbarCustomizeTab::Tools => 0,
         ToolbarCustomizeTab::Accessories => 1,
+        ToolbarCustomizeTab::Shapes => 2,
     };
     let hidden = app.session.prefs.hidden_toolbar_tools_clean();
+    let enabled_optional = app.session.prefs.enabled_optional_toolbar_tools_clean();
     let hidden_tools_count = ToolbarTool::PRIMARY_TOOLS
         .iter()
         .filter(|tool| hidden.contains(tool))
@@ -768,6 +782,10 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     let hidden_acc_count = ToolbarTool::ACCESSORIES
         .iter()
         .filter(|tool| hidden.contains(tool))
+        .count();
+    let enabled_shapes_count = ToolbarTool::QUICK_SHAPES
+        .iter()
+        .filter(|tool| enabled_optional.contains(tool))
         .count();
     let tools_tab_label = if hidden_tools_count > 0 {
         format!("Tools ({hidden_tools_count} hidden)")
@@ -779,6 +797,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     } else {
         "Accessories".to_string()
     };
+    let shapes_tab_label = if enabled_shapes_count > 0 {
+        format!("Shapes ({enabled_shapes_count} on)")
+    } else {
+        "Shapes".to_string()
+    };
     let options = [
         SwitchOption::new(
             Some(Icon::Edit),
@@ -789,7 +812,13 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         SwitchOption::new(
             Some(Icon::Ruler),
             Some(&acc_tab_label),
-            "Show, hide, or reorder sticky notes, insert space, the ruler, image insertion, stickers & elements, and quick shapes",
+            "Show, hide, or reorder sticky notes, insert space, the ruler, image insertion, and stickers & elements",
+            true,
+        ),
+        SwitchOption::new(
+            Some(Icon::QuickShapes),
+            Some(&shapes_tab_label),
+            "Show, hide, or reorder individual geometric shapes (line, rectangle, ellipse, triangle, arrow, polygon) directly on the toolbar — off by default",
             true,
         ),
     ];
@@ -801,10 +830,10 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         SwitchLayout::EqualWidth,
         t,
     ) {
-        let next_tab = if idx == 0 {
-            ToolbarCustomizeTab::Tools
-        } else {
-            ToolbarCustomizeTab::Accessories
+        let next_tab = match idx {
+            0 => ToolbarCustomizeTab::Tools,
+            1 => ToolbarCustomizeTab::Accessories,
+            _ => ToolbarCustomizeTab::Shapes,
         };
         if next_tab != app.view.toolbar_customize_tab {
             ui.ctx()
@@ -815,7 +844,6 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 
     ui.add_space(10.0);
 
-    let enabled_optional = app.session.prefs.enabled_optional_toolbar_tools_clean();
     let active_tab = app.view.toolbar_customize_tab;
     let items = tab_tools_ordered(&app.session.prefs, active_tab);
     let visible: Vec<ToolbarTool> = items
@@ -848,23 +876,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 
     draw_section_label(ui, &format!("VISIBLE IN TOOLBAR ({})", visible.len()), t);
     ui.add_space(4.0);
-    let mut pending_action = draw_tool_card(
-        ui,
-        active_tab,
-        &visible,
-        CardSection::Visible,
-        visible_pen_count,
-        t,
-    );
-
-    ui.add_space(12.0);
-    draw_section_label(
-        ui,
-        &format!("HIDDEN IN OVERFLOW MENU ({})", hidden_in_tab.len()),
-        t,
-    );
-    ui.add_space(4.0);
-    if hidden_in_tab.is_empty() {
+    let mut pending_action = if active_tab == ToolbarCustomizeTab::Shapes && visible.is_empty() {
         SquircleFrame::new()
             .fill(t.panel_bg.gamma_multiply(0.65))
             .stroke(Stroke::new(1.0, t.border.gamma_multiply(0.75)))
@@ -874,36 +886,86 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(
-                        "No hidden items in this section — click the minus button on any optional tool above to move it into the overflow menu.",
+                        "No geometric shapes on the toolbar yet — click the plus button on any shape below to add it directly to the toolbar.",
                     )
                     .size(11.5)
                     .color(t.text_muted),
                 );
             });
-    } else if let Some(action) = draw_tool_card(
-        ui,
-        active_tab,
-        &hidden_in_tab,
-        CardSection::Hidden,
-        visible_pen_count,
-        t,
-    ) {
-        pending_action = Some(action);
-    }
+        None
+    } else {
+        draw_tool_card(
+            ui,
+            active_tab,
+            &visible,
+            CardSection::Visible,
+            visible_pen_count,
+            t,
+        )
+    };
 
-    if !disabled_optional.is_empty() {
-        ui.add_space(12.0);
+    ui.add_space(12.0);
+    if active_tab == ToolbarCustomizeTab::Shapes {
         draw_section_label(
             ui,
-            &format!("OPTIONAL — OFF BY DEFAULT ({})", disabled_optional.len()),
+            &format!("OFF BY DEFAULT ({})", disabled_optional.len()),
             t,
         );
         ui.add_space(4.0);
-        if let Some(action) = draw_tool_card(
+        if disabled_optional.is_empty() {
+            SquircleFrame::new()
+                .fill(t.panel_bg.gamma_multiply(0.65))
+                .stroke(Stroke::new(1.0, t.border.gamma_multiply(0.75)))
+                .corner_radius(12)
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(
+                            "All geometric shapes are shown on the toolbar — click the minus button on any shape above to turn it off.",
+                        )
+                        .size(11.5)
+                        .color(t.text_muted),
+                    );
+                });
+        } else if let Some(action) = draw_tool_card(
             ui,
             active_tab,
             &disabled_optional,
             CardSection::DisabledOptional,
+            visible_pen_count,
+            t,
+        ) {
+            pending_action = Some(action);
+        }
+    } else {
+        draw_section_label(
+            ui,
+            &format!("HIDDEN IN OVERFLOW MENU ({})", hidden_in_tab.len()),
+            t,
+        );
+        ui.add_space(4.0);
+        if hidden_in_tab.is_empty() {
+            SquircleFrame::new()
+                .fill(t.panel_bg.gamma_multiply(0.65))
+                .stroke(Stroke::new(1.0, t.border.gamma_multiply(0.75)))
+                .corner_radius(12)
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(
+                            "No hidden items in this section — click the minus button on any optional tool above to move it into the overflow menu.",
+                        )
+                        .size(11.5)
+                        .color(t.text_muted),
+                    );
+                });
+        } else if let Some(action) = draw_tool_card(
+            ui,
+            active_tab,
+            &hidden_in_tab,
+            CardSection::Hidden,
             visible_pen_count,
             t,
         ) {
@@ -936,7 +998,10 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             "Select is always visible and stays first, and at least one pen type must stay visible. Drag the grip handle on the right to reorder items, or click minus to move optional ones to the overflow menu."
         }
         ToolbarCustomizeTab::Accessories => {
-            "Drag the grip handle on the right to reorder accessories, or hide them into the overflow menu behind the arrow on the right of the toolbar. Optional features off by default can be enabled above."
+            "Drag the grip handle on the right to reorder accessories, or hide them into the overflow menu behind the arrow on the right of the toolbar."
+        }
+        ToolbarCustomizeTab::Shapes => {
+            "Every geometric shape is off by default. Click plus to pin individual shapes directly on the toolbar for quick tap-to-drop or drag-to-draw placement, drag handles to reorder them, or click minus to turn them off."
         }
     };
     ui.add(egui::Label::new(RichText::new(note).size(11.0).color(t.text_muted)).wrap());
@@ -1309,25 +1374,23 @@ mod tests {
     }
 
     #[test]
-    fn quick_shapes_optional_accessory_starts_disabled_and_toggles_cleanly() {
+    fn quick_shapes_tab_starts_all_disabled_toggles_and_reorders() {
         for theme in [
             papercraft_doc::UiTheme::Light,
             papercraft_doc::UiTheme::Dark,
         ] {
             let mut app = test_app();
             app.session.prefs.theme = theme;
-            app.view.toolbar_customize_tab = ToolbarCustomizeTab::Accessories;
-            assert!(
-                !app.session
-                    .prefs
-                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
-            );
-            assert!(
-                !app.session
-                    .prefs
-                    .hidden_toolbar_tools_ordered()
-                    .contains(&ToolbarTool::QuickShapes)
-            );
+            app.view.toolbar_customize_tab = ToolbarCustomizeTab::Shapes;
+            for &tool in ToolbarTool::QUICK_SHAPES {
+                assert!(!app.session.prefs.is_toolbar_tool_visible(tool));
+                assert!(
+                    !app.session
+                        .prefs
+                        .hidden_toolbar_tools_ordered()
+                        .contains(&tool)
+                );
+            }
 
             let ctx = egui::Context::default();
             let mut time = 0.0_f64;
@@ -1336,57 +1399,99 @@ mod tests {
                 shapes = run_modal_frame(&ctx, &mut app, &mut time, Vec::new());
             }
             assert!(
-                find_label_pos(&shapes, "Quick Shapes").is_some(),
-                "Quick Shapes should appear under Accessories"
+                find_label_pos(&shapes, "VISIBLE IN TOOLBAR (0)").is_some(),
+                "Shapes tab should start with zero shapes visible"
             );
             assert!(
-                find_label_pos(&shapes, "OPTIONAL — OFF BY DEFAULT (1)").is_some(),
-                "Quick Shapes should be grouped under the off-by-default section"
+                find_label_pos(&shapes, "OFF BY DEFAULT (6)").is_some(),
+                "All 6 shapes should be listed under OFF BY DEFAULT"
             );
-            assert!(
-                recorded_handle_rect(&ctx, ToolbarTool::QuickShapes).is_none(),
-                "Disabled optional tool must not show a drag handle"
-            );
+            for label in [
+                "Line",
+                "Rectangle",
+                "Ellipse",
+                "Triangle",
+                "Arrow",
+                "Polygon",
+            ] {
+                assert!(
+                    find_label_pos(&shapes, label).is_some(),
+                    "Shapes tab should list {label}"
+                );
+            }
+            for &tool in ToolbarTool::QUICK_SHAPES {
+                assert!(
+                    recorded_handle_rect(&ctx, tool).is_none(),
+                    "Disabled shape {tool:?} must not show a drag handle"
+                );
+            }
 
-            // Enabling moves Quick Shapes into Visible in Toolbar and exposes its drag handle.
-            toggle_tool_visibility(&mut app, ToolbarTool::QuickShapes);
+            // Enable Rectangle and Triangle and drag Triangle above Rectangle.
+            toggle_tool_visibility(&mut app, ToolbarTool::ShapeRectangle);
+            toggle_tool_visibility(&mut app, ToolbarTool::ShapeTriangle);
             assert!(
                 app.session
                     .prefs
-                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+                    .is_toolbar_tool_visible(ToolbarTool::ShapeRectangle)
+            );
+            assert!(
+                app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::ShapeTriangle)
             );
             clear_recorded_handles(&ctx);
-            let shapes_enabled = run_modal_frame(&ctx, &mut app, &mut time, Vec::new());
-            assert!(
-                find_label_pos(&shapes_enabled, "OPTIONAL — OFF BY DEFAULT (1)").is_none(),
-                "Off-by-default section hides once all optional items are enabled"
+            for _ in 0..20 {
+                shapes = run_modal_frame(&ctx, &mut app, &mut time, Vec::new());
+            }
+            assert!(find_label_pos(&shapes, "VISIBLE IN TOOLBAR (2)").is_some());
+            assert!(find_label_pos(&shapes, "OFF BY DEFAULT (4)").is_some());
+            let tri_handle = recorded_handle_rect(&ctx, ToolbarTool::ShapeTriangle)
+                .expect("Triangle grip handle")
+                .center();
+            let rect_top = find_label_pos(&shapes, "Rectangle")
+                .expect("Rectangle row")
+                .top();
+            let _ = perform_drag(
+                &ctx,
+                &mut app,
+                &mut time,
+                tri_handle,
+                egui::pos2(tri_handle.x, rect_top - 2.0),
+                false,
             );
-            assert!(
-                recorded_handle_rect(&ctx, ToolbarTool::QuickShapes).is_some(),
-                "Enabled Quick Shapes should be reorderable"
+            let visible_shapes: Vec<ToolbarTool> = app
+                .session
+                .prefs
+                .ordered_quick_shapes()
+                .into_iter()
+                .filter(|tool| app.session.prefs.is_toolbar_tool_visible(*tool))
+                .collect();
+            assert_eq!(
+                visible_shapes,
+                vec![ToolbarTool::ShapeTriangle, ToolbarTool::ShapeRectangle]
             );
 
-            // Disabling turns it off again and closes any open popover.
-            app.view.quick_shapes_popover_open = true;
-            toggle_tool_visibility(&mut app, ToolbarTool::QuickShapes);
+            // Disabling the armed quick shape disarms quick-tap insert mode.
+            app.view.shape_insert_mode = true;
+            app.view.shape_quick_tap_insert = true;
+            app.view.selected_shape_kind = papercraft_doc::ShapeKind::Triangle;
+            toggle_tool_visibility(&mut app, ToolbarTool::ShapeTriangle);
             assert!(
                 !app.session
                     .prefs
-                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+                    .is_toolbar_tool_visible(ToolbarTool::ShapeTriangle)
             );
-            assert!(!app.view.quick_shapes_popover_open);
+            assert!(!app.view.shape_insert_mode);
+            assert!(!app.view.shape_quick_tap_insert);
 
-            // Reset to Default also restores disabled state.
-            toggle_tool_visibility(&mut app, ToolbarTool::QuickShapes);
-            app.view.quick_shapes_popover_open = true;
+            // Reset to Default disables all shapes and restores canonical order.
             reset_toolbar_customization(&mut app);
             assert!(app.session.prefs.enabled_optional_toolbar_tools.is_empty());
-            assert!(
-                !app.session
-                    .prefs
-                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+            assert!(app.session.prefs.toolbar_tool_order.is_empty());
+            assert_eq!(
+                app.session.prefs.ordered_quick_shapes(),
+                ToolbarTool::QUICK_SHAPES
             );
-            assert!(!app.view.quick_shapes_popover_open);
         }
     }
 }

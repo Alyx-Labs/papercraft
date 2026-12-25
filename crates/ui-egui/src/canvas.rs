@@ -610,7 +610,7 @@ fn paint_page_sheet_base(p: &egui::Painter, page_rect: Rect, bg: Color32) {
         .with_round_to_pixels(false),
     ));
     p.add(Shape::Rect(
-        egui::epaint::RectShape::filled(page_rect, CornerRadius::same(2), bg)
+        egui::epaint::RectShape::filled(page_rect, CornerRadius::ZERO, bg)
             .with_round_to_pixels(false),
     ));
 }
@@ -665,16 +665,6 @@ fn draw_paper_template(
     for shape in &cache.shapes {
         p.add(shape.clone());
     }
-
-    p.add(Shape::Rect(
-        egui::epaint::RectShape::stroke(
-            page_rect,
-            CornerRadius::same(2),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)),
-            StrokeKind::Outside,
-        )
-        .with_round_to_pixels(false),
-    ));
 }
 
 #[inline]
@@ -2268,6 +2258,7 @@ pub(crate) fn clear_inline_text_editor_state(app: &mut PaperCraftApp, close_styl
     app.view.text_link_input.clear();
     app.view.text_link_editor_open = false;
     app.view.text_sticky_note_draft = None;
+    crate::font_picker::apply_default_text_font_to_draft(app);
     app.view.text_editor_needs_focus = false;
     app.view.text_draft.clear();
     app.view.text_prev_draft.clear();
@@ -2295,6 +2286,7 @@ fn cancel_newborn_inline_text_edit(app: &mut PaperCraftApp, restore_selection: b
     app.view.text_link_input.clear();
     app.view.text_link_editor_open = false;
     app.view.text_sticky_note_draft = None;
+    crate::font_picker::apply_default_text_font_to_draft(app);
     app.view.text_insert_error = None;
     app.view.text_style_open = false;
     app.view.tap_gesture.newborn_text_opened_by_touch = false;
@@ -4468,19 +4460,26 @@ pub(crate) fn insert_sticky_note_at(
     }
     .sanitized();
     let ink_color = papercraft_doc::StickyNoteStyle::ideal_ink_color(sticky.color);
-    let params = serde_json::json!({
+    let (default_font, default_family) = crate::font_picker::resolved_default_text_font(
+        &app.session.prefs,
+        &app.system_fonts.catalog,
+    );
+    let mut params = serde_json::json!({
         "text": "",
         "x": x,
         "y": y,
         "size": papercraft_doc::DEFAULT_STICKY_NOTE_TEXT_SIZE,
         "color": ink_color,
-        "font": papercraft_doc::TextFont::Sans,
+        "font": default_font,
         "alignment": papercraft_doc::TextAlignment::Left,
         "line_spacing": papercraft_doc::DEFAULT_TEXT_LINE_SPACING,
         "letter_spacing": papercraft_doc::DEFAULT_TEXT_LETTER_SPACING,
         "max_width": card_w,
         "sticky_note": sticky,
     });
+    if let Some(fam) = default_family {
+        params["font_family"] = serde_json::json!(fam);
+    }
     let res = app.session.execute("text.insert", &params).ok()?;
     let idx = res
         .get("textIndex")
@@ -5471,6 +5470,7 @@ fn handle_drawing_input(
         app.view.sticky_note_insert_mode = false;
         app.view.text_sticky_note_draft = None;
         app.view.shape_insert_mode = false;
+        app.view.shape_quick_tap_insert = false;
         app.view.clear_shape_drag();
         app.view.clear_selection();
         app.session.cancel_live_stroke();
@@ -5829,23 +5829,8 @@ fn handle_shape_input(
     };
     if released {
         let raw_end = app.view.shape_drag_end.unwrap_or(start);
-        let effective_modifiers = effective_shape_drag_modifiers(app, modifiers);
-        let (mut start, mut end, _) =
-            resolve_shape_drag_with_snap(app, start, raw_end, effective_modifiers);
-        if is_infinite_flow_mode(app) {
-            let s = crate::canvas_flow::clamp_point_to_page(
-                Point::new(start[0], start[1]),
-                app.session.doc.width,
-                app.session.doc.height,
-            );
-            let e = crate::canvas_flow::clamp_point_to_page(
-                Point::new(end[0], end[1]),
-                app.session.doc.width,
-                app.session.doc.height,
-            );
-            start = [s.x, s.y];
-            end = [e.x, e.y];
-        }
+        let (start, end) =
+            resolve_shape_release_endpoints(app, start, raw_end, end_pos, modifiers);
         let border_color = crate::toolbar::effective_shape_insert_border(app)
             .unwrap_or(papercraft_color::Color::TRANSPARENT);
         let fill_color = crate::toolbar::effective_shape_insert_fill(app);
@@ -5877,6 +5862,69 @@ fn handle_shape_input(
             ui.ctx().request_repaint();
         }
     }
+}
+
+fn resolve_shape_release_endpoints(
+    app: &PaperCraftApp,
+    start: [f64; 2],
+    raw_end: [f64; 2],
+    end_pos: Option<Pos2>,
+    modifiers: egui::Modifiers,
+) -> ([f64; 2], [f64; 2]) {
+    let tap_distance_px = match (app.view.live_action_start_pos, end_pos) {
+        (Some(origin), Some(cur)) => f64::from(cur.distance(origin)),
+        (Some(_), None) => 0.0,
+        (None, _) => (raw_end[0] - start[0]).hypot(raw_end[1] - start[1]),
+    };
+    let is_quick_tap = app.view.shape_quick_tap_insert && tap_distance_px < 4.0;
+    let (mut resolved_start, mut resolved_end) = if is_quick_tap {
+        quick_tap_shape_box(app, app.view.selected_shape_kind, raw_end)
+    } else {
+        let effective_modifiers = effective_shape_drag_modifiers(app, modifiers);
+        let (s, e, _) = resolve_shape_drag_with_snap(app, start, raw_end, effective_modifiers);
+        (s, e)
+    };
+    if is_infinite_flow_mode(app) {
+        let s = crate::canvas_flow::clamp_point_to_page(
+            Point::new(resolved_start[0], resolved_start[1]),
+            app.session.doc.width,
+            app.session.doc.height,
+        );
+        let e = crate::canvas_flow::clamp_point_to_page(
+            Point::new(resolved_end[0], resolved_end[1]),
+            app.session.doc.width,
+            app.session.doc.height,
+        );
+        resolved_start = [s.x, s.y];
+        resolved_end = [e.x, e.y];
+    }
+    (resolved_start, resolved_end)
+}
+
+fn quick_tap_shape_box(
+    app: &PaperCraftApp,
+    kind: ShapeKind,
+    center: [f64; 2],
+) -> ([f64; 2], [f64; 2]) {
+    let (w, h) = match kind {
+        ShapeKind::Line | ShapeKind::Arrow => (180.0, 0.0),
+        ShapeKind::Rectangle | ShapeKind::Ellipse => (140.0, 140.0),
+        ShapeKind::Triangle => (156.0, 136.0),
+        ShapeKind::Polygon => (144.0, 144.0),
+    };
+    let mut left = center[0] - w * 0.5;
+    let mut top = center[1] - h * 0.5;
+    if is_infinite_flow_mode(app) {
+        let page_w = f64::from(app.session.doc.width);
+        let page_h = f64::from(app.session.doc.height);
+        if w <= page_w {
+            left = left.clamp(0.0, page_w - w);
+        }
+        if h <= page_h {
+            top = top.clamp(0.0, page_h - h);
+        }
+    }
+    ([left, top], [left + w, top + h])
 }
 
 fn constrain_shape_drag(
@@ -10374,7 +10422,7 @@ fn selection_handle_for_app(
         .and_then(|bounds| non_text_handle_hit(bounds, clip_rect, pos, radii).map(|(_, h)| h))
 }
 
-pub(crate) fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
+fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
     let objects = crate::expand_selection_for_groups(&app.session.doc, &objects);
     let mut unique = Vec::with_capacity(objects.len());
     let mut seen = HashSet::with_capacity(objects.len());
@@ -17760,15 +17808,6 @@ fn paint_sibling_page_sheet(
             p.add(shape.clone());
         }
         paint_page_space_bands(p, page_rect, page.height, &page.page_spaces);
-        p.add(Shape::Rect(
-            egui::epaint::RectShape::stroke(
-                page_rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)),
-                StrokeKind::Outside,
-            )
-            .with_round_to_pixels(false),
-        ));
     }
 }
 
@@ -18354,7 +18393,10 @@ fn blueprint_content_bounds_page(doc: &Document) -> (f64, f64, f64, f64) {
     )
 }
 
-fn canvas_scroll_bounds(app: &PaperCraftApp, avail: Rect) -> (CanvasScrollBounds, CanvasScrollBounds) {
+fn canvas_scroll_bounds(
+    app: &PaperCraftApp,
+    avail: Rect,
+) -> (CanvasScrollBounds, CanvasScrollBounds) {
     let pad_x = f64::from((avail.width() * 0.04).clamp(8.0, 32.0));
     let pad_y = f64::from((avail.height() * 0.04).clamp(8.0, 28.0));
     let scale = if app.view.zoom.is_finite() && app.view.zoom > 0.01 {
@@ -18364,17 +18406,15 @@ fn canvas_scroll_bounds(app: &PaperCraftApp, avail: Rect) -> (CanvasScrollBounds
     };
     let (bx0, by0, bx1, by1) = if is_infinite_flow_mode(app) {
         let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
-        let active_slot = layout
-            .slots
-            .get(layout.active_index)
-            .copied()
-            .unwrap_or(crate::canvas_flow::StackedPageSlot {
+        let active_slot = layout.slots.get(layout.active_index).copied().unwrap_or(
+            crate::canvas_flow::StackedPageSlot {
                 index: 0,
                 width: f64::from(app.session.doc.width.max(64)),
                 height: f64::from(app.session.doc.height.max(64)),
                 stack_x: -0.5 * f64::from(app.session.doc.width.max(64)),
                 stack_y: 0.0,
-            });
+            },
+        );
         let stack_origin_y = app.view.pan[1] - active_slot.stack_y * scale;
         let spine_x = app.view.pan[0] - active_slot.stack_x * scale;
         let half_w = layout.max_width * 0.5 * scale;
@@ -18670,7 +18710,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 p.add(Shape::Rect(
                     egui::epaint::RectShape::filled(
                         page_rect,
-                        CornerRadius::same(2),
+                        CornerRadius::ZERO,
                         paper_tint.gamma_multiply(page_veil),
                     )
                     .with_round_to_pixels(false),
@@ -21874,6 +21914,95 @@ mod tests {
         assert_eq!(app.session.active_tool, ToolKind::Select);
         assert_eq!(app.view.selected_object, Some(SelectedObject::Shape(1)));
         assert_eq!(app.view.selected_objects, vec![SelectedObject::Shape(1)]);
+    }
+
+    #[test]
+    fn quick_shape_tap_inserts_default_size_and_drag_inserts_custom_size() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.view.shape_insert_mode = true;
+        app.view.shape_quick_tap_insert = true;
+        app.view.selected_shape_kind = ShapeKind::Triangle;
+
+        let xf = page_affine(&app);
+        let to_scr = |x: f64, y: f64| {
+            let s = xf.to_screen(Point::new(x, y));
+            pos2(s.x as f32, s.y as f32)
+        };
+
+        // Single tap (< 4 pt) drops a default-sized centered Triangle and selects it.
+        let tap = to_scr(240.0, 260.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(tap),
+                egui::Event::PointerButton {
+                    pos: tap,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: tap,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        let tapped = &app.session.doc.shapes[0];
+        assert_eq!(tapped.kind, ShapeKind::Triangle);
+        assert!(((tapped.x2 - tapped.x1).abs() - 156.0).abs() < 1e-2);
+        assert!(((tapped.y2 - tapped.y1).abs() - 136.0).abs() < 1e-2);
+        assert!(((tapped.x1 + tapped.x2) * 0.5 - 240.0).abs() < 1.0);
+        assert!(((tapped.y1 + tapped.y2) * 0.5 - 260.0).abs() < 1.0);
+        assert!(!app.view.shape_insert_mode);
+        assert!(!app.view.shape_quick_tap_insert);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
+        assert_eq!(app.view.selected_object, Some(SelectedObject::Shape(0)));
+
+        // Dragging (>= 4 pt) while quick-tap is armed draws the custom dragged rectangle.
+        app.view.clear_selection();
+        app.view.shape_insert_mode = true;
+        app.view.shape_quick_tap_insert = true;
+        app.view.selected_shape_kind = ShapeKind::Rectangle;
+        app.session.prefs.snap_to_grid = false;
+        app.session.prefs.snap_to_alignment_guides = false;
+        let p0 = to_scr(100.0, 120.0);
+        let p1 = to_scr(220.0, 200.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerMoved(p0),
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(p1),
+                egui::Event::PointerButton {
+                    pos: p1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 2);
+        let dragged = &app.session.doc.shapes[1];
+        assert_eq!(dragged.kind, ShapeKind::Rectangle);
+        assert!(((dragged.x2 - dragged.x1).abs() - 120.0).abs() < 1.0);
+        assert!(((dragged.y2 - dragged.y1).abs() - 80.0).abs() < 1.0);
+        assert!(!app.view.shape_insert_mode);
+        assert!(!app.view.shape_quick_tap_insert);
     }
 
     #[test]
@@ -33751,5 +33880,79 @@ mod tests {
             viewport_max: 800.0,
         };
         assert!(nan_bounds.resolve().is_none());
+    }
+
+    #[test]
+    fn canvas_page_sheets_stay_square_and_borderless() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let page_rect = Rect::from_min_size(pos2(100.0, 80.0), Vec2::new(600.0, 800.0));
+        let colors = papercraft_doc::PaperColor::PureWhite.resolved_colors(UiTheme::Light, false);
+        let xf = Affine2::new(1.0, 100.0, 80.0);
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 960.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw_paper_template(&mut app, ui.painter(), colors, page_rect, xf);
+            },
+        );
+        let has_matching_sheet = out.shapes.iter().any(|c| {
+            matches!(
+                &c.shape,
+                Shape::Rect(r) if r.rect == page_rect && r.corner_radius == CornerRadius::ZERO && r.fill != Color32::TRANSPARENT
+            )
+        });
+        let has_sheet_border = out.shapes.iter().any(|c| {
+            matches!(
+                &c.shape,
+                Shape::Rect(r) if r.rect == page_rect && r.stroke.width > 0.0
+            )
+        });
+        out.drop_without_applying_deltas();
+        assert!(
+            has_matching_sheet,
+            "canvas sheet fill must use zero corner radius"
+        );
+        assert!(
+            !has_sheet_border,
+            "canvas sheet must not paint a border stroke"
+        );
+
+        let sib_page = app
+            .session
+            .doc
+            .with_resolved_page(0, Clone::clone)
+            .expect("page 0");
+        let out_sib = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 960.0))),
+                ..Default::default()
+            },
+            |ui| {
+                paint_sibling_page_sheet(
+                    &app.session.doc,
+                    &sib_page,
+                    ui.ctx(),
+                    ui.painter(),
+                    page_rect,
+                    colors,
+                    &[],
+                );
+            },
+        );
+        let sib_has_border = out_sib.shapes.iter().any(|c| {
+            matches!(
+                &c.shape,
+                Shape::Rect(r) if r.rect == page_rect && r.stroke.width > 0.0
+            )
+        });
+        out_sib.drop_without_applying_deltas();
+        assert!(
+            !sib_has_border,
+            "sibling canvas sheet must not paint a border stroke"
+        );
     }
 }
