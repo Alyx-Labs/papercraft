@@ -33,11 +33,12 @@ use papercraft_doc::{
     StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
     StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, ToolbarTool,
     UiTheme, UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
-    folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
-    sanitize_font_family_name, sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name,
-    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
-    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
-    sanitize_preset_id, sanitize_preset_name, sanitize_template_id, sanitize_toolbar_tool_order,
+    folder_path_suffix, normalize_sticker_folders_and_elements,
+    sanitize_enabled_optional_toolbar_tools, sanitize_folder_path, sanitize_font_family_name,
+    sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name, sanitize_library_folders,
+    sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title,
+    sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id,
+    sanitize_preset_name, sanitize_template_id, sanitize_toolbar_tool_order,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -627,7 +628,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "pen.setPointerStyle",
         label: "Set Pen Pointer Style",
-        description: "Choose the canvas pointer style for writing pens and whether to hide the custom pointer while actively writing",
+        description: "Choose the canvas pointer style, size scale, and hide-while-writing behavior for writing pens",
     },
     CommandSpec {
         id: "canvas.setSnapSettings",
@@ -1226,6 +1227,8 @@ struct SetThemeParams {
     dock_presets_pinned: Option<bool>,
     #[serde(default)]
     hidden_toolbar_tools: Option<Vec<ToolbarTool>>,
+    #[serde(default)]
+    enabled_optional_toolbar_tools: Option<Vec<ToolbarTool>>,
     #[serde(default)]
     toolbar_tool_order: Option<Vec<ToolbarTool>>,
     persist: Option<bool>,
@@ -8362,6 +8365,7 @@ impl SetThemeParams {
             || self.toolbar_auto_hide.is_some()
             || self.dock_presets_pinned.is_some()
             || self.hidden_toolbar_tools.is_some()
+            || self.enabled_optional_toolbar_tools.is_some()
             || self.toolbar_tool_order.is_some()
     }
 }
@@ -8406,6 +8410,7 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
         || p.toolbar_auto_hide.is_some()
         || p.dock_presets_pinned.is_some()
         || p.hidden_toolbar_tools.is_some()
+        || p.enabled_optional_toolbar_tools.is_some()
         || p.toolbar_tool_order.is_some()
         || (session.is_sync_theme_enabled() && touches_appearance)
         || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
@@ -8499,7 +8504,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, or `toolbar_tool_order`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, `enabled_optional_toolbar_tools`, or `toolbar_tool_order`",
         ));
     }
     for (field, val) in [
@@ -8576,6 +8581,12 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         if hidden.contains(&ToolbarTool::Select) {
             return Err(invalid(id, "Select cannot be hidden from the toolbar"));
         }
+        if hidden.iter().any(|tool| tool.is_default_hidden()) {
+            return Err(invalid(
+                id,
+                "Optional default-hidden tools are controlled via `enabled_optional_toolbar_tools`",
+            ));
+        }
         if ToolbarTool::PENS.iter().all(|pen| hidden.contains(pen)) {
             return Err(invalid(
                 id,
@@ -8583,6 +8594,16 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
             ));
         }
         session.prefs.hidden_toolbar_tools = sanitize_hidden_toolbar_tools(hidden);
+    }
+    if let Some(enabled) = &p.enabled_optional_toolbar_tools {
+        if enabled.iter().any(|tool| !tool.is_default_hidden()) {
+            return Err(invalid(
+                id,
+                "Only optional default-hidden tools can be listed in `enabled_optional_toolbar_tools`",
+            ));
+        }
+        session.prefs.enabled_optional_toolbar_tools =
+            sanitize_enabled_optional_toolbar_tools(enabled);
     }
     if let Some(order) = &p.toolbar_tool_order {
         if order
@@ -8608,6 +8629,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "toolbar_auto_hide": session.prefs.toolbar_auto_hide,
         "dock_presets_pinned": session.prefs.dock_presets_pinned,
         "hidden_toolbar_tools": session.prefs.hidden_toolbar_tools,
+        "enabled_optional_toolbar_tools": session.prefs.enabled_optional_toolbar_tools,
         "toolbar_tool_order": session.prefs.toolbar_tool_order,
     }))
 }
@@ -9030,6 +9052,7 @@ fn cmd_pen_set_scribble_to_erase(
 #[derive(Deserialize)]
 struct SetPenPointerStyleParams {
     style: Option<PenPointerStyle>,
+    size_scale: Option<f32>,
     hide_while_writing: Option<bool>,
     #[serde(default)]
     reset: bool,
@@ -9042,18 +9065,27 @@ fn cmd_pen_set_pointer_style(
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: SetPenPointerStyleParams = parse_params(id, params)?;
-    if !p.reset && p.style.is_none() && p.hide_while_writing.is_none() {
+    if !p.reset && p.style.is_none() && p.size_scale.is_none() && p.hide_while_writing.is_none() {
         return Err(invalid(
             id,
-            "requires at least one of `style`, `hide_while_writing`, or `reset: true`",
+            "requires at least one of `style`, `size_scale`, `hide_while_writing`, or `reset: true`",
         ));
     }
+    let next_scale = match p.size_scale {
+        Some(raw) if raw.is_finite() => Some(UserStudioConfig::sanitize_pen_pointer_scale(raw)),
+        Some(_) => return Err(invalid(id, "`size_scale` must be a finite number")),
+        None => None,
+    };
     if p.reset {
         session.prefs.pen_pointer_style = PenPointerStyle::default();
+        session.prefs.pen_pointer_scale = UserStudioConfig::DEFAULT_PEN_POINTER_SCALE;
         session.prefs.hide_pointer_while_writing = false;
     }
     if let Some(style) = p.style {
         session.prefs.pen_pointer_style = style;
+    }
+    if let Some(size_scale) = next_scale {
+        session.prefs.pen_pointer_scale = size_scale;
     }
     if let Some(hide_while_writing) = p.hide_while_writing {
         session.prefs.hide_pointer_while_writing = hide_while_writing;
@@ -9064,6 +9096,7 @@ fn cmd_pen_set_pointer_style(
     session.bump_revision();
     Ok(json!({
         "style": session.prefs.pen_pointer_style,
+        "size_scale": session.prefs.pen_pointer_scale,
         "hide_while_writing": session.prefs.hide_pointer_while_writing,
     }))
 }
@@ -11895,6 +11928,66 @@ mod tests {
             .expect("reset hidden toolbar tools");
         assert!(s.prefs.hidden_toolbar_tools.is_empty());
         assert_eq!(cleared["hidden_toolbar_tools"], json!([]));
+
+        // Reject default-hidden optional tools in hidden_toolbar_tools.
+        assert!(
+            s.execute(
+                "theme.set",
+                &json!({ "hidden_toolbar_tools": ["QuickShapes"] })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn theme_set_validates_and_updates_enabled_optional_toolbar_tools() {
+        let mut s = Session::default();
+        s.sync.track_manifest = true;
+        assert!(s.prefs.enabled_optional_toolbar_tools.is_empty());
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+
+        // Reject non-optional tools in enabled_optional_toolbar_tools.
+        assert!(
+            s.execute(
+                "theme.set",
+                &json!({ "enabled_optional_toolbar_tools": ["Ruler"] })
+            )
+            .is_err()
+        );
+        assert!(s.prefs.enabled_optional_toolbar_tools.is_empty());
+        assert!(!s.sync.prefs_dirty_pending);
+
+        // Enabling QuickShapes deduplicates and marks prefs dirty.
+        let res = s
+            .execute(
+                "theme.set",
+                &json!({
+                    "enabled_optional_toolbar_tools": ["QuickShapes", "QuickShapes"]
+                }),
+            )
+            .expect("enable QuickShapes");
+        assert_eq!(
+            s.prefs.enabled_optional_toolbar_tools,
+            vec![ToolbarTool::QuickShapes]
+        );
+        assert_eq!(
+            res["enabled_optional_toolbar_tools"],
+            json!(["QuickShapes"])
+        );
+        assert!(s.prefs.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(s.sync.prefs_dirty_pending);
+        assert!(!s.has_dirty_notebooks());
+
+        // Clearing disables QuickShapes again.
+        let cleared = s
+            .execute(
+                "theme.set",
+                &json!({ "enabled_optional_toolbar_tools": [] }),
+            )
+            .expect("disable QuickShapes");
+        assert!(s.prefs.enabled_optional_toolbar_tools.is_empty());
+        assert!(!s.prefs.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert_eq!(cleared["enabled_optional_toolbar_tools"], json!([]));
     }
 
     #[test]

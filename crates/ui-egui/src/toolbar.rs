@@ -341,7 +341,8 @@ fn primary_tool_idx(tool: ToolbarTool) -> Option<usize> {
         | ToolbarTool::InsertSpace
         | ToolbarTool::Ruler
         | ToolbarTool::Image
-        | ToolbarTool::Stickers => None,
+        | ToolbarTool::Stickers
+        | ToolbarTool::QuickShapes => None,
     }
 }
 
@@ -1814,6 +1815,7 @@ fn clear_overlay_tools(app: &mut PaperCraftApp, close_color_picker: bool) {
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1904,6 +1906,7 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1913,6 +1916,61 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
     app.view.shape_drag_end = None;
     app.view.shape_drag_touch_id = None;
     app.view.color_picker.close();
+}
+
+pub(crate) fn activate_shape_draw_tool(app: &mut PaperCraftApp) {
+    crate::canvas::commit_pending_text(app);
+    app.view.shape_insert_mode = true;
+    app.view.text_insert_mode = false;
+    app.view.sticky_note_insert_mode = false;
+    app.view.insert_space_mode = false;
+    app.view.selected_space_index = None;
+    app.view.space_drag = None;
+    app.view.clear_selection();
+    app.view.text_style_open = false;
+    app.view.text_link_editor_open = false;
+    app.view.text_link_draft = None;
+    app.view.text_link_input.clear();
+    app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
+    app.view.elements_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
+    clear_ruler_drag(app);
+    app.view.shape_drag_start = None;
+    app.view.shape_drag_end = None;
+    app.view.shape_drag_touch_id = None;
+    app.view.color_picker.close();
+}
+
+fn toggle_quick_shapes_popover(app: &mut PaperCraftApp) {
+    crate::canvas::commit_pending_text(app);
+    app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
+    app.view.elements_popover_open = false;
+    app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = !app.view.quick_shapes_popover_open;
+}
+
+fn draw_quick_shapes_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let read_only = app.session.is_read_only();
+    let tools_enabled = !read_only;
+    let resp = toolbar_icon_button(
+        ui,
+        Icon::QuickShapes,
+        None,
+        !read_only && app.view.quick_shapes_popover_open,
+        tools_enabled,
+        t,
+    )
+    .on_hover_text(tool_tip_text(
+        read_only,
+        "Quick Shapes — place geometric shapes like squares, circles, and triangles directly on the page",
+    ));
+    app.view.quick_shapes_popover_anchor = Some(resp.rect);
+    if resp.clicked() {
+        toggle_quick_shapes_popover(app);
+    }
 }
 
 fn tool_tip_text(read_only: bool, normal: &str) -> String {
@@ -2097,6 +2155,7 @@ fn apply_primary_tool_click(app: &mut PaperCraftApp, idx: usize) {
             app.view.text_link_input.clear();
             app.view.smoothing_popover_open = false;
             app.view.snap_popover_open = false;
+            app.view.quick_shapes_popover_open = false;
             clear_ruler_drag(app);
             app.view.shape_drag_start = None;
             app.view.shape_drag_end = None;
@@ -2165,6 +2224,9 @@ fn is_toolbar_tool_active(app: &PaperCraftApp, tool: ToolbarTool) -> bool {
             ToolbarTool::InsertSpace => !app.session.is_read_only() && app.view.insert_space_mode,
             ToolbarTool::Ruler => !app.session.is_read_only() && app.view.ruler_active,
             ToolbarTool::Stickers => !app.session.is_read_only() && app.view.elements_popover_open,
+            ToolbarTool::QuickShapes => {
+                !app.session.is_read_only() && app.view.quick_shapes_popover_open
+            }
             _ => false,
         },
     }
@@ -2200,8 +2262,10 @@ fn activate_toolbar_tool(app: &mut PaperCraftApp, tool: ToolbarTool) {
             app.view.smoothing_popover_open = false;
             app.view.snap_popover_open = false;
             app.view.toolbar_overflow_popover_open = false;
+            app.view.quick_shapes_popover_open = false;
             app.view.elements_popover_open = !app.view.elements_popover_open;
         }
+        ToolbarTool::QuickShapes => toggle_quick_shapes_popover(app),
         _ => {}
     }
 }
@@ -2343,6 +2407,7 @@ fn draw_stickers_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         app.view.smoothing_popover_open = false;
         app.view.snap_popover_open = false;
         app.view.toolbar_overflow_popover_open = false;
+        app.view.quick_shapes_popover_open = false;
         app.view.elements_popover_open = !app.view.elements_popover_open;
     }
 }
@@ -2389,6 +2454,7 @@ fn draw_accessory_button(
         ToolbarTool::Ruler => draw_ruler_button(app, ui, t),
         ToolbarTool::Image => draw_image_button(app, ui, t),
         ToolbarTool::Stickers => draw_stickers_button(app, ui, t),
+        ToolbarTool::QuickShapes => draw_quick_shapes_button(app, ui, t),
         _ => {}
     }
 }
@@ -2486,6 +2552,7 @@ fn draw_toolbar_overflow_button(
         app.view.smoothing_popover_open = false;
         app.view.snap_popover_open = false;
         app.view.elements_popover_open = false;
+        app.view.quick_shapes_popover_open = false;
         if hidden_count == 0 {
             app.view.toolbar_overflow_popover_open = false;
             crate::modal::open(app, crate::modal::ActiveModal::CustomizeToolbar);
@@ -6864,6 +6931,7 @@ fn push_pen_quick_bar(
                 app.view.smoothing_popover_anchor = Some(resp.rect);
                 app.view.snap_popover_open = false;
                 app.view.elements_popover_open = false;
+                app.view.quick_shapes_popover_open = false;
                 app.view.color_picker.close();
             }
         });
@@ -7624,6 +7692,7 @@ fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFl
             app.view.snap_popover_anchor = Some(resp.rect);
             app.view.smoothing_popover_open = false;
             app.view.elements_popover_open = false;
+            app.view.quick_shapes_popover_open = false;
             app.view.color_picker.close();
         }
     });
@@ -9359,6 +9428,7 @@ fn draw_horizontal_wrapped_toolbar_rows(
                         ToolbarTool::Ruler => draw_ruler_button,
                         ToolbarTool::Image => draw_image_button,
                         ToolbarTool::Stickers => draw_stickers_button,
+                        ToolbarTool::QuickShapes => draw_quick_shapes_button,
                         _ => continue,
                     };
                     if idx == 0 {
@@ -10717,6 +10787,7 @@ fn step_toolbar_auto_hide(
             || app.view.smoothing_popover_open
             || app.view.snap_popover_open
             || app.view.toolbar_overflow_popover_open
+            || app.view.quick_shapes_popover_open
             || app.view.color_picker.open
             || app.view.motion.toolbar_auto_hide.position_menu_open
             || app.view.motion.toolbar_auto_hide.tab_strip_hold
@@ -12670,7 +12741,7 @@ pub(crate) fn popover_anchor_pos(
     egui::pos2(pop_x, raw_y.clamp(min_y, max_y))
 }
 
-fn show_popover_body(
+pub(crate) fn show_popover_body(
     ui: &mut egui::Ui,
     id: &str,
     max_h: f32,

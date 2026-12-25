@@ -51,10 +51,14 @@ pub use compatibility::ServerCompatibilityStatus;
 /// `EXT_TAG_TEXT_FONT_FAMILIES`, tag `16`), `UserStudioConfig::recent_fonts`, and
 /// `UserStudioConfig::toolbar_tool_order` so older v10 servers cannot silently drop system font
 /// selections, recent font history, or custom toolbar tool ordering.
-/// v12 adds `UserStudioConfig::pen_pointer_style` and
+/// v12 adds `UserStudioConfig::pen_pointer_style`,
+/// `UserStudioConfig::pen_pointer_scale`, and
 /// `UserStudioConfig::hide_pointer_while_writing` so older v11 servers cannot silently drop canvas
 /// pointer preferences when re-serializing `studio_prefs`.
-pub const PROTOCOL_VERSION: u32 = 12;
+/// v13 adds `ToolbarTool::QuickShapes` and `UserStudioConfig::enabled_optional_toolbar_tools` so
+/// older v12 servers cannot silently drop opt-in quick-insert toolbar items when re-serializing
+/// `studio_prefs`.
+pub const PROTOCOL_VERSION: u32 = 13;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -1486,9 +1490,18 @@ mod tests {
         pointer_style_prefs.pen_pointer_style = papercraft_doc::PenPointerStyle::Dot;
         assert_ne!(base_prefs_hash, canonical_prefs_hash(&pointer_style_prefs));
 
-        let mut hide_pointer_prefs = base_prefs;
+        let mut pointer_scale_prefs = base_prefs.clone();
+        pointer_scale_prefs.pen_pointer_scale = 1.65;
+        assert_ne!(base_prefs_hash, canonical_prefs_hash(&pointer_scale_prefs));
+
+        let mut hide_pointer_prefs = base_prefs.clone();
         hide_pointer_prefs.hide_pointer_while_writing = true;
         assert_ne!(base_prefs_hash, canonical_prefs_hash(&hide_pointer_prefs));
+
+        let mut quick_shapes_prefs = base_prefs;
+        quick_shapes_prefs.enabled_optional_toolbar_tools =
+            vec![papercraft_doc::ToolbarTool::QuickShapes];
+        assert_ne!(base_prefs_hash, canonical_prefs_hash(&quick_shapes_prefs));
     }
 
     #[test]

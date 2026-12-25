@@ -2893,6 +2893,7 @@ mod tests {
         let legacy_row: StoredPrefsRow =
             from_json(&legacy_row_json).expect("legacy StoredPrefsRow should deserialize");
         assert_eq!(legacy_row.prefs.pen_pointer_style, PenPointerStyle::NibRing);
+        assert!((legacy_row.prefs.pen_pointer_scale - 1.0).abs() < 1e-6);
         assert!(!legacy_row.prefs.hide_pointer_while_writing);
 
         let temp = TempDbDir::new("pointer_style_prefs");
@@ -2913,6 +2914,7 @@ mod tests {
 
         let custom_prefs = UserStudioConfig {
             pen_pointer_style: PenPointerStyle::Crosshair,
+            pen_pointer_scale: 1.8,
             hide_pointer_while_writing: true,
             ..UserStudioConfig::default()
         };
@@ -2946,6 +2948,7 @@ mod tests {
             remote_prefs.prefs.pen_pointer_style,
             PenPointerStyle::Crosshair
         );
+        assert!((remote_prefs.prefs.pen_pointer_scale - 1.8).abs() < 1e-6);
         assert!(remote_prefs.prefs.hide_pointer_while_writing);
     }
 }

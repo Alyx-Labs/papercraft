@@ -4941,7 +4941,7 @@ mod tests {
     }
 
     #[test]
-    fn pen_set_pointer_style_validates_updates_and_resets() {
+    fn pen_set_pointer_style_validates_and_updates_style() {
         let mut s = Session::default();
         s.sync.track_manifest = true;
         let initial_modified = s.doc.updated_at_ms;
@@ -4949,6 +4949,7 @@ mod tests {
             s.prefs.pen_pointer_style,
             papercraft_doc::PenPointerStyle::NibRing
         );
+        assert!((s.prefs.pen_pointer_scale - 1.0).abs() < 1e-6);
         assert!(!s.prefs.hide_pointer_while_writing);
         assert!(!s.sync.prefs_dirty_pending);
 
@@ -4960,6 +4961,13 @@ mod tests {
             s.execute(
                 "pen.setPointerStyle",
                 &serde_json::json!({ "style": "InvalidPointerStyle" })
+            )
+            .is_err()
+        );
+        assert!(
+            s.execute(
+                "pen.setPointerStyle",
+                &serde_json::json!({ "size_scale": "large" })
             )
             .is_err()
         );
@@ -4975,14 +4983,33 @@ mod tests {
             assert_eq!(res["style"], serde_json::json!(style));
             assert!(!s.sync.prefs_dirty_pending);
         }
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
+    fn pen_set_pointer_style_scales_hides_and_resets() {
+        let mut s = Session::default();
+        s.sync.track_manifest = true;
+        let initial_modified = s.doc.updated_at_ms;
+
+        let res_scale = s
+            .execute(
+                "pen.setPointerStyle",
+                &serde_json::json!({ "size_scale": 9.0, "persist": false }),
+            )
+            .unwrap();
+        assert!((s.prefs.pen_pointer_scale - 2.5).abs() < 1e-6);
+        assert!((res_scale["size_scale"].as_f64().unwrap() - 2.5).abs() < 1e-6);
+        assert!(!s.sync.prefs_dirty_pending);
 
         let res_hide = s
             .execute(
                 "pen.setPointerStyle",
-                &serde_json::json!({ "hide_while_writing": true, "persist": true }),
+                &serde_json::json!({ "size_scale": 1.63, "hide_while_writing": true, "persist": true }),
             )
             .unwrap();
         assert_eq!(res_hide["hide_while_writing"], true);
+        assert!((s.prefs.pen_pointer_scale - 1.65).abs() < 1e-6);
         assert!(s.prefs.hide_pointer_while_writing);
         assert!(s.sync.prefs_dirty_pending);
         assert_eq!(s.doc.updated_at_ms, initial_modified);
@@ -4994,8 +5021,10 @@ mod tests {
             s.prefs.pen_pointer_style,
             papercraft_doc::PenPointerStyle::NibRing
         );
+        assert!((s.prefs.pen_pointer_scale - 1.0).abs() < 1e-6);
         assert!(!s.prefs.hide_pointer_while_writing);
         assert_eq!(res_reset["style"], serde_json::json!("NibRing"));
+        assert!((res_reset["size_scale"].as_f64().unwrap() - 1.0).abs() < 1e-6);
         assert_eq!(res_reset["hide_while_writing"], false);
         assert_eq!(s.doc.updated_at_ms, initial_modified);
     }

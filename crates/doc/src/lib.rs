@@ -9749,6 +9749,7 @@ pub enum ToolbarTool {
     Stickers,
     StickyNote,
     InsertSpace,
+    QuickShapes,
 }
 
 impl ToolbarTool {
@@ -9769,6 +9770,7 @@ impl ToolbarTool {
         Self::Ruler,
         Self::Image,
         Self::Stickers,
+        Self::QuickShapes,
     ];
 
     /// Primary tools rendered in the main segmented tool strip.
@@ -9801,11 +9803,19 @@ impl ToolbarTool {
         Self::Ruler,
         Self::Image,
         Self::Stickers,
+        Self::QuickShapes,
     ];
 
     #[must_use]
     pub const fn is_locked(self) -> bool {
         matches!(self, Self::Select)
+    }
+
+    /// Returns `true` for optional tools that stay disabled (off both the toolbar and overflow
+    /// menu) until explicitly enabled by the user in Customize Toolbar.
+    #[must_use]
+    pub const fn is_default_hidden(self) -> bool {
+        matches!(self, Self::QuickShapes)
     }
 
     #[must_use]
@@ -9820,7 +9830,12 @@ impl ToolbarTool {
     pub const fn is_accessory(self) -> bool {
         matches!(
             self,
-            Self::StickyNote | Self::InsertSpace | Self::Ruler | Self::Image | Self::Stickers
+            Self::StickyNote
+                | Self::InsertSpace
+                | Self::Ruler
+                | Self::Image
+                | Self::Stickers
+                | Self::QuickShapes
         )
     }
 
@@ -9847,6 +9862,7 @@ impl ToolbarTool {
             Self::Stickers => "Stickers & Elements",
             Self::StickyNote => "Sticky Note",
             Self::InsertSpace => "Insert Space",
+            Self::QuickShapes => "Quick Shapes",
         }
     }
 
@@ -9870,6 +9886,9 @@ impl ToolbarTool {
             Self::InsertSpace => {
                 "Split any page or PDF horizontally to insert colored writing space."
             }
+            Self::QuickShapes => {
+                "Place geometric shapes like squares, circles, and triangles directly on the page in one click."
+            }
         }
     }
 
@@ -9891,6 +9910,7 @@ impl ToolbarTool {
             "Stickers" => Some(Self::Stickers),
             "StickyNote" => Some(Self::StickyNote),
             "InsertSpace" => Some(Self::InsertSpace),
+            "QuickShapes" => Some(Self::QuickShapes),
             _ => None,
         }
     }
@@ -10007,13 +10027,14 @@ where
     deserializer.deserialize_seq(ToolOrderVisitor)
 }
 
-/// Normalizes a hidden toolbar tool list so `Select` is never hidden, entries are deduplicated
-/// in canonical [`ToolbarTool::ALL`] order, and at least one pen type always stays visible.
+/// Normalizes a hidden toolbar tool list so `Select` and default-hidden optional tools are
+/// excluded, entries are deduplicated in canonical [`ToolbarTool::ALL`] order, and at least one
+/// pen type always stays visible.
 #[must_use]
 pub fn sanitize_hidden_toolbar_tools(hidden: &[ToolbarTool]) -> Vec<ToolbarTool> {
     let mut out = Vec::new();
     for &tool in ToolbarTool::ALL {
-        if !tool.is_locked() && hidden.contains(&tool) {
+        if !tool.is_locked() && !tool.is_default_hidden() && hidden.contains(&tool) {
             out.push(tool);
         }
     }
@@ -10021,6 +10042,63 @@ pub fn sanitize_hidden_toolbar_tools(hidden: &[ToolbarTool]) -> Vec<ToolbarTool>
         out.retain(|&tool| tool != ToolbarTool::FountainPen);
     }
     out
+}
+
+/// Normalizes explicitly enabled default-hidden optional toolbar tools, keeping only entries
+/// where [`ToolbarTool::is_default_hidden`] is `true`, deduplicated in canonical
+/// [`ToolbarTool::ALL`] order.
+#[must_use]
+pub fn sanitize_enabled_optional_toolbar_tools(enabled: &[ToolbarTool]) -> Vec<ToolbarTool> {
+    let mut out = Vec::new();
+    for &tool in ToolbarTool::ALL {
+        if tool.is_default_hidden() && enabled.contains(&tool) {
+            out.push(tool);
+        }
+    }
+    out
+}
+
+fn deserialize_enabled_optional_toolbar_tools<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ToolbarTool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct EnabledOptionalToolsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for EnabledOptionalToolsVisitor {
+        type Value = Vec<ToolbarTool>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of optional toolbar tool identifiers")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            const MAX_SCAN_ENTRIES: usize = 256;
+            let mut parsed = Vec::with_capacity(ToolbarTool::ALL.len());
+            let mut scanned = 0usize;
+            while let Some(name) = seq.next_element::<String>()? {
+                if scanned < MAX_SCAN_ENTRIES
+                    && let Some(tool) = ToolbarTool::from_serialized_name(&name)
+                    && tool.is_default_hidden()
+                    && !parsed.contains(&tool)
+                {
+                    parsed.push(tool);
+                }
+                scanned = scanned.saturating_add(1);
+                if scanned >= MAX_SCAN_ENTRIES {
+                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                    break;
+                }
+            }
+            Ok(sanitize_enabled_optional_toolbar_tools(&parsed))
+        }
+    }
+
+    deserializer.deserialize_seq(EnabledOptionalToolsVisitor)
 }
 
 fn deserialize_hidden_toolbar_tools<'de, D>(deserializer: D) -> Result<Vec<ToolbarTool>, D::Error>
@@ -11073,6 +11151,10 @@ fn default_scribble_to_erase_enabled() -> bool {
     true
 }
 
+fn default_pen_pointer_scale() -> f32 {
+    UserStudioConfig::DEFAULT_PEN_POINTER_SCALE
+}
+
 fn default_snap_to_grid() -> bool {
     true
 }
@@ -11314,6 +11396,13 @@ pub struct UserStudioConfig {
         deserialize_with = "deserialize_hidden_toolbar_tools"
     )]
     pub hidden_toolbar_tools: Vec<ToolbarTool>,
+    /// Optional default-hidden toolbar items explicitly enabled by the user.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_enabled_optional_toolbar_tools"
+    )]
+    pub enabled_optional_toolbar_tools: Vec<ToolbarTool>,
     /// Custom display order for toolbar tools and accessories (empty means canonical default order).
     #[serde(
         default,
@@ -11386,6 +11475,8 @@ pub struct UserStudioConfig {
     pub scribble_to_erase_enabled: bool,
     #[serde(default)]
     pub pen_pointer_style: PenPointerStyle,
+    #[serde(default = "default_pen_pointer_scale")]
+    pub pen_pointer_scale: f32,
     #[serde(default)]
     pub hide_pointer_while_writing: bool,
     #[serde(default = "default_snap_to_grid")]
@@ -11417,6 +11508,7 @@ impl Default for UserStudioConfig {
             toolbar_auto_hide: false,
             dock_presets_pinned: false,
             hidden_toolbar_tools: Vec::new(),
+            enabled_optional_toolbar_tools: Vec::new(),
             toolbar_tool_order: Vec::new(),
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
@@ -11447,6 +11539,7 @@ impl Default for UserStudioConfig {
             draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
             scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
             pen_pointer_style: PenPointerStyle::default(),
+            pen_pointer_scale: Self::DEFAULT_PEN_POINTER_SCALE,
             hide_pointer_while_writing: false,
             snap_to_grid: default_snap_to_grid(),
             snap_to_alignment_guides: default_snap_to_alignment_guides(),
@@ -11463,6 +11556,9 @@ impl UserStudioConfig {
     pub const DEFAULT_UI_SCALE: f32 = 1.0;
     pub const MIN_UI_SCALE: f32 = 0.5;
     pub const MAX_UI_SCALE: f32 = 2.5;
+    pub const DEFAULT_PEN_POINTER_SCALE: f32 = 1.0;
+    pub const MIN_PEN_POINTER_SCALE: f32 = 0.5;
+    pub const MAX_PEN_POINTER_SCALE: f32 = 2.5;
     pub const DEFAULT_DRAW_AND_HOLD_DELAY_MS: u16 = 350;
     pub const MIN_DRAW_AND_HOLD_DELAY_MS: u16 = 200;
     pub const MAX_DRAW_AND_HOLD_DELAY_MS: u16 = 2000;
@@ -11488,6 +11584,18 @@ impl UserStudioConfig {
             ((clamped * 100.0).round() / 100.0).clamp(Self::MIN_UI_SCALE, Self::MAX_UI_SCALE)
         } else {
             Self::DEFAULT_UI_SCALE
+        }
+    }
+
+    /// Clamps and rounds custom canvas pointer `scale` to 5% steps within `0.50..=2.50`.
+    #[must_use]
+    pub fn sanitize_pen_pointer_scale(scale: f32) -> f32 {
+        if scale.is_finite() {
+            let clamped = scale.clamp(Self::MIN_PEN_POINTER_SCALE, Self::MAX_PEN_POINTER_SCALE);
+            ((clamped * 20.0).round() / 20.0)
+                .clamp(Self::MIN_PEN_POINTER_SCALE, Self::MAX_PEN_POINTER_SCALE)
+        } else {
+            Self::DEFAULT_PEN_POINTER_SCALE
         }
     }
 
@@ -12003,6 +12111,9 @@ impl UserStudioConfig {
             toolbar_auto_hide: self.toolbar_auto_hide,
             dock_presets_pinned: self.dock_presets_pinned,
             hidden_toolbar_tools: sanitize_hidden_toolbar_tools(&self.hidden_toolbar_tools),
+            enabled_optional_toolbar_tools: sanitize_enabled_optional_toolbar_tools(
+                &self.enabled_optional_toolbar_tools,
+            ),
             toolbar_tool_order: sanitize_toolbar_tool_order(&self.toolbar_tool_order),
             pen_sizes,
             pen_smoothings,
@@ -12035,6 +12146,7 @@ impl UserStudioConfig {
             ),
             scribble_to_erase_enabled: self.scribble_to_erase_enabled,
             pen_pointer_style: self.pen_pointer_style,
+            pen_pointer_scale: Self::sanitize_pen_pointer_scale(self.pen_pointer_scale),
             hide_pointer_while_writing: self.hide_pointer_while_writing,
             snap_to_grid: self.snap_to_grid,
             snap_to_alignment_guides: self.snap_to_alignment_guides,
@@ -12072,6 +12184,12 @@ impl UserStudioConfig {
     #[must_use]
     pub fn hidden_toolbar_tools_clean(&self) -> Vec<ToolbarTool> {
         sanitize_hidden_toolbar_tools(&self.hidden_toolbar_tools)
+    }
+
+    /// Returns the sanitized, canonically ordered list of enabled default-hidden optional tools.
+    #[must_use]
+    pub fn enabled_optional_toolbar_tools_clean(&self) -> Vec<ToolbarTool> {
+        sanitize_enabled_optional_toolbar_tools(&self.enabled_optional_toolbar_tools)
     }
 
     /// Returns the complete toolbar tool order (always a permutation of [`ToolbarTool::ALL`] with
@@ -12119,11 +12237,14 @@ impl UserStudioConfig {
         out
     }
 
-    /// Returns `true` if `tool` is currently shown on the main toolbar instead of the overflow menu.
+    /// Returns `true` if `tool` is currently shown on the main toolbar instead of hidden or disabled.
     #[must_use]
     pub fn is_toolbar_tool_visible(&self, tool: ToolbarTool) -> bool {
         if tool.is_locked() {
             return true;
+        }
+        if tool.is_default_hidden() {
+            return self.enabled_optional_toolbar_tools_clean().contains(&tool);
         }
         let clean = self.hidden_toolbar_tools_clean();
         !clean.contains(&tool)
@@ -12142,7 +12263,7 @@ impl UserStudioConfig {
     /// Returns `true` when `tool` can be moved to the overflow menu without violating toolbar rules.
     #[must_use]
     pub fn can_hide_toolbar_tool(&self, tool: ToolbarTool) -> bool {
-        if tool.is_locked() {
+        if tool.is_locked() || tool.is_default_hidden() {
             return false;
         }
         if tool.is_pen() && self.is_toolbar_tool_visible(tool) {
@@ -14501,7 +14622,14 @@ mod tests {
     fn pen_pointer_style_and_hide_while_writing_default_and_roundtrip() {
         let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
         assert_eq!(legacy.pen_pointer_style, PenPointerStyle::NibRing);
+        assert!((legacy.pen_pointer_scale - 1.0).abs() < 1e-6);
         assert!(!legacy.hide_pointer_while_writing);
+
+        assert!((UserStudioConfig::sanitize_pen_pointer_scale(f32::NAN) - 1.0).abs() < 1e-6);
+        assert!((UserStudioConfig::sanitize_pen_pointer_scale(f32::INFINITY) - 1.0).abs() < 1e-6);
+        assert!((UserStudioConfig::sanitize_pen_pointer_scale(0.1) - 0.5).abs() < 1e-6);
+        assert!((UserStudioConfig::sanitize_pen_pointer_scale(5.0) - 2.5).abs() < 1e-6);
+        assert!((UserStudioConfig::sanitize_pen_pointer_scale(1.63) - 1.65).abs() < 1e-6);
 
         for &style in PenPointerStyle::CUSTOM_STYLES {
             assert!(style.uses_custom_canvas_pointer());
@@ -14511,6 +14639,7 @@ mod tests {
         for &style in PenPointerStyle::ALL {
             let custom = UserStudioConfig {
                 pen_pointer_style: style,
+                pen_pointer_scale: 1.65,
                 hide_pointer_while_writing: true,
                 ..UserStudioConfig::default()
             };
@@ -14518,9 +14647,11 @@ mod tests {
             let decoded: UserStudioConfig =
                 serde_json::from_str(&encoded).expect("deserialize studio config");
             assert_eq!(decoded.pen_pointer_style, style);
+            assert!((decoded.pen_pointer_scale - 1.65).abs() < 1e-6);
             assert!(decoded.hide_pointer_while_writing);
             let sanitized = decoded.sanitized();
             assert_eq!(sanitized.pen_pointer_style, style);
+            assert!((sanitized.pen_pointer_scale - 1.65).abs() < 1e-6);
             assert!(sanitized.hide_pointer_while_writing);
         }
     }
@@ -14738,6 +14869,77 @@ mod tests {
         // Default empty list is omitted on serialization.
         let def_json = serde_json::to_string(&def).expect("serialize default config");
         assert!(!def_json.contains("hidden_toolbar_tools"));
+        assert!(!def_json.contains("enabled_optional_toolbar_tools"));
+    }
+
+    #[test]
+    fn quick_shapes_is_disabled_by_default_and_roundtrips() {
+        let def = UserStudioConfig::default();
+        assert!(def.enabled_optional_toolbar_tools.is_empty());
+        assert!(!def.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(!def.can_hide_toolbar_tool(ToolbarTool::QuickShapes));
+        assert!(
+            !def.hidden_toolbar_tools_ordered()
+                .contains(&ToolbarTool::QuickShapes)
+        );
+        assert_eq!(
+            ToolbarTool::from_serialized_name("QuickShapes"),
+            Some(ToolbarTool::QuickShapes)
+        );
+
+        // Legacy configs omit the field and keep QuickShapes disabled.
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy config");
+        assert!(!legacy.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        assert!(legacy.enabled_optional_toolbar_tools.is_empty());
+
+        // Passing QuickShapes in hidden_toolbar_tools is safely ignored during sanitization/decode.
+        let ignored_hidden: UserStudioConfig =
+            serde_json::from_str(r#"{"hidden_toolbar_tools":["QuickShapes","Ruler"]}"#)
+                .expect("decode hidden with optional tool");
+        assert_eq!(
+            ignored_hidden.hidden_toolbar_tools,
+            vec![ToolbarTool::Ruler]
+        );
+        assert!(!ignored_hidden.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+
+        // Enabling QuickShapes persists and restores cleanly while rejecting non-optional entries.
+        let cfg = UserStudioConfig {
+            enabled_optional_toolbar_tools: vec![
+                ToolbarTool::Ruler,
+                ToolbarTool::QuickShapes,
+                ToolbarTool::QuickShapes,
+            ],
+            ..UserStudioConfig::default()
+        };
+        let clean = cfg.sanitized();
+        assert_eq!(
+            clean.enabled_optional_toolbar_tools,
+            vec![ToolbarTool::QuickShapes]
+        );
+        assert!(clean.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+        let encoded = serde_json::to_string(&clean).expect("serialize enabled optional tools");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize enabled optional tools");
+        assert_eq!(
+            decoded.enabled_optional_toolbar_tools,
+            vec![ToolbarTool::QuickShapes]
+        );
+        assert!(decoded.is_toolbar_tool_visible(ToolbarTool::QuickShapes));
+
+        // Unknown future tool strings are ignored without failing config decode.
+        let future_cfg: UserStudioConfig = serde_json::from_str(
+            r#"{"enabled_optional_toolbar_tools":["FutureTool","Ruler","QuickShapes"]}"#,
+        )
+        .expect("decode with unknown future optional tool");
+        assert_eq!(
+            future_cfg.enabled_optional_toolbar_tools,
+            vec![ToolbarTool::QuickShapes]
+        );
+
+        // Corrupt non-array values return an explicit error instead of silently resetting.
+        let corrupt =
+            serde_json::from_str::<UserStudioConfig>(r#"{"enabled_optional_toolbar_tools":true}"#);
+        assert!(corrupt.is_err());
     }
 
     #[test]

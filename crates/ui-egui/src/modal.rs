@@ -309,6 +309,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     app.view.text_insert_mode = false;
     app.view.text_style_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     if target != ActiveModal::ConfirmDeleteNotebook {
         app.view.pending_delete_notebook = None;
     }

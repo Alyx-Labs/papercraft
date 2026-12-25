@@ -340,6 +340,7 @@ pub(crate) fn should_show_selection_popup(app: &PaperCraftApp, canvas_rect: Rect
         || app.view.smoothing_popover_open
         || app.view.snap_popover_open
         || app.view.toolbar_overflow_popover_open
+        || app.view.quick_shapes_popover_open
         || app.view.motion.screen.is_exiting()
         || crate::active_selection_list(app).is_empty()
     {

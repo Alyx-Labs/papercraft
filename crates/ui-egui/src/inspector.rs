@@ -214,9 +214,167 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
     });
 }
 
+const POINTER_TILE_CORNER_RADIUS: u8 = 10;
+const POINTER_TILE_BORDER_WIDTH: f32 = 1.0;
+const POINTER_TILE_STROKE_PAD: i8 = 1;
+const POINTER_SLIDER_TRACK_H: f32 = 6.0;
+const POINTER_SLIDER_THUMB_R: f32 = 6.5;
+const POINTER_SLIDER_THUMB_HOVER_R: f32 = 7.5;
+
+fn pointer_preview_scale(scale: f32) -> f32 {
+    let clean = UserStudioConfig::sanitize_pen_pointer_scale(scale);
+    if clean <= 1.0 {
+        0.65 + (clean - 0.5) * 0.70
+    } else {
+        1.0 + (clean - 1.0) * 0.30
+    }
+}
+
+fn draw_pointer_size_slider(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    current_scale: f32,
+    enabled: bool,
+    t: &Tokens,
+) -> Option<f32> {
+    let min_s = UserStudioConfig::MIN_PEN_POINTER_SCALE;
+    let max_s = UserStudioConfig::MAX_PEN_POINTER_SCALE;
+    let clean_cur = UserStudioConfig::sanitize_pen_pointer_scale(current_scale);
+    let interactive = enabled && ui.is_enabled();
+
+    let width = ui.available_width().max(80.0);
+    let sense = if interactive {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
+    let track_rect = Rect::from_min_max(
+        pos2(rect.left() + 5.0, rect.center().y - POINTER_SLIDER_TRACK_H * 0.5),
+        pos2(rect.right() - 5.0, rect.center().y + POINTER_SLIDER_TRACK_H * 0.5),
+    );
+    let cap_pad = POINTER_SLIDER_TRACK_H * 0.5;
+    let travel_min_x = track_rect.left() + cap_pad;
+    let travel_max_x = (track_rect.right() - cap_pad).max(travel_min_x + 1.0);
+    let travel_w = (travel_max_x - travel_min_x).max(1.0);
+
+    let slider_id = ui.make_persistent_id(id_salt);
+    let pos_to_scale = |pos: egui::Pos2| -> f32 {
+        let next_frac = ((pos.x - travel_min_x) / travel_w).clamp(0.0, 1.0);
+        let raw = min_s + next_frac * (max_s - min_s);
+        UserStudioConfig::sanitize_pen_pointer_scale(raw)
+    };
+    let pointer_pos = resp
+        .interact_pointer_pos()
+        .or_else(|| ui.input(|i| i.pointer.interact_pos()));
+    let mut next_scale = None;
+    if interactive
+        && (resp.dragged_by(egui::PointerButton::Primary)
+            || resp.clicked_by(egui::PointerButton::Primary))
+        && let Some(pos) = pointer_pos
+    {
+        let candidate = pos_to_scale(pos);
+        if (candidate - clean_cur).abs() >= 0.005 {
+            next_scale = Some(candidate);
+        }
+    }
+
+    let is_dragging = interactive && resp.dragged_by(egui::PointerButton::Primary);
+    let hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        slider_id.with("hov"),
+        interactive && resp.hovered() && !is_dragging,
+    );
+    let drag_t = crate::motion::hover_factor(ui.ctx(), slider_id.with("act"), is_dragging);
+    let active_t = hover_t.max(drag_t);
+    let display_scale = next_scale.unwrap_or(clean_cur);
+    let display_frac = ((display_scale - min_s) / (max_s - min_s)).clamp(0.0, 1.0);
+    let anim_frac = ui
+        .ctx()
+        .animate_value_with_time(
+            slider_id.with("frac"),
+            display_frac,
+            if is_dragging {
+                0.0
+            } else {
+                crate::motion::MICRO_DURATION_S
+            },
+        )
+        .clamp(0.0, 1.0);
+
+    let thumb_cx = travel_min_x + anim_frac * travel_w;
+    let thumb_center = pos2(thumb_cx, track_rect.center().y);
+    if ui.is_rect_visible(track_rect) {
+        let track_bg = if t.is_dark {
+            t.panel_bg
+        } else {
+            t.slider_track_bg()
+        };
+        let fill_color = if interactive {
+            crate::motion::lerp_color(t.accent, t.accent_hover, active_t)
+        } else {
+            t.text_muted.gamma_multiply(0.45)
+        };
+        let track_border = if interactive {
+            crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.65), active_t)
+        } else {
+            t.border.gamma_multiply(0.7)
+        };
+        let p = ui.painter();
+        let cr = CornerRadius::same(6);
+        p.rect_filled(track_rect, cr, track_bg);
+        let fill_right = (thumb_cx + cap_pad).clamp(
+            (track_rect.left() + POINTER_SLIDER_TRACK_H).min(track_rect.right()),
+            track_rect.right(),
+        );
+        p.rect_filled(
+            Rect::from_min_max(track_rect.min, pos2(fill_right, track_rect.max.y)),
+            cr,
+            fill_color,
+        );
+        p.rect_stroke(track_rect, cr, Stroke::new(1.0, track_border), StrokeKind::Inside);
+
+        let thumb_r = crate::motion::lerp_f32(
+            POINTER_SLIDER_THUMB_R,
+            POINTER_SLIDER_THUMB_HOVER_R,
+            active_t,
+        );
+        if active_t > 0.01 {
+            p.circle_filled(
+                thumb_center,
+                thumb_r + 2.5 * active_t,
+                t.accent.gamma_multiply(0.18 * active_t),
+            );
+        }
+        p.circle(
+            thumb_center,
+            thumb_r,
+            if interactive { t.field_bg } else { t.panel_bg },
+            Stroke::new(2.0, fill_color),
+        );
+    }
+
+    if interactive {
+        let _ = resp
+            .on_hover_cursor(if is_dragging {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::PointingHand
+            })
+            .on_hover_text(format!(
+                "Pointer size: {}% (50%–250%)",
+                (display_scale * 100.0).round() as i32
+            ));
+    } else {
+        let _ = resp.on_hover_text("Select a custom pointer style to adjust size");
+    }
+    next_scale
+}
+
 fn draw_pointer_style_tile(
     ui: &mut egui::Ui,
     style: PenPointerStyle,
+    preview_scale: f32,
     active: bool,
     t: &Tokens,
 ) -> bool {
@@ -224,7 +382,6 @@ fn draw_pointer_style_tile(
     let sel_t = crate::motion::hover_factor(ui.ctx(), tile_id.with("sel"), active);
     let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
     let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
-    let stroke_w = crate::motion::lerp_f32(1.0, 1.8, sel_t);
     let label_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
     let swatch_bg = if t.is_dark {
         t.canvas_bg
@@ -234,9 +391,10 @@ fn draw_pointer_style_tile(
 
     let card = crate::squircle::SquircleFrame::new()
         .fill(fill)
-        .stroke(Stroke::new(stroke_w, border))
-        .corner_radius(10)
+        .stroke(Stroke::new(POINTER_TILE_BORDER_WIDTH, border))
+        .corner_radius(POINTER_TILE_CORNER_RADIUS)
         .inner_margin(Margin::symmetric(7, 5))
+        .stroke_pad(POINTER_TILE_STROKE_PAD)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let preview_w = ui.available_width().max(48.0);
@@ -266,6 +424,7 @@ fn draw_pointer_style_tile(
                     swatch_rect.center(),
                     style,
                     nib_radius,
+                    preview_scale,
                     false,
                     crate::canvas::PenPointerPalette {
                         ring,
@@ -281,10 +440,10 @@ fn draw_pointer_style_tile(
                 );
             }
             ui.add_space(3.0);
-            let mut label = RichText::new(style.label()).size(11.5).color(label_color);
-            if active {
-                label = label.strong();
-            }
+            let label = RichText::new(style.label())
+                .size(11.5)
+                .strong()
+                .color(label_color);
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(label).selectable(false).truncate());
             });
@@ -298,18 +457,58 @@ fn draw_pointer_style_tile(
 
 fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let current_style = app.session.prefs.pen_pointer_style;
+    let current_scale = UserStudioConfig::sanitize_pen_pointer_scale(app.session.prefs.pen_pointer_scale);
+    let preview_scale = pointer_preview_scale(current_scale);
     let custom_active = current_style.uses_custom_canvas_pointer();
+    let is_customized = current_style != PenPointerStyle::default()
+        || (current_scale - UserStudioConfig::DEFAULT_PEN_POINTER_SCALE).abs() > 0.005
+        || app.session.prefs.hide_pointer_while_writing;
+
     let mut next_style: Option<PenPointerStyle> = None;
+    let mut next_scale: Option<f32> = None;
+    let mut reset_requested = false;
 
     card_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        section_card_header(
-            ui,
-            Icon::PrecisionEraser,
-            "Canvas Pointer",
-            "Choose how your pen cursor appears over the page. Eraser and laser pointer keep their dedicated tool indicators.",
-            t,
+        ui.horizontal(|ui| {
+            let reset_w = crate::icons::compact_icon_button_width(ui, "Reset");
+            let left_w =
+                (ui.available_width() - reset_w - ui.spacing().item_spacing.x).max(24.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    paint_icon(ui.painter(), icon_rect, Icon::PrecisionEraser, t.accent_icon_fg());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Canvas Pointer")
+                                .size(15.0)
+                                .strong()
+                                .color(t.text),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact_icon_button(ui, Icon::Reset, Some("Reset"), false, is_customized, t)
+                    .on_hover_text("Restore default pointer style, size (100%), and hover behavior")
+                    .clicked()
+                {
+                    reset_requested = true;
+                }
+            });
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new("Pen cursor appearance on the page.")
+                    .size(11.0)
+                    .color(t.text_muted),
+            )
+            .wrap(),
         );
+        ui.add_space(5.0);
 
         for (row_idx, pair) in PenPointerStyle::CUSTOM_STYLES.chunks(2).enumerate() {
             if row_idx > 0 {
@@ -317,8 +516,13 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
             }
             ui.columns(2, |columns| {
                 for (col, &style) in columns.iter_mut().zip(pair.iter()) {
-                    if draw_pointer_style_tile(col, style, style == current_style, t)
-                        && style != current_style
+                    if draw_pointer_style_tile(
+                        col,
+                        style,
+                        preview_scale,
+                        style == current_style,
+                        t,
+                    ) && style != current_style
                     {
                         next_style = Some(style);
                     }
@@ -332,35 +536,33 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         let sel_t = crate::motion::hover_factor(ui.ctx(), none_id.with("sel"), none_active);
         let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
         let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
-        let stroke_w = crate::motion::lerp_f32(1.0, 1.8, sel_t);
         let title_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
         let icon_color = crate::motion::lerp_color(t.text_muted, t.accent, sel_t);
 
         let none_card = crate::squircle::SquircleFrame::new()
             .fill(fill)
-            .stroke(Stroke::new(stroke_w, border))
-            .corner_radius(10)
+            .stroke(Stroke::new(POINTER_TILE_BORDER_WIDTH, border))
+            .corner_radius(POINTER_TILE_CORNER_RADIUS)
             .inner_margin(Margin::symmetric(8, 5))
+            .stroke_pad(POINTER_TILE_STROKE_PAD)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                     paint_icon(ui.painter(), icon_rect, Icon::EyeOff, icon_color);
-                    let mut title = RichText::new(PenPointerStyle::None.label())
+                    let title = RichText::new(PenPointerStyle::None.label())
                         .size(12.0)
+                        .strong()
                         .color(title_color);
-                    if none_active {
-                        title = title.strong();
-                    }
                     ui.add(egui::Label::new(title).selectable(false));
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Native mouse cursor or standard stylus hover")
+                            RichText::new("Native cursor / system stylus hover")
                                 .size(10.5)
                                 .color(t.text_muted),
                         )
                         .selectable(false)
-                        .wrap(),
+                        .truncate(),
                     );
                 });
             });
@@ -374,15 +576,43 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
             next_style = Some(PenPointerStyle::None);
         }
 
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(current_style.description())
-                    .size(10.8)
-                    .color(t.text_muted),
-            )
-            .selectable(false)
-            .wrap(),
+        ui.add_space(7.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        let size_pct = (current_scale * 100.0).round() as i32;
+        let label_color = if custom_active { t.text } else { t.text_muted };
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(RichText::new("Pointer size").size(12.0).color(label_color))
+                    .selectable(false),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Frame::new()
+                    .fill(t.panel_bg)
+                    .stroke(Stroke::new(1.0, t.border))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(6, 1))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{size_pct}%"))
+                                    .size(10.8)
+                                    .strong()
+                                    .monospace()
+                                    .color(label_color),
+                            )
+                            .selectable(false),
+                        );
+                    });
+            });
+        });
+        next_scale = draw_pointer_size_slider(
+            ui,
+            "settings_pen_pointer_size_slider",
+            current_scale,
+            custom_active,
+            t,
         );
 
         ui.add_space(6.0);
@@ -402,22 +632,32 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                 &json!({ "hide_while_writing": hide_while_writing }),
             );
         }
-        let hide_subtitle = if custom_active {
-            "Shows your custom pointer only while hovering and hides it the moment ink starts flowing."
-        } else {
-            "Applies only to custom pointer styles; None uses your native OS cursor and standard stylus hover behavior."
-        };
         ui.add(
-            egui::Label::new(RichText::new(hide_subtitle).size(10.8).color(t.text_muted))
-                .selectable(false)
-                .wrap(),
+            egui::Label::new(
+                RichText::new("Visible on hover only; hidden during strokes.")
+                    .size(10.5)
+                    .color(t.text_muted),
+            )
+            .selectable(false)
+            .truncate(),
         );
     });
 
-    if let Some(style) = next_style {
+    if reset_requested {
         let _ = app
             .session
-            .execute("pen.setPointerStyle", &json!({ "style": style }));
+            .execute("pen.setPointerStyle", &json!({ "reset": true }));
+    } else if next_style.is_some() || next_scale.is_some() {
+        let mut payload = serde_json::Map::new();
+        if let Some(style) = next_style {
+            payload.insert("style".to_string(), json!(style));
+        }
+        if let Some(scale) = next_scale {
+            payload.insert("size_scale".to_string(), json!(scale));
+        }
+        let _ = app
+            .session
+            .execute("pen.setPointerStyle", &serde_json::Value::Object(payload));
     }
 }
 
@@ -3788,7 +4028,29 @@ mod tests {
 
         // 4. Click Reset button inside Stylus shortcuts card -> restores default config.
         let (_, shapes_custom) = render_step(&ctx, &mut app, 2.30, Vec::new());
-        let reset_pos = find_text_center(&shapes_custom, "Reset").expect("Reset shortcuts button");
+        let shortcuts_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_custom, "Stylus shortcuts")
+                .expect("Stylus shortcuts header");
+        let reset_pos = {
+            fn find_after_y(
+                shape: &egui::Shape,
+                needle: &str,
+                min_y: f32,
+            ) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == needle => {
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        (rect.center().y > min_y).then_some(rect.center())
+                    }
+                    egui::Shape::Vec(list) => list.iter().find_map(|s| find_after_y(s, needle, min_y)),
+                    _ => None,
+                }
+            }
+            shapes_custom
+                .iter()
+                .find_map(|cs| find_after_y(&cs.shape, "Reset", shortcuts_rect.top()))
+                .expect("Reset shortcuts button")
+        };
         for (pressed, t) in [(true, 2.34), (false, 2.38)] {
             let _ = render_step(
                 &ctx,
@@ -4018,8 +4280,230 @@ mod tests {
             "Hide pointer while writing",
         )
         .expect("Hide pointer while writing switch re-enabled");
-        let _ = click_tall(&ctx, &mut app, hide_reenabled_rect.center(), &mut time_s);
+        let shapes_unhidden = click_tall(&ctx, &mut app, hide_reenabled_rect.center(), &mut time_s);
         assert!(!app.session.prefs.hide_pointer_while_writing);
+
+        // Pointer size slider renders and updates scale cleanly when a custom style is active.
+        let size_label_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_unhidden, "Pointer size")
+                .expect("Pointer size label should render");
+        assert!(
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_unhidden, "100%")
+                .is_some()
+        );
+        let slider_y = size_label_rect.bottom() + 14.0;
+        let slider_right_x = size_label_rect.left() + 260.0;
+        let shapes_resized = click_tall(&ctx, &mut app, pos2(slider_right_x, slider_y), &mut time_s);
+        assert!(
+            app.session.prefs.pen_pointer_scale > 1.2,
+            "clicking right half of pointer size slider should increase scale, got {}",
+            app.session.prefs.pen_pointer_scale
+        );
+
+        // Reset restores default style (NibRing), size (100%), and hide-while-writing (false).
+        let reset_rect = auto_contrast_ui_tests::find_exact_text_rect_in_shapes(
+            &shapes_resized,
+            "Reset",
+        )
+        .expect("Reset button inside Canvas Pointer card");
+        let _ = click_tall(&ctx, &mut app, reset_rect.center(), &mut time_s);
+        assert_eq!(
+            app.session.prefs.pen_pointer_style,
+            PenPointerStyle::NibRing
+        );
+        assert!((app.session.prefs.pen_pointer_scale - 1.0).abs() < 1e-6);
+        assert!(!app.session.prefs.hide_pointer_while_writing);
+    }
+
+    #[test]
+    fn canvas_pointer_card_keeps_uniform_border_and_static_layout_across_styles() {
+        fn assert_rect_eq(actual: Rect, expected: Rect, label: &str) {
+            assert!(
+                (actual.min.x - expected.min.x).abs() <= 0.01
+                    && (actual.min.y - expected.min.y).abs() <= 0.01
+                    && (actual.max.x - expected.max.x).abs() <= 0.01
+                    && (actual.max.y - expected.max.y).abs() <= 0.01,
+                "{label} shifted: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        fn collect_pointer_tile_stroke_widths(
+            shapes: &[egui::epaint::ClippedShape],
+            card_rect: Rect,
+            out: &mut Vec<f32>,
+        ) {
+            fn visit(shape: &egui::Shape, card_rect: Rect, out: &mut Vec<f32>) {
+                match shape {
+                    egui::Shape::Path(path) if path.closed && path.stroke.width > 0.0 => {
+                        let bounds = path.visual_bounding_rect();
+                        if bounds.width() >= 90.0
+                            && bounds.height() >= 20.0
+                            && bounds.height() <= 64.0
+                            && card_rect.expand(4.0).contains_rect(bounds)
+                        {
+                            out.push(path.stroke.width);
+                        }
+                    }
+                    egui::Shape::Vec(list) => {
+                        for item in list {
+                            visit(item, card_rect, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for cs in shapes {
+                visit(&cs.shape, card_rect, out);
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Pen;
+
+        let tall_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 1300.0),
+            )),
+            ..Default::default()
+        };
+        let step_frame = |ctx: &egui::Context,
+                          app: &mut PaperCraftApp,
+                          time_s: &mut f64,
+                          dt: f64,
+                          events: Vec<egui::Event>| {
+            *time_s += dt;
+            let mut input = tall_input();
+            input.time = Some(*time_s);
+            input.events = events;
+            let mut out = ctx.run_ui(input, |ui| app.show_ui(ui));
+            let shapes = std::mem::take(&mut out.shapes);
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        let mut time_s = 1.0_f64;
+        let _ = step_frame(&ctx, &mut app, &mut time_s, 0.5, Vec::new());
+        let baseline = step_frame(&ctx, &mut app, &mut time_s, 0.5, Vec::new());
+
+        let labels = ["Nib Ring", "Hollow Ring", "Dot", "Crosshair", "None"];
+        let base_labels: Vec<Rect> = labels
+            .iter()
+            .map(|label| {
+                auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&baseline, label)
+                    .expect("pointer label should exist")
+            })
+            .collect();
+        let base_none_sub = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &baseline,
+            "Native cursor / system stylus hover",
+        )
+        .expect("None subtitle should exist");
+        let base_hide = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &baseline,
+            "Hide pointer while writing",
+        )
+        .expect("Hide toggle should exist");
+        let base_stylus =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&baseline, "Stylus detection")
+                .expect("Stylus detection card should exist");
+        let base_pointer =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&baseline, "Canvas Pointer")
+                .expect("Canvas Pointer header should exist");
+        let card_bounds = Rect::from_min_max(
+            pos2(base_pointer.left() - 60.0, base_pointer.top()),
+            pos2(base_stylus.right() + 260.0, base_stylus.top()),
+        );
+
+        for &style in PenPointerStyle::ALL {
+            let target_idx = PenPointerStyle::ALL
+                .iter()
+                .position(|&s| s == style)
+                .unwrap();
+            let click_pos = base_labels[target_idx].center();
+            let _ = step_frame(
+                &ctx,
+                &mut app,
+                &mut time_s,
+                0.016,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            let mid_shapes = step_frame(
+                &ctx,
+                &mut app,
+                &mut time_s,
+                0.016,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            assert_eq!(app.session.prefs.pen_pointer_style, style);
+            let settled_shapes = step_frame(&ctx, &mut app, &mut time_s, 0.5, Vec::new());
+
+            for (phase, shapes) in [("mid-anim", &mid_shapes), ("settled", &settled_shapes)] {
+                let mut stroke_widths = Vec::new();
+                collect_pointer_tile_stroke_widths(shapes, card_bounds, &mut stroke_widths);
+                assert_eq!(
+                    stroke_widths.len(),
+                    5,
+                    "{style:?} ({phase}): expected 5 pointer tile borders, got {stroke_widths:?}"
+                );
+                for w in stroke_widths {
+                    assert!(
+                        (w - POINTER_TILE_BORDER_WIDTH).abs() <= 0.01,
+                        "{style:?} ({phase}): border width changed to {w}"
+                    );
+                }
+                for (label, &expected_rect) in labels.iter().zip(base_labels.iter()) {
+                    let rect =
+                        auto_contrast_ui_tests::find_exact_text_rect_in_shapes(shapes, label)
+                            .expect("pointer label should remain visible");
+                    assert_rect_eq(rect, expected_rect, &format!("{style:?} {phase} `{label}`"));
+                }
+                let none_sub = auto_contrast_ui_tests::find_text_rect_in_shapes(
+                    shapes,
+                    "Native cursor / system stylus hover",
+                )
+                .expect("None subtitle should remain visible");
+                assert_rect_eq(
+                    none_sub,
+                    base_none_sub,
+                    &format!("{style:?} {phase} None subtitle"),
+                );
+                let hide = auto_contrast_ui_tests::find_text_rect_in_shapes(
+                    shapes,
+                    "Hide pointer while writing",
+                )
+                .expect("Hide toggle should remain visible");
+                assert_rect_eq(hide, base_hide, &format!("{style:?} {phase} hide toggle"));
+                let stylus =
+                    auto_contrast_ui_tests::find_text_rect_in_shapes(shapes, "Stylus detection")
+                        .expect("Stylus detection card should remain visible");
+                assert_rect_eq(
+                    stylus,
+                    base_stylus,
+                    &format!("{style:?} {phase} Stylus detection"),
+                );
+            }
+        }
     }
 
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]

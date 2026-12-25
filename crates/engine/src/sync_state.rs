@@ -4595,6 +4595,7 @@ pub(crate) fn merge_studio_prefs(
         target.toolbar_auto_hide = incoming.toolbar_auto_hide;
         target.dock_presets_pinned = incoming.dock_presets_pinned;
         target.hidden_toolbar_tools = incoming.hidden_toolbar_tools;
+        target.enabled_optional_toolbar_tools = incoming.enabled_optional_toolbar_tools;
         target.toolbar_tool_order = incoming.toolbar_tool_order;
         target.show_sticker_names = incoming.show_sticker_names;
         target.pen_sizes = incoming.pen_sizes;
@@ -4610,6 +4611,7 @@ pub(crate) fn merge_studio_prefs(
         target.draw_and_hold_delay_ms = incoming.draw_and_hold_delay_ms;
         target.scribble_to_erase_enabled = incoming.scribble_to_erase_enabled;
         target.pen_pointer_style = incoming.pen_pointer_style;
+        target.pen_pointer_scale = incoming.pen_pointer_scale;
         target.hide_pointer_while_writing = incoming.hide_pointer_while_writing;
         target.snap_to_grid = incoming.snap_to_grid;
         target.snap_to_alignment_guides = incoming.snap_to_alignment_guides;
@@ -6362,12 +6364,14 @@ mod tests {
             papercraft_doc::ToolbarTool::Eraser,
             papercraft_doc::ToolbarTool::Ruler,
         ];
+        incoming.enabled_optional_toolbar_tools = vec![papercraft_doc::ToolbarTool::QuickShapes];
         incoming.toolbar_tool_order = papercraft_doc::sanitize_toolbar_tool_order(&[
             papercraft_doc::ToolbarTool::Select,
             papercraft_doc::ToolbarTool::BrushPen,
             papercraft_doc::ToolbarTool::FountainPen,
         ]);
         incoming.pen_pointer_style = papercraft_doc::PenPointerStyle::Crosshair;
+        incoming.pen_pointer_scale = 1.65;
         incoming.hide_pointer_while_writing = true;
         super::merge_studio_prefs(&mut target, incoming.clone(), false);
         assert_eq!(
@@ -6375,11 +6379,13 @@ mod tests {
             papercraft_doc::CanvasPageMode::InfiniteFlow
         );
         assert!(target.hidden_toolbar_tools.is_empty());
+        assert!(target.enabled_optional_toolbar_tools.is_empty());
         assert!(target.toolbar_tool_order.is_empty());
         assert_eq!(
             target.pen_pointer_style,
             papercraft_doc::PenPointerStyle::NibRing
         );
+        assert!((target.pen_pointer_scale - 1.0).abs() < 1e-6);
         assert!(!target.hide_pointer_while_writing);
         super::merge_studio_prefs(&mut target, incoming.clone(), true);
         assert_eq!(
@@ -6393,11 +6399,16 @@ mod tests {
                 papercraft_doc::ToolbarTool::Ruler,
             ]
         );
+        assert_eq!(
+            target.enabled_optional_toolbar_tools,
+            vec![papercraft_doc::ToolbarTool::QuickShapes]
+        );
         assert_eq!(target.toolbar_tool_order, incoming.toolbar_tool_order);
         assert_eq!(
             target.pen_pointer_style,
             papercraft_doc::PenPointerStyle::Crosshair
         );
+        assert!((target.pen_pointer_scale - 1.65).abs() < 1e-6);
         assert!(target.hide_pointer_while_writing);
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].preset(),

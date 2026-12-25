@@ -3,7 +3,8 @@
 
 use egui::{Color32, Margin, RichText, Sense, Stroke, Vec2};
 use papercraft_doc::{
-    ToolbarTool, UserStudioConfig, reorder_toolbar_tool_in_section, sanitize_hidden_toolbar_tools,
+    ToolbarTool, UserStudioConfig, reorder_toolbar_tool_in_section,
+    sanitize_enabled_optional_toolbar_tools, sanitize_hidden_toolbar_tools,
     sanitize_toolbar_tool_order,
 };
 use serde_json::json;
@@ -43,6 +44,7 @@ pub(crate) const fn tool_icon(tool: ToolbarTool) -> Icon {
         ToolbarTool::Stickers => Icon::Sticker,
         ToolbarTool::StickyNote => Icon::StickyNote,
         ToolbarTool::InsertSpace => Icon::InsertSpace,
+        ToolbarTool::QuickShapes => Icon::QuickShapes,
     }
 }
 
@@ -54,6 +56,15 @@ pub(crate) fn set_hidden_tools(app: &mut PaperCraftApp, hidden: Vec<ToolbarTool>
         .execute("theme.set", &json!({ "hidden_toolbar_tools": clean }));
 }
 
+/// Dispatches the normalized list of enabled default-hidden optional tools through the engine.
+pub(crate) fn set_enabled_optional_tools(app: &mut PaperCraftApp, enabled: Vec<ToolbarTool>) {
+    let clean = sanitize_enabled_optional_toolbar_tools(&enabled);
+    let _ = app.session.execute(
+        "theme.set",
+        &json!({ "enabled_optional_toolbar_tools": clean }),
+    );
+}
+
 /// Dispatches the normalized toolbar tool order through the headless engine command registry.
 pub(crate) fn set_tool_order(app: &mut PaperCraftApp, order: Vec<ToolbarTool>) {
     let clean = sanitize_toolbar_tool_order(&order);
@@ -62,8 +73,22 @@ pub(crate) fn set_tool_order(app: &mut PaperCraftApp, order: Vec<ToolbarTool>) {
         .execute("theme.set", &json!({ "toolbar_tool_order": clean }));
 }
 
-/// Moves `tool` into the overflow menu if allowed by toolbar rules, or restores it to the bar.
+/// Moves `tool` into the overflow menu if allowed by toolbar rules, toggles an optional
+/// default-hidden item on/off, or restores a hidden tool to the main toolbar.
 pub(crate) fn toggle_tool_visibility(app: &mut PaperCraftApp, tool: ToolbarTool) {
+    if tool.is_default_hidden() {
+        let mut enabled = app.session.prefs.enabled_optional_toolbar_tools_clean();
+        if let Some(idx) = enabled.iter().position(|&item| item == tool) {
+            enabled.remove(idx);
+            if tool == ToolbarTool::QuickShapes {
+                app.view.quick_shapes_popover_open = false;
+            }
+        } else {
+            enabled.push(tool);
+        }
+        set_enabled_optional_tools(app, enabled);
+        return;
+    }
     let mut hidden = app.session.prefs.hidden_toolbar_tools_clean();
     if let Some(idx) = hidden.iter().position(|&item| item == tool) {
         hidden.remove(idx);
@@ -76,10 +101,12 @@ pub(crate) fn toggle_tool_visibility(app: &mut PaperCraftApp, tool: ToolbarTool)
 
 /// Restores all tools and accessories to their default visibility and canonical order.
 pub(crate) fn reset_toolbar_customization(app: &mut PaperCraftApp) {
+    app.view.quick_shapes_popover_open = false;
     let _ = app.session.execute(
         "theme.set",
         &json!({
             "hidden_toolbar_tools": [],
+            "enabled_optional_toolbar_tools": [],
             "toolbar_tool_order": [],
         }),
     );
@@ -101,14 +128,23 @@ fn tab_tools_ordered(prefs: &UserStudioConfig, tab: ToolbarCustomizeTab) -> Vec<
 enum RowAction {
     Hide,
     Show,
+    EnableOptional,
+    DisableOptional,
     LockedSelect,
     LockedLastPen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardSection {
+    Visible,
+    Hidden,
+    DisabledOptional,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct ToolDragState {
     tab: ToolbarCustomizeTab,
-    is_visible_section: bool,
+    section: CardSection,
     tool: ToolbarTool,
     from_idx: usize,
     start_pos: egui::Pos2,
@@ -166,13 +202,13 @@ fn drag_state_id() -> egui::Id {
 fn load_drag_state(
     ctx: &egui::Context,
     tab: ToolbarCustomizeTab,
-    is_visible_section: bool,
+    section: CardSection,
     tools: &[ToolbarTool],
     snap: &DragInputSnapshot,
 ) -> Option<ToolDragState> {
     let id = drag_state_id();
     let stored = ctx.data(|d| d.get_temp::<ToolDragState>(id))?;
-    if stored.tab != tab || stored.is_visible_section != is_visible_section {
+    if stored.tab != tab || stored.section != section {
         return None;
     }
     if tools.len() < 2 || snap.primary_pressed || (!snap.primary_down && !snap.primary_released) {
@@ -210,10 +246,7 @@ fn load_drag_state(
     Some(ds)
 }
 
-fn compute_tool_drop_target(
-    rows: &[RowLayoutInfo],
-    pointer_y: f32,
-) -> Option<ToolDropTarget> {
+fn compute_tool_drop_target(rows: &[RowLayoutInfo], pointer_y: f32) -> Option<ToolDropTarget> {
     let first = rows.first()?;
     let last = rows.last()?;
     let min_idx = usize::from(first.tool.is_locked());
@@ -249,47 +282,59 @@ fn paint_row_action_button(
     action: RowAction,
     t: &Tokens,
 ) -> egui::Response {
-    let sense = match action {
-        RowAction::Hide | RowAction::Show => Sense::click(),
-        RowAction::LockedSelect | RowAction::LockedLastPen => Sense::hover(),
+    let interactive = matches!(
+        action,
+        RowAction::Hide | RowAction::Show | RowAction::EnableOptional | RowAction::DisableOptional
+    );
+    let sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(ACTION_HIT_SIZE), sense);
-    let hovered = resp.hovered() && matches!(action, RowAction::Hide | RowAction::Show);
+    let hovered = resp.hovered() && interactive;
+    let action_kind_tag = u8::from(matches!(
+        action,
+        RowAction::Show | RowAction::EnableOptional
+    ));
     let hover_t = crate::motion::hover_factor(
         ui.ctx(),
-        ui.make_persistent_id((
-            "toolbar_customize_action",
-            tool,
-            matches!(action, RowAction::Show),
-        )),
+        ui.make_persistent_id(("toolbar_customize_action", tool, action_kind_tag)),
         hovered,
     );
     let center = rect.center();
     let p = ui.painter();
 
     match action {
-        RowAction::Hide => {
+        RowAction::Hide | RowAction::DisableOptional => {
             let base = Color32::from_rgb(0xDC, 0x26, 0x26);
             let hover = Color32::from_rgb(0xB9, 0x1C, 0x1C);
             let fill = crate::motion::lerp_color(base, hover, hover_t);
             crate::toolbar::paint_aa_disc(p, center, ACTION_DISC_RADIUS, fill);
             let ir = egui::Rect::from_center_size(center, Vec2::splat(13.0));
             paint_icon(p, ir, Icon::Minus, Color32::WHITE);
+            let tip = if matches!(action, RowAction::DisableOptional) {
+                format!("Disable {} and remove it from the toolbar", tool.label())
+            } else {
+                format!("Hide {} and move it to the overflow menu", tool.label())
+            };
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                    "Hide {} and move it to the overflow menu",
-                    tool.label()
-                ))
+                .on_hover_text(tip)
         }
-        RowAction::Show => {
+        RowAction::Show | RowAction::EnableOptional => {
             let base = Color32::from_rgb(0x04, 0x78, 0x57);
             let hover = Color32::from_rgb(0x06, 0x5F, 0x46);
             let fill = crate::motion::lerp_color(base, hover, hover_t);
             crate::toolbar::paint_aa_disc(p, center, ACTION_DISC_RADIUS, fill);
             let ir = egui::Rect::from_center_size(center, Vec2::splat(13.0));
             paint_icon(p, ir, Icon::Plus, Color32::WHITE);
+            let tip = if matches!(action, RowAction::EnableOptional) {
+                format!("Enable {} and show it on the toolbar", tool.label())
+            } else {
+                format!("Show {} on the toolbar", tool.label())
+            };
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Show {} on the toolbar", tool.label()))
+                .on_hover_text(tip)
         }
         RowAction::LockedSelect | RowAction::LockedLastPen => {
             let fill = if t.is_dark { t.toolbar_bg } else { t.field_bg };
@@ -318,7 +363,8 @@ fn paint_drag_handle(
         ui.allocate_exact_size(Vec2::splat(HANDLE_HIT_SIZE), Sense::hover());
         return None;
     }
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(HANDLE_HIT_SIZE), Sense::click_and_drag());
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::splat(HANDLE_HIT_SIZE), Sense::click_and_drag());
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(egui::Id::unique(("test_toolbar_handle_rect", tool)), rect);
@@ -382,13 +428,20 @@ fn paint_drag_overlay(ctx: &egui::Context, spec: DragOverlaySpec, t: &Tokens) {
     if let Some(line_y) = drop_indicator_y {
         let x0 = card_x.min + 2.0;
         let x1 = card_x.max - 2.0;
-        overlay.hline(egui::Rangef::new(x0, x1), line_y, Stroke::new(2.0, t.accent));
+        overlay.hline(
+            egui::Rangef::new(x0, x1),
+            line_y,
+            Stroke::new(2.0, t.accent),
+        );
         crate::toolbar::paint_aa_disc(&overlay, egui::pos2(x0, line_y), 3.5, t.accent);
         crate::toolbar::paint_aa_disc(&overlay, egui::pos2(x1, line_y), 3.5, t.accent);
     }
 
     let ghost_h = source_height.max(ROW_MIN_HEIGHT);
-    let ghost_top = (pointer_y - ghost_h * 0.5).clamp(card_y.min - 8.0, (card_y.max - ghost_h + 8.0).max(card_y.min - 8.0));
+    let ghost_top = (pointer_y - ghost_h * 0.5).clamp(
+        card_y.min - 8.0,
+        (card_y.max - ghost_h + 8.0).max(card_y.min - 8.0),
+    );
     let ghost_rect = egui::Rect::from_min_max(
         egui::pos2(card_x.min, ghost_top),
         egui::pos2(card_x.max, ghost_top + ghost_h),
@@ -406,14 +459,10 @@ fn paint_drag_overlay(ctx: &egui::Context, spec: DragOverlaySpec, t: &Tokens) {
         10.0,
         t.panel_bg.gamma_multiply(0.97),
     );
-    crate::squircle::paint_squircle_stroke(
-        &overlay,
-        ghost_rect,
-        10.0,
-        Stroke::new(1.25, t.accent),
-    );
+    crate::squircle::paint_squircle_stroke(&overlay, ghost_rect, 10.0, Stroke::new(1.25, t.accent));
 
-    let icon_center_x = ghost_rect.left() + 12.0 + ACTION_HIT_SIZE + ROW_ITEM_SPACING_X + TOOL_ICON_DIM * 0.5;
+    let icon_center_x =
+        ghost_rect.left() + 12.0 + ACTION_HIT_SIZE + ROW_ITEM_SPACING_X + TOOL_ICON_DIM * 0.5;
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(icon_center_x, ghost_rect.center().y),
         Vec2::splat(TOOL_ICON_DIM),
@@ -473,7 +522,15 @@ fn draw_tool_row(ui: &mut egui::Ui, spec: RowRenderSpec, t: &Tokens) -> RowRende
         ui.set_min_height(ROW_MIN_HEIGHT);
         ui.spacing_mut().item_spacing.x = ROW_ITEM_SPACING_X;
         let action_resp = paint_row_action_button(ui, spec.tool, spec.action, t);
-        if action_resp.clicked() && matches!(spec.action, RowAction::Hide | RowAction::Show) {
+        if action_resp.clicked()
+            && matches!(
+                spec.action,
+                RowAction::Hide
+                    | RowAction::Show
+                    | RowAction::EnableOptional
+                    | RowAction::DisableOptional
+            )
+        {
             toggled = true;
         }
 
@@ -550,22 +607,18 @@ fn draw_tool_card(
     ui: &mut egui::Ui,
     tab: ToolbarCustomizeTab,
     tools: &[ToolbarTool],
-    is_visible_section: bool,
+    section: CardSection,
     visible_pen_count: usize,
     t: &Tokens,
 ) -> Option<CardAction> {
     let ctx = ui.ctx().clone();
     let snap = DragInputSnapshot::capture(ui);
-    let mut drag_state = load_drag_state(&ctx, tab, is_visible_section, tools, &snap);
+    let mut drag_state = load_drag_state(&ctx, tab, section, tools, &snap);
     let other_card_drag = ctx
         .data(|d| d.get_temp::<ToolDragState>(drag_state_id()))
-        .is_some_and(|ds| {
-            ds.active
-                && !ds.cancelled
-                && (ds.tab != tab || ds.is_visible_section != is_visible_section)
-        });
+        .is_some_and(|ds| ds.active && !ds.cancelled && (ds.tab != tab || ds.section != section));
     let reorderable_count = tools.iter().filter(|tool| !tool.is_locked()).count();
-    let can_reorder_card = reorderable_count >= 2;
+    let can_reorder_card = section != CardSection::DisabledOptional && reorderable_count >= 2;
     let active_drag_tool = drag_state
         .filter(|ds| ds.active && !ds.cancelled)
         .map(|ds| ds.tool);
@@ -594,14 +647,15 @@ fn draw_tool_card(
                 } else {
                     None
                 };
-                let action = if !is_visible_section {
-                    RowAction::Show
-                } else if tool.is_locked() {
-                    RowAction::LockedSelect
-                } else if tool.is_pen() && visible_pen_count <= 1 {
-                    RowAction::LockedLastPen
-                } else {
-                    RowAction::Hide
+                let action = match section {
+                    CardSection::Hidden => RowAction::Show,
+                    CardSection::DisabledOptional => RowAction::EnableOptional,
+                    CardSection::Visible if tool.is_locked() => RowAction::LockedSelect,
+                    CardSection::Visible if tool.is_pen() && visible_pen_count <= 1 => {
+                        RowAction::LockedLastPen
+                    }
+                    CardSection::Visible if tool.is_default_hidden() => RowAction::DisableOptional,
+                    CardSection::Visible => RowAction::Hide,
                 };
                 let draggable = can_reorder_card && !tool.is_locked();
                 let is_dragging_self = active_drag_tool == Some(tool);
@@ -638,7 +692,7 @@ fn draw_tool_card(
                             .is_some_and(|pos| pos.distance(start_pos) >= DRAG_THRESHOLD);
                     let next = ToolDragState {
                         tab,
-                        is_visible_section,
+                        section,
                         tool,
                         from_idx: idx,
                         start_pos,
@@ -676,7 +730,9 @@ fn draw_tool_card(
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             let card_inner = frame_resp.response.rect.shrink2(Vec2::new(12.0, 4.0));
             let indicator_y = drop_target
-                .filter(|target| effective_reorder_idx(ds.from_idx, target.insert_idx) != ds.from_idx)
+                .filter(|target| {
+                    effective_reorder_idx(ds.from_idx, target.insert_idx) != ds.from_idx
+                })
                 .map(|target| target.indicator_y);
             let source_height = rows
                 .get(ds.from_idx)
@@ -733,7 +789,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         SwitchOption::new(
             Some(Icon::Ruler),
             Some(&acc_tab_label),
-            "Show, hide, or reorder sticky notes, insert space, the ruler, image insertion, and stickers & elements",
+            "Show, hide, or reorder sticky notes, insert space, the ruler, image insertion, stickers & elements, and quick shapes",
             true,
         ),
     ];
@@ -759,17 +815,31 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 
     ui.add_space(10.0);
 
+    let enabled_optional = app.session.prefs.enabled_optional_toolbar_tools_clean();
     let active_tab = app.view.toolbar_customize_tab;
     let items = tab_tools_ordered(&app.session.prefs, active_tab);
     let visible: Vec<ToolbarTool> = items
         .iter()
         .copied()
-        .filter(|tool| tool.is_locked() || !hidden.contains(tool))
+        .filter(|tool| {
+            if tool.is_locked() {
+                true
+            } else if tool.is_default_hidden() {
+                enabled_optional.contains(tool)
+            } else {
+                !hidden.contains(tool)
+            }
+        })
         .collect();
     let hidden_in_tab: Vec<ToolbarTool> = items
         .iter()
         .copied()
-        .filter(|tool| !tool.is_locked() && hidden.contains(tool))
+        .filter(|tool| !tool.is_locked() && !tool.is_default_hidden() && hidden.contains(tool))
+        .collect();
+    let disabled_optional: Vec<ToolbarTool> = items
+        .iter()
+        .copied()
+        .filter(|tool| tool.is_default_hidden() && !enabled_optional.contains(tool))
         .collect();
     let visible_pen_count = ToolbarTool::PENS
         .iter()
@@ -778,8 +848,14 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 
     draw_section_label(ui, &format!("VISIBLE IN TOOLBAR ({})", visible.len()), t);
     ui.add_space(4.0);
-    let mut pending_action =
-        draw_tool_card(ui, active_tab, &visible, true, visible_pen_count, t);
+    let mut pending_action = draw_tool_card(
+        ui,
+        active_tab,
+        &visible,
+        CardSection::Visible,
+        visible_pen_count,
+        t,
+    );
 
     ui.add_space(12.0);
     draw_section_label(
@@ -804,10 +880,35 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                     .color(t.text_muted),
                 );
             });
-    } else if let Some(action) =
-        draw_tool_card(ui, active_tab, &hidden_in_tab, false, visible_pen_count, t)
-    {
+    } else if let Some(action) = draw_tool_card(
+        ui,
+        active_tab,
+        &hidden_in_tab,
+        CardSection::Hidden,
+        visible_pen_count,
+        t,
+    ) {
         pending_action = Some(action);
+    }
+
+    if !disabled_optional.is_empty() {
+        ui.add_space(12.0);
+        draw_section_label(
+            ui,
+            &format!("OPTIONAL — OFF BY DEFAULT ({})", disabled_optional.len()),
+            t,
+        );
+        ui.add_space(4.0);
+        if let Some(action) = draw_tool_card(
+            ui,
+            active_tab,
+            &disabled_optional,
+            CardSection::DisabledOptional,
+            visible_pen_count,
+            t,
+        ) {
+            pending_action = Some(action);
+        }
     }
 
     if let Some(action) = pending_action {
@@ -835,7 +936,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             "Select is always visible and stays first, and at least one pen type must stay visible. Drag the grip handle on the right to reorder items, or click minus to move optional ones to the overflow menu."
         }
         ToolbarCustomizeTab::Accessories => {
-            "Drag the grip handle on the right to reorder accessories, or hide them into the overflow menu behind the arrow on the right of the toolbar."
+            "Drag the grip handle on the right to reorder accessories, or hide them into the overflow menu behind the arrow on the right of the toolbar. Optional features off by default can be enabled above."
         }
     };
     ui.add(egui::Label::new(RichText::new(note).size(11.0).color(t.text_muted)).wrap());
@@ -846,6 +947,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let mut should_close = false;
     let has_custom = !app.session.prefs.hidden_toolbar_tools_clean().is_empty()
+        || !app
+            .session
+            .prefs
+            .enabled_optional_toolbar_tools_clean()
+            .is_empty()
         || !app.session.prefs.toolbar_tool_order.is_empty();
     ui.horizontal(|ui| {
         if secondary_action_button(ui, "Reset to Default", has_custom, t)
@@ -920,9 +1026,7 @@ mod tests {
     }
 
     fn recorded_handle_rect(ctx: &egui::Context, tool: ToolbarTool) -> Option<egui::Rect> {
-        ctx.data(|d| {
-            d.get_temp::<egui::Rect>(egui::Id::unique(("test_toolbar_handle_rect", tool)))
-        })
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("test_toolbar_handle_rect", tool))))
     }
 
     fn perform_drag(
@@ -1191,6 +1295,7 @@ mod tests {
             // Reset to Default clears both hidden tools and custom order.
             reset_toolbar_customization(&mut app);
             assert!(app.session.prefs.hidden_toolbar_tools.is_empty());
+            assert!(app.session.prefs.enabled_optional_toolbar_tools.is_empty());
             assert!(app.session.prefs.toolbar_tool_order.is_empty());
             assert_eq!(
                 app.session.prefs.ordered_primary_tools(),
@@ -1200,6 +1305,88 @@ mod tests {
                 app.session.prefs.ordered_accessories(),
                 ToolbarTool::ACCESSORIES
             );
+        }
+    }
+
+    #[test]
+    fn quick_shapes_optional_accessory_starts_disabled_and_toggles_cleanly() {
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
+            let mut app = test_app();
+            app.session.prefs.theme = theme;
+            app.view.toolbar_customize_tab = ToolbarCustomizeTab::Accessories;
+            assert!(
+                !app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+            );
+            assert!(
+                !app.session
+                    .prefs
+                    .hidden_toolbar_tools_ordered()
+                    .contains(&ToolbarTool::QuickShapes)
+            );
+
+            let ctx = egui::Context::default();
+            let mut time = 0.0_f64;
+            let mut shapes = Vec::new();
+            for _ in 0..20 {
+                shapes = run_modal_frame(&ctx, &mut app, &mut time, Vec::new());
+            }
+            assert!(
+                find_label_pos(&shapes, "Quick Shapes").is_some(),
+                "Quick Shapes should appear under Accessories"
+            );
+            assert!(
+                find_label_pos(&shapes, "OPTIONAL — OFF BY DEFAULT (1)").is_some(),
+                "Quick Shapes should be grouped under the off-by-default section"
+            );
+            assert!(
+                recorded_handle_rect(&ctx, ToolbarTool::QuickShapes).is_none(),
+                "Disabled optional tool must not show a drag handle"
+            );
+
+            // Enabling moves Quick Shapes into Visible in Toolbar and exposes its drag handle.
+            toggle_tool_visibility(&mut app, ToolbarTool::QuickShapes);
+            assert!(
+                app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+            );
+            clear_recorded_handles(&ctx);
+            let shapes_enabled = run_modal_frame(&ctx, &mut app, &mut time, Vec::new());
+            assert!(
+                find_label_pos(&shapes_enabled, "OPTIONAL — OFF BY DEFAULT (1)").is_none(),
+                "Off-by-default section hides once all optional items are enabled"
+            );
+            assert!(
+                recorded_handle_rect(&ctx, ToolbarTool::QuickShapes).is_some(),
+                "Enabled Quick Shapes should be reorderable"
+            );
+
+            // Disabling turns it off again and closes any open popover.
+            app.view.quick_shapes_popover_open = true;
+            toggle_tool_visibility(&mut app, ToolbarTool::QuickShapes);
+            assert!(
+                !app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+            );
+            assert!(!app.view.quick_shapes_popover_open);
+
+            // Reset to Default also restores disabled state.
+            toggle_tool_visibility(&mut app, ToolbarTool::QuickShapes);
+            app.view.quick_shapes_popover_open = true;
+            reset_toolbar_customization(&mut app);
+            assert!(app.session.prefs.enabled_optional_toolbar_tools.is_empty());
+            assert!(
+                !app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::QuickShapes)
+            );
+            assert!(!app.view.quick_shapes_popover_open);
         }
     }
 }

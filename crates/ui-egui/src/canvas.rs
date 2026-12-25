@@ -10374,7 +10374,7 @@ fn selection_handle_for_app(
         .and_then(|bounds| non_text_handle_hit(bounds, clip_rect, pos, radii).map(|(_, h)| h))
 }
 
-fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
+pub(crate) fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
     let objects = crate::expand_selection_for_groups(&app.session.doc, &objects);
     let mut unique = Vec::with_capacity(objects.len());
     let mut seen = HashSet::with_capacity(objects.len());
@@ -16216,20 +16216,23 @@ pub(crate) fn paint_pen_pointer_geometry(
     center: Pos2,
     style: PenPointerStyle,
     nib_radius: f32,
+    scale: f32,
     is_pencil: bool,
     palette: PenPointerPalette,
 ) {
+    let s = papercraft_doc::UserStudioConfig::sanitize_pen_pointer_scale(scale);
     match style {
         PenPointerStyle::NibRing => {
-            let r = nib_radius.clamp(2.0, 120.0);
+            let r = (nib_radius * s).clamp(2.0, 140.0);
+            let dot_s = s.clamp(0.75, 1.4);
             p.circle_stroke(center, r, Stroke::new(2.6, palette.halo));
             p.circle_stroke(center, r, Stroke::new(1.3, palette.ring));
             if is_pencil {
-                let off = (r + 3.0).clamp(5.0, 14.0);
+                let off = (r + 3.0).clamp(5.0, 18.0);
                 for [dx, dy] in [[-1.0_f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] {
                     p.circle_filled(
                         center + Vec2::new(dx * off * 0.7, dy * off * 0.7),
-                        1.1,
+                        1.1 * dot_s,
                         palette.ring,
                     );
                 }
@@ -16237,11 +16240,11 @@ pub(crate) fn paint_pen_pointer_geometry(
             if r < 6.5 {
                 draw_locator_ticks(p, center, r, palette.ring, palette.halo);
             }
-            p.circle_filled(center, 2.1, palette.halo);
-            p.circle_filled(center, 1.35, palette.accent);
+            p.circle_filled(center, 2.1 * dot_s, palette.halo);
+            p.circle_filled(center, 1.35 * dot_s, palette.accent);
         }
         PenPointerStyle::HollowRing => {
-            let r = nib_radius.clamp(3.0, 120.0);
+            let r = (nib_radius * s).clamp(2.5, 140.0);
             p.circle_stroke(center, r, Stroke::new(2.5, palette.halo));
             p.circle_stroke(center, r, Stroke::new(1.35, palette.ring));
         }
@@ -16252,8 +16255,8 @@ pub(crate) fn paint_pen_pointer_geometry(
                 palette.ring.b(),
                 palette.ring.a().max(230),
             );
-            p.circle_filled(center, 3.8, palette.halo);
-            p.circle_filled(center, 2.4, dot_fg);
+            p.circle_filled(center, (3.8 * s).clamp(2.0, 12.0), palette.halo);
+            p.circle_filled(center, (2.4 * s).clamp(1.2, 8.0), dot_fg);
         }
         PenPointerStyle::Crosshair => {
             let fg = Color32::from_rgba_unmultiplied(
@@ -16262,8 +16265,8 @@ pub(crate) fn paint_pen_pointer_geometry(
                 palette.ring.b(),
                 palette.ring.a().max(225),
             );
-            let inner = 2.8_f32;
-            let outer = 8.8_f32;
+            let inner = (2.8 * s).clamp(1.4, 8.0);
+            let outer = (8.8 * s).clamp(4.5, 24.0);
             let offsets = [
                 (Vec2::new(inner, 0.0), Vec2::new(outer, 0.0)),
                 (Vec2::new(-inner, 0.0), Vec2::new(-outer, 0.0)),
@@ -16325,6 +16328,7 @@ fn draw_pen_cursor(
         hover,
         app.session.prefs.pen_pointer_style,
         r,
+        app.session.prefs.pen_pointer_scale,
         pen.kind == PenKind::Pencil,
         PenPointerPalette {
             ring,
@@ -19641,6 +19645,35 @@ mod tests {
         let (cross_circles, cross_segs) = inspect_style(&mut app, "Crosshair", 0.064);
         assert!(cross_circles.is_empty());
         assert_eq!(cross_segs, 8);
+
+        // Scale multiplies rendered geometry size cleanly.
+        app.session
+            .execute(
+                "pen.setPointerStyle",
+                &serde_json::json!({ "style": "Dot", "size_scale": 2.0, "persist": false }),
+            )
+            .unwrap();
+        let out_scaled = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![egui::Event::PointerMoved(hover_pos)],
+        );
+        let mut scaled_circles = Vec::new();
+        for cs in &out_scaled.shapes {
+            collect_circles(&cs.shape, &mut scaled_circles);
+        }
+        out_scaled.drop_without_applying_deltas();
+        let scaled_dot_r = scaled_circles
+            .iter()
+            .filter(|c| c.center.distance(hover_pos) < 1.0)
+            .map(|c| c.radius)
+            .fold(0.0_f32, f32::max);
+        let default_dot_r = dot_circles.iter().map(|c| c.radius).fold(0.0_f32, f32::max);
+        assert!(
+            scaled_dot_r > default_dot_r * 1.8,
+            "expected scaled Dot radius ({scaled_dot_r}) to grow with 200% scale (default {default_dot_r})"
+        );
     }
 
     #[test]

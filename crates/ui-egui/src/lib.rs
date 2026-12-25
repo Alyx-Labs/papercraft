@@ -39,6 +39,7 @@ pub mod page_format_picker;
 pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_drawer;
+pub(crate) mod quick_shapes_popover;
 pub(crate) mod scrollbar;
 pub(crate) mod selection_popup;
 pub mod shortcuts_modal;
@@ -846,6 +847,8 @@ pub struct ViewState {
     pub snap_popover_anchor: Option<egui::Rect>,
     pub toolbar_overflow_popover_open: bool,
     pub toolbar_overflow_popover_anchor: Option<egui::Rect>,
+    pub quick_shapes_popover_open: bool,
+    pub quick_shapes_popover_anchor: Option<egui::Rect>,
     pub toolbar_customize_tab: ToolbarCustomizeTab,
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
@@ -1127,6 +1130,8 @@ impl Default for ViewState {
             snap_popover_anchor: None,
             toolbar_overflow_popover_open: false,
             toolbar_overflow_popover_anchor: None,
+            quick_shapes_popover_open: false,
+            quick_shapes_popover_anchor: None,
             toolbar_customize_tab: ToolbarCustomizeTab::default(),
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
@@ -5214,6 +5219,7 @@ impl PaperCraftApp {
             || self.view.font_browser_open
             || self.view.snap_popover_open
             || self.view.toolbar_overflow_popover_open
+            || self.view.quick_shapes_popover_open
             || self.view.text_style_open
             || self.view.text_link_editor_open;
         if !any_open {
@@ -5226,6 +5232,7 @@ impl PaperCraftApp {
         self.view.font_browser_open = false;
         self.view.snap_popover_open = false;
         self.view.toolbar_overflow_popover_open = false;
+        self.view.quick_shapes_popover_open = false;
         self.view.text_style_open = false;
         self.view.text_link_editor_open = false;
         true
@@ -5250,7 +5257,8 @@ impl PaperCraftApp {
             || self.view.font_popover_open
             || self.view.font_browser_open
             || self.view.snap_popover_open
-            || self.view.toolbar_overflow_popover_open;
+            || self.view.toolbar_overflow_popover_open
+            || self.view.quick_shapes_popover_open;
         if popover_handles_escape && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return;
         }
@@ -5563,6 +5571,7 @@ impl PaperCraftApp {
                     self.view.elements_popover_open = false;
                     self.view.snap_popover_open = false;
                     self.view.toolbar_overflow_popover_open = false;
+                    self.view.quick_shapes_popover_open = false;
                     color_picker::commit_palette_name_draft(self);
                     self.view.color_picker.close();
                     let _ = self
@@ -6403,6 +6412,7 @@ impl PaperCraftApp {
                 font_picker::show_font_browser_popover(self, ui);
                 toolbar::show_snap_popover(self, ui);
                 toolbar::show_overflow_popover(self, ui);
+                quick_shapes_popover::show(self, ui);
             }
         }
         if self.view.motion.screen.rendered != self.view.screen
@@ -6552,6 +6562,7 @@ impl PaperCraftApp {
         self.view.clear_shape_drag();
         self.view.snap_popover_open = false;
         self.view.toolbar_overflow_popover_open = false;
+        self.view.quick_shapes_popover_open = false;
         self.view.ruler_drag_mode = None;
         self.view.ruler_drag_touch_id = None;
         self.view.ruler_drag_anchor = None;
@@ -7579,6 +7590,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     app.view.color_picker.close();
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
@@ -7654,6 +7666,7 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -8614,6 +8627,7 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -9324,6 +9338,7 @@ pub(crate) fn apply_toolbar_position(
     app.view.font_browser_open = false;
     app.view.snap_popover_open = false;
     app.view.toolbar_overflow_popover_open = false;
+    app.view.quick_shapes_popover_open = false;
     app.view.color_picker.close();
 }
 
