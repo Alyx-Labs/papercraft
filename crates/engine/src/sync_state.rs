@@ -4555,7 +4555,7 @@ pub(crate) fn merge_studio_prefs(
     }
     let mut combined_sticker_folders = target.sticker_folders.clone();
     combined_sticker_folders.extend(incoming.sticker_folders);
-    target.sticker_folders = papercraft_doc::sanitize_library_folders(&combined_sticker_folders);
+    target.sticker_folders = papercraft_doc::sanitize_sticker_folders(&combined_sticker_folders);
     for elem in incoming.saved_elements {
         if let Some(existing) = target
             .saved_elements
@@ -4576,7 +4576,7 @@ pub(crate) fn merge_studio_prefs(
             .iter()
             .filter_map(|element| element.folder_path.clone()),
     );
-    target.sticker_folders = papercraft_doc::sanitize_library_folders(&referenced_sticker_folders);
+    target.sticker_folders = papercraft_doc::sanitize_sticker_folders(&referenced_sticker_folders);
     for fav in incoming.style_favorites {
         if !target.style_favorites.iter().any(|f| f.id == fav.id) {
             target.style_favorites.push(fav);

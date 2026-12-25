@@ -8,8 +8,8 @@
 use egui::emath::GuiRounding as _;
 use egui::{CornerRadius, Margin, Rect, RichText, Stroke, Vec2};
 use papercraft_doc::{
-    MAX_ELEMENT_IMAGES, MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS,
-    MAX_SAVED_ELEMENTS, SavedElement, sanitize_folder_path,
+    MAX_ELEMENT_IMAGES, MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, SavedElement,
+    sanitize_folder_path,
 };
 use serde_json::json;
 
@@ -41,21 +41,10 @@ pub(crate) fn prepare_draft_from_selection(app: &mut PaperCraftApp) {
     app.view.save_sticker_targets = targets.clone();
     app.view.save_sticker_preview = preview;
     app.view.save_sticker_error =
-        initial_validation_error(app, &targets, app.view.save_sticker_preview.is_some());
+        initial_validation_error(&targets, app.view.save_sticker_preview.is_some());
 }
 
-fn initial_validation_error(
-    app: &PaperCraftApp,
-    targets: &[SelectedObject],
-    has_preview: bool,
-) -> Option<String> {
-    if app.session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
-        return Some(format!(
-            "Your My Stickers library is full ({} of {} saved stickers). Delete an unused sticker before saving another.",
-            app.session.prefs.saved_elements.len(),
-            MAX_SAVED_ELEMENTS
-        ));
-    }
+fn initial_validation_error(targets: &[SelectedObject], has_preview: bool) -> Option<String> {
     if targets.is_empty() {
         return Some("Select at least one stroke, shape, text box, or image first.".to_string());
     }
@@ -113,9 +102,7 @@ fn format_selection_summary(targets: &[SelectedObject]) -> String {
 }
 
 fn can_commit_save_sticker(app: &PaperCraftApp) -> bool {
-    !app.view.save_sticker_targets.is_empty()
-        && app.view.save_sticker_preview.is_some()
-        && app.session.prefs.saved_elements.len() < MAX_SAVED_ELEMENTS
+    !app.view.save_sticker_targets.is_empty() && app.view.save_sticker_preview.is_some()
 }
 
 fn folder_exists(app: &PaperCraftApp, candidate: &str) -> bool {
@@ -156,7 +143,6 @@ fn commit_save_into_collection(app: &mut PaperCraftApp, folder_path: &str) -> bo
     if !can_commit_save_sticker(app) {
         if app.view.save_sticker_error.is_none() {
             app.view.save_sticker_error = initial_validation_error(
-                app,
                 &app.view.save_sticker_targets,
                 app.view.save_sticker_preview.is_some(),
             );
@@ -188,7 +174,6 @@ fn commit_create_collection_and_save(app: &mut PaperCraftApp) -> bool {
     if !can_commit_save_sticker(app) {
         if app.view.save_sticker_error.is_none() {
             app.view.save_sticker_error = initial_validation_error(
-                app,
                 &app.view.save_sticker_targets,
                 app.view.save_sticker_preview.is_some(),
             );
@@ -758,7 +743,6 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     app.view.save_sticker_step = SaveStickerStep::ChooseCollection;
                     app.view.sticker_collection_name_draft.clear();
                     app.view.save_sticker_error = initial_validation_error(
-                        app,
                         &app.view.save_sticker_targets,
                         app.view.save_sticker_preview.is_some(),
                     );
@@ -1076,13 +1060,56 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
         assert!(app.session.prefs.saved_elements.is_empty());
 
-        // Fill My Stickers to MAX_SAVED_ELEMENTS and verify Step 2 CTA reject-shakes and blocks save.
-        for idx in 0..MAX_SAVED_ELEMENTS {
+        // Pre-populate more than the former 48-sticker limit and verify saving still succeeds.
+        let points = vec![
+            papercraft_doc::StrokeSample::from_xy_pressure(1.0, 2.0, 0.5),
+            papercraft_doc::StrokeSample::from_xy_pressure(6.0, 10.0, 0.8),
+        ];
+        for idx in 0..60 {
             app.session.prefs.saved_elements.push(SavedElement {
                 id: format!("el_{idx}"),
+                width: 24.0,
+                height: 24.0,
+                strokes: vec![papercraft_doc::InkStroke::new(
+                    papercraft_doc::StrokeId(1),
+                    papercraft_doc::PenSettings::default(),
+                    points.clone(),
+                    points.clone(),
+                )],
                 ..SavedElement::default()
             });
         }
+        open_save_sticker(&mut app);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
+        assert!(app.view.save_sticker_error.is_none());
+        assert!(can_commit_save_sticker(&app));
+        let overflow_shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
+        click_new_collection(&ctx, &mut app, &mut t, &overflow_shapes);
+        let overflow_step2 = run_modal_frames(&ctx, &mut app, &mut t, 5);
+        app.view.sticker_collection_name_draft = "Overflow OK".to_string();
+        let overflow_create_pos = find_text_center(&overflow_step2, "Create collection")
+            .expect("Create collection button above former cap");
+        click_point(&ctx, &mut app, &mut t, overflow_create_pos);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.saved_elements.len(), 61);
+        assert_eq!(app.session.prefs.sticker_folders, vec!["Overflow OK"]);
+
+        // Verify Step 2 CTA reject-shakes and blocks save on the per-sticker item limit.
+        for idx in 0..MAX_ELEMENT_SHAPES {
+            let offset = (idx as f32) * 2.0;
+            app.session
+                .execute(
+                    "shape.insert",
+                    &json!({ "kind": "Ellipse", "x1": offset, "y1": offset, "x2": offset + 10.0, "y2": offset + 10.0 }),
+                )
+                .unwrap();
+        }
+        let too_many: Vec<SelectedObject> = (0..=MAX_ELEMENT_SHAPES)
+            .map(SelectedObject::Shape)
+            .collect();
+        app.view.selected_object = too_many.first().copied();
+        app.view.selected_objects = too_many;
+
         open_save_sticker(&mut app);
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
         assert!(app.view.save_sticker_error.is_some());
@@ -1090,17 +1117,17 @@ mod tests {
         let mut err_shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let err_text = collect_text(&err_shapes);
         assert!(
-            err_text.contains("My Stickers library is full"),
+            err_text.contains("maximum number of items allowed in a single sticker"),
             "got:\n{err_text}"
         );
 
         click_new_collection(&ctx, &mut app, &mut t, &err_shapes);
         err_shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let create_pos = find_text_center(&err_shapes, "Create collection")
-            .expect("Create collection button at limit");
+            .expect("Create collection button on validation error");
         click_point(&ctx, &mut app, &mut t, create_pos);
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
-        assert!(app.session.prefs.sticker_folders.is_empty());
+        assert_eq!(app.session.prefs.sticker_folders, vec!["Overflow OK"]);
         assert!(crate::motion::is_reject_shaking(
             &ctx,
             create_collection_cta_id()

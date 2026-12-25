@@ -96,19 +96,19 @@ impl ActiveModal {
                 title: "Export Notebook",
                 subtitle: "Choose an export format or print pages directly.",
                 width: 672.0,
-                min_body_height: 474.0,
+                min_body_height: 476.0,
             },
             Self::NewNotebook => DialogSpec {
                 icon: Icon::Notebook,
                 title: "New Notebook",
-                subtitle: "Choose a cover, paper template, sheet size, and notebook details.",
+                subtitle: "Pick a cover, paper style, and size.",
                 width: crate::new_notebook_modal::NEW_NOTEBOOK_MODAL_WIDTH,
                 min_body_height: 524.0,
             },
             Self::NotebookSettings => DialogSpec {
                 icon: Icon::Notebook,
                 title: "Notebook Settings",
-                subtitle: "Update notebook details, cover finish, page dimensions, and paper style.",
+                subtitle: "Edit details, cover, size, and paper.",
                 width: crate::new_notebook_modal::NEW_NOTEBOOK_MODAL_WIDTH,
                 min_body_height: 524.0,
             },
@@ -136,37 +136,37 @@ impl ActiveModal {
             Self::AccountSync => DialogSpec {
                 icon: Icon::Account,
                 title: "Account & Server Sync",
-                subtitle: "Switch between device-local accounts and Offline-First server accounts.",
+                subtitle: "Manage local and server accounts.",
                 width: 530.0,
-                min_body_height: 445.0,
+                min_body_height: 461.0,
             },
             Self::AddAccount => DialogSpec {
                 icon: Icon::Account,
                 title: "Add Account",
-                subtitle: "Create a local account on this device or sign in to a sync server.",
+                subtitle: "Create a local account or sign in.",
                 width: 460.0,
-                min_body_height: 397.0,
+                min_body_height: 409.0,
             },
             Self::TransferPages => DialogSpec {
                 icon: Icon::Transfer,
                 title: "Transfer or Merge Pages",
-                subtitle: "Copy or move selected pages into another notebook, or merge notebooks.",
+                subtitle: "Copy, move, or merge notebook pages.",
                 width: 520.0,
-                min_body_height: 169.0,
+                min_body_height: 173.0,
             },
             Self::NewFolder => DialogSpec {
                 icon: Icon::FolderPlus,
                 title: "New Folder",
                 subtitle: "Create a folder to organize related notebooks.",
                 width: 440.0,
-                min_body_height: 451.0,
+                min_body_height: 457.0,
             },
             Self::RenameFolder => DialogSpec {
                 icon: Icon::FolderPen,
                 title: "Edit Folder",
                 subtitle: "Change this folder's name, color, or icon.",
                 width: 440.0,
-                min_body_height: 451.0,
+                min_body_height: 457.0,
             },
             Self::RenameNotebook => DialogSpec {
                 icon: Icon::Edit,
@@ -206,14 +206,14 @@ impl ActiveModal {
             Self::SelectLocalAccount => DialogSpec {
                 icon: Icon::Account,
                 title: "Choose an Account",
-                subtitle: "Select a local or server account, create a new local workspace, or sign in to a server.",
+                subtitle: "Pick, create, or sign in to an account.",
                 width: 820.0,
-                min_body_height: 355.0,
+                min_body_height: 363.0,
             },
             Self::ConvertLocalAccount => DialogSpec {
                 icon: Icon::Sync,
                 title: "Sync Local Account to Server",
-                subtitle: "Upload local notebooks and settings while keeping an Offline-First copy on this device.",
+                subtitle: "Upload local notebooks to your server.",
                 width: 480.0,
                 min_body_height: 220.0,
             },
@@ -227,7 +227,7 @@ impl ActiveModal {
             Self::KeyboardShortcuts => DialogSpec {
                 icon: Icon::Keyboard,
                 title: "Keyboard Shortcuts",
-                subtitle: "Quick keys and pointer gestures for tools, editing, and navigation.",
+                subtitle: "Keys and gestures for editing.",
                 width: 860.0,
                 min_body_height: 0.0,
             },
@@ -255,30 +255,30 @@ impl ActiveModal {
             Self::InfinitePresetEditor => DialogSpec {
                 icon: Icon::Palette,
                 title: "New Theme Preset",
-                subtitle: "Customize studio UI colors, icons, primary buttons, and canvas backdrop.",
+                subtitle: "Customize UI colors and canvas backdrop.",
                 width: 620.0,
                 min_body_height: 511.0,
             },
             Self::SaveSticker => DialogSpec {
                 icon: Icon::Sticker,
                 title: "Add 1 element to...",
-                subtitle: "Choose an existing collection or create a new one for this sticker.",
+                subtitle: "Pick or create a collection.",
                 width: 480.0,
                 min_body_height: 347.0,
             },
             Self::AboutLicenses => DialogSpec {
                 icon: Icon::Info,
                 title: "About & Licenses",
-                subtitle: "PaperCraft license, third-party math/rendering credits, and bundled notices.",
+                subtitle: "Licenses, credits, and notices.",
                 width: 680.0,
                 min_body_height: 0.0,
             },
             Self::CustomizeToolbar => DialogSpec {
                 icon: Icon::Settings,
                 title: "Customize Toolbar",
-                subtitle: "Choose which tools stay visible, drag to reorder them, or move them to the overflow menu.",
+                subtitle: "Show, hide, or reorder toolbar tools.",
                 width: 560.0,
-                min_body_height: 679.0,
+                min_body_height: 691.0,
             },
         }
     }
@@ -1007,13 +1007,13 @@ fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec 
         if app.view.account.selector_other_server_open {
             spec.width = 560.0;
             spec.title = "Sign In with a Server Account";
-            spec.subtitle = "Sign in or create an account on your configured sync server.";
+            spec.subtitle = "Sign in or create a server account.";
         } else if app.session.needs_initial_nickname() && !app.session.has_any_saved_accounts() {
             spec.title = "Welcome to PaperCraft";
-            spec.subtitle = "Start immediately with a local offline account, or sign in to a self-hosted server.";
+            spec.subtitle = "Use locally offline, or sign in to a server.";
         } else if app.session.has_loaded_workspace() {
             spec.title = "Switch Account";
-            spec.subtitle = "Switch between local and server accounts, create a local workspace, or sign in to a server.";
+            spec.subtitle = "Switch, create, or sign in to an account.";
         }
     }
     if active == ActiveModal::SaveSticker
@@ -1021,13 +1021,12 @@ fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec 
     {
         spec.icon = Icon::FolderPlus;
         spec.title = "Create new collection";
-        spec.subtitle = "Name your new collection to save this sticker inside it.";
+        spec.subtitle = "Name this collection to save your sticker.";
         spec.width = 460.0;
     }
     if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
         spec.title = "Edit Theme Preset";
-        spec.subtitle =
-            "Update this preset's name, UI colors, primary buttons, or canvas backdrop.";
+        spec.subtitle = "Update colors, buttons, or canvas backdrop.";
     }
     spec
 }
@@ -1634,19 +1633,13 @@ fn draw_dialog_header(
                     ui.set_min_width(text_w);
                     ui.set_max_width(text_w);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(
-                        egui::RichText::new(spec.title)
-                            .size(15.5)
-                            .strong()
-                            .color(t.text),
-                    );
+                    ui.label(crate::theme::ui_heading(spec.title, 15.5, t.text));
                     if show_subtitle {
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(subtitle_override.unwrap_or(spec.subtitle))
-                                    .size(11.5)
-                                    .color(t.text_muted),
-                            )
+                            egui::Label::new(crate::theme::ui_subtitle(
+                                subtitle_override.unwrap_or(spec.subtitle),
+                                t.text_muted,
+                            ))
                             .wrap(),
                         );
                     }
@@ -1721,10 +1714,11 @@ fn modal_pill_action_button(
         ModalPillVariant::Danger => t.danger_fg,
     };
     let text_color = if !spec.enabled { t.text_muted } else { rest_fg };
-    let mut rich = egui::RichText::new(spec.label).size(12.0).color(text_color);
-    if is_primary {
-        rich = rich.strong();
-    }
+    let rich = if is_primary {
+        crate::theme::ui_label_strong(spec.label, 12.0, text_color)
+    } else {
+        crate::theme::ui_label(spec.label, 12.0, text_color)
+    };
     let galley = egui::WidgetText::from(rich).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),

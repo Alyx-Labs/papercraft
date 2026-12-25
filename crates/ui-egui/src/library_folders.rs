@@ -769,8 +769,11 @@ fn menu_item_tinted(
 fn menu_separator(ui: &mut egui::Ui, t: &Tokens) {
     ui.add_space(3.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.hairline()));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, t.hairline()),
+    );
     ui.add_space(3.0);
 }
 
@@ -2081,13 +2084,7 @@ fn draw_sidebar_update_notice(
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.5), Sense::hover());
                 paint_icon(ui.painter(), ir, icon, accent_fg);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(&spec.badge)
-                            .size(10.5)
-                            .monospace()
-                            .strong()
-                            .color(accent_fg),
-                    );
+                    ui.label(crate::theme::ui_label_strong(&spec.badge, 10.5, accent_fg));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(

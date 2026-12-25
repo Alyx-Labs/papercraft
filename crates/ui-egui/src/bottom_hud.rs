@@ -258,9 +258,9 @@ fn pill_surface_style(hover_t: f32, active_t: f32, t: &Tokens) -> (Color32, Colo
         active_t,
     );
 
-    let rest_border = t.border.gamma_multiply(if t.is_dark { 0.72 } else { 0.85 });
+    let rest_border = t.surface_rim();
     let border_c = crate::motion::lerp_color(
-        crate::motion::lerp_color(rest_border, t.border, hover_t),
+        crate::motion::lerp_color(rest_border, t.control_border(), hover_t),
         t.accent.gamma_multiply(0.75),
         active_t,
     );
@@ -317,6 +317,7 @@ fn frosted_pill_frame(
         .fill(fill)
         .stroke(Stroke::new(1.0, border_c))
         .corner_radius(m.pill_radius)
+        .shadow(t.floating_shadow())
         .inner_margin(inner_margin)
 }
 
@@ -749,7 +750,7 @@ fn draw_help_pill(
                 fill,
                 stroke: Stroke::new(1.0, border_c),
                 corner_radius: m.pill_radius,
-                shadow: None,
+                shadow: Some(t.floating_shadow()),
             },
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(m.help_icon));

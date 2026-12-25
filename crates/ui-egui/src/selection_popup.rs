@@ -6,7 +6,7 @@
 
 use egui::emath::GuiRounding as _;
 use egui::{Color32, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2, pos2};
-use papercraft_doc::{MAX_SAVED_ELEMENTS, StrokeId};
+use papercraft_doc::StrokeId;
 use papercraft_engine::ToolKind;
 
 use crate::icons::{Icon, paint_icon};
@@ -114,7 +114,6 @@ pub(crate) struct SelectionContext {
     #[cfg_attr(not(test), allow(dead_code))]
     pub objects: Vec<SelectedObject>,
     pub single_image_is_math: bool,
-    pub can_save_sticker: bool,
     pub can_group: bool,
     pub can_ungroup: bool,
 }
@@ -153,7 +152,6 @@ impl SelectionContext {
                 images,
             }
         };
-        let can_save_sticker = app.session.prefs.saved_elements.len() < MAX_SAVED_ELEMENTS;
         let group_ids: std::collections::HashSet<u64> = objects
             .iter()
             .filter_map(|object| {
@@ -176,7 +174,6 @@ impl SelectionContext {
             kind,
             objects,
             single_image_is_math,
-            can_save_sticker,
             can_group,
             can_ungroup,
         })
@@ -253,11 +250,7 @@ pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPop
         icon: Icon::Sticker,
         label: "Save as Sticker",
         shortcut: None,
-        tooltip: if ctx.can_save_sticker {
-            "Save as Sticker — save selection to My Stickers"
-        } else {
-            "Save as Sticker — My Stickers library is full"
-        },
+        tooltip: "Save as Sticker — save selection to My Stickers",
         tone: ActionTone::Normal,
     });
     if ctx.can_group {
@@ -647,8 +640,9 @@ pub(crate) fn show(
             ui.multiply_opacity(eased * content_opacity);
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(corner_radius)
+                .shadow(t.floating_shadow())
                 .inner_margin(inner_margin)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(should_show, |ui| {
@@ -780,7 +774,7 @@ fn draw_popup_divider(ui: &mut egui::Ui, btn_size: f32, t: &Tokens) {
         let bottom = (rect.center().y + POPUP_DIVIDER_H * 0.5).round_ui();
         ui.painter().line_segment(
             [pos2(x, top), pos2(x, bottom)],
-            Stroke::new(1.0, t.border.gamma_multiply(0.8)),
+            Stroke::new(1.0, t.hairline()),
         );
     }
 }
@@ -937,14 +931,9 @@ fn show_overflow_menu(
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(16)
-                .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 120 } else { 36 }),
-                })
+                .shadow(t.popover_shadow())
                 .inner_margin(Margin::same(5))
                 .show(ui, |ui| {
                     ui.set_width(menu_w - 10.0);
@@ -1136,7 +1125,6 @@ mod tests {
             kind: SelectionKind::SingleText(0),
             objects: vec![SelectedObject::Text(0)],
             single_image_is_math: false,
-            can_save_sticker: true,
             can_group: false,
             can_ungroup: false,
         };
@@ -1178,7 +1166,6 @@ mod tests {
                 kind,
                 objects: vec![SelectedObject::Shape(0)],
                 single_image_is_math: false,
-                can_save_sticker: true,
                 can_group: false,
                 can_ungroup: false,
             };
@@ -1215,7 +1202,6 @@ mod tests {
             kind: SelectionKind::SingleImage(0),
             objects: vec![SelectedObject::Image(0)],
             single_image_is_math: true,
-            can_save_sticker: true,
             can_group: false,
             can_ungroup: false,
         };

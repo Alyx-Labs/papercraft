@@ -4,8 +4,7 @@ use std::io::{Read, Write};
 
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use papercraft_doc::{
-    MAX_SAVED_ELEMENTS, SavedElement, normalize_sticker_folders_and_elements,
-    sanitize_saved_elements,
+    SavedElement, normalize_sticker_folders_and_elements, sanitize_saved_elements,
 };
 
 use crate::FormatError;
@@ -14,8 +13,8 @@ pub const STICKER_PACK_MAGIC: &[u8; 4] = b"PCST";
 pub const STICKER_PACK_VERSION: u16 = 1;
 const HEADER_LEN: usize = 8;
 const MAX_SOURCE_NAME_BYTES: usize = 256;
-const MAX_PACK_JSON_BYTES: usize = 16 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES: usize = 20 * 1024 * 1024;
+const MAX_PACK_JSON_BYTES: usize = 128 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES: usize = 160 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StickerPack {
@@ -39,11 +38,6 @@ pub fn save_sticker_pack_bytes(pack: &StickerPack) -> Result<Vec<u8>, FormatErro
         return Err(FormatError::InvalidFormat(
             "sticker pack must contain at least one valid sticker".to_string(),
         ));
-    }
-    if pack.elements.len() > MAX_SAVED_ELEMENTS {
-        return Err(FormatError::InvalidFormat(format!(
-            "sticker pack exceeds the {MAX_SAVED_ELEMENTS} sticker limit"
-        )));
     }
     let source_name: String = pack
         .source_name
@@ -98,11 +92,6 @@ pub fn load_sticker_pack_bytes(bytes: &[u8]) -> Result<StickerPack, FormatError>
     let payload_json = reader.read_len_bytes(MAX_PACK_JSON_BYTES)?;
     let (raw_elements, raw_folders): (Vec<SavedElement>, Vec<String>) =
         serde_json::from_slice(payload_json)?;
-    if raw_elements.len() > MAX_SAVED_ELEMENTS {
-        return Err(FormatError::InvalidFormat(format!(
-            "sticker pack exceeds the {MAX_SAVED_ELEMENTS} sticker limit"
-        )));
-    }
     if reader.remaining() != 0 {
         return Err(FormatError::BinaryCorrupt(
             "unexpected trailing bytes in sticker pack".to_string(),
@@ -285,5 +274,41 @@ mod tests {
             decoded.elements[0].folder_path.as_deref(),
             Some("shared/icons")
         );
+    }
+
+    #[test]
+    fn sticker_pack_roundtrips_more_than_48_stickers_and_128_collections() {
+        let points = vec![
+            StrokeSample::from_xy_pressure(1.0, 2.0, 0.5),
+            StrokeSample::from_xy_pressure(6.0, 9.0, 0.8),
+        ];
+        let elements: Vec<SavedElement> = (0..80)
+            .map(|i| SavedElement {
+                id: format!("el_{i}"),
+                name: format!("Sticker {i}"),
+                width: 32.0,
+                height: 24.0,
+                folder_path: Some(format!("Set {i}")),
+                strokes: vec![papercraft_doc::InkStroke::new(
+                    StrokeId(1),
+                    PenSettings::default(),
+                    points.clone(),
+                    points.clone(),
+                )],
+                ..SavedElement::default()
+            })
+            .collect();
+        let folders: Vec<String> = (0..140).map(|i| format!("Set {i}")).collect();
+        let pack = StickerPack {
+            exported_at_ms: 99,
+            source_name: "Large Library".to_string(),
+            elements,
+            folders,
+        };
+        let bytes = save_sticker_pack_bytes(&pack).unwrap();
+        let decoded = load_sticker_pack_bytes(&bytes).unwrap();
+        assert_eq!(decoded.elements.len(), 80);
+        assert_eq!(decoded.folders.len(), 140);
+        assert_eq!(decoded.elements[79].folder_path.as_deref(), Some("Set 79"));
     }
 }

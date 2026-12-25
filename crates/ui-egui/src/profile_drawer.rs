@@ -228,12 +228,11 @@ fn draw_profile_main_header(
         ui.scope(|ui| {
             ui.set_max_width(title_max_w);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new("Profile & Settings")
-                        .size(title_size)
-                        .strong()
-                        .color(t.text),
-                )
+                egui::Label::new(crate::theme::ui_heading(
+                    "Profile & Settings",
+                    title_size,
+                    t.text,
+                ))
                 .truncate(),
             );
         });
@@ -270,7 +269,7 @@ fn draw_profile_main_header(
     if show_subtitle {
         ui.add(
             egui::Label::new(
-                egui::RichText::new("Accounts, sync, studio appearance, and system info.")
+                egui::RichText::new("Accounts, sync, appearance, and system.")
                     .size(11.5)
                     .color(t.text_muted),
             )
@@ -550,12 +549,7 @@ fn draw_active_account_header(
                     });
                 });
             }
-            ui.label(
-                egui::RichText::new(type_label)
-                    .size(11.0)
-                    .strong()
-                    .color(icon_fg),
-            );
+            ui.label(egui::RichText::new(type_label).size(11.0).color(icon_fg));
             if !subtitle.is_empty() {
                 ui.add(
                     egui::Label::new(egui::RichText::new(subtitle).size(11.0).color(t.text_muted))
@@ -992,7 +986,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 960.0),
                 )),
                 time: Some(f64::from(step) * 0.05),
                 predicted_dt: 0.05,
@@ -1436,7 +1430,7 @@ mod tests {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 960.0),
                 )),
                 time: Some(time),
                 predicted_dt: 0.02,

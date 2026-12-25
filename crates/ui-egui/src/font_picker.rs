@@ -599,14 +599,9 @@ pub(crate) fn show_font_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(16)
-                .shadow(egui::Shadow {
-                    offset: [0, 8],
-                    blur: 22,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 115 } else { 34 }),
-                })
+                .shadow(t.popover_shadow())
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
@@ -975,14 +970,9 @@ pub(crate) fn show_font_browser_popover(app: &mut PaperCraftApp, ui: &mut egui::
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(18)
-                .shadow(egui::Shadow {
-                    offset: [0, 12],
-                    blur: 28,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 130 } else { 40 }),
-                })
+                .shadow(t.modal_shadow())
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);

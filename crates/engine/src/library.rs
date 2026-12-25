@@ -22,7 +22,7 @@ use crate::{MAX_NOTEBOOKS, Session};
 
 pub(crate) const LIBRARY_MARKER_FILE: &str = ".library_initialized";
 pub(crate) const STUDIO_PREFS_FILE: &str = "studio_prefs.json";
-const MAX_PREFS_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_PREFS_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const TRASH_DIR: &str = "trash";
 const TRASH_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MAX_PLAUSIBLE_WALL_JUMP_MS: i64 = 365 * 24 * 60 * 60 * 1000;
@@ -922,7 +922,7 @@ fn load_prefs_file_checked(dir: &Path, allow_writes: bool) -> PrefsLoadOutcome {
             meta.len()
         );
         return PrefsLoadOutcome::Corrupt(format!(
-            "`{STUDIO_PREFS_FILE}` exceeds the 20 MiB limit"
+            "`{STUDIO_PREFS_FILE}` exceeds the 256 MiB limit"
         ));
     }
     let raw = match fs::read_to_string(&path) {
@@ -3786,7 +3786,7 @@ mod tests {
             );
         }
 
-        // 2. Oversized (> 20 MiB) file also locks prefs without overwriting or OOM.
+        // 2. Oversized (> 256 MiB) file also locks prefs without overwriting or OOM.
         let file = std::fs::OpenOptions::new()
             .write(true)
             .truncate(true)

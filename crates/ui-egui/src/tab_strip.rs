@@ -538,7 +538,7 @@ fn tab_title_galley(
         title
     };
     let font_id = if bold {
-        FontId::new(TAB_FONT_SIZE, egui::FontFamily::Name("RichSansBold".into()))
+        crate::theme::ui_bold_font(TAB_FONT_SIZE)
     } else {
         FontId::proportional(TAB_FONT_SIZE)
     };
@@ -1181,7 +1181,7 @@ fn draw_tab_info_row(ui: &mut egui::Ui, row: &TabInfoRow<'_>, t: &Tokens) {
         let p = ui.painter();
         let left_g = p.layout_no_wrap(row.label.to_string(), FontId::proportional(13.0), t.text);
         let right_font = if row.bold_value {
-            FontId::new(12.5, egui::FontFamily::Name("RichSansBold".into()))
+            crate::theme::ui_bold_font(12.5)
         } else {
             FontId::proportional(12.5)
         };
@@ -2072,7 +2072,7 @@ fn draw_strip(
                     tab,
                     rect,
                     active,
-                    bold_title: active && app.view.rich_fonts_installed,
+                    bold_title: false,
                     touch_ergonomics: app.view.touch_ergonomics_active,
                     require_hold_to_drag: require_hold_mode && n > visible,
                     is_drag_source,

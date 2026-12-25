@@ -2114,15 +2114,10 @@ fn draw_library_sort_combo(
     let menu_inner_w = (combo_w - f32::from(menu_margin) * 2.0).max(80.0);
     let menu_frame = egui::Frame::NONE
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(CornerRadius::same(menu_outer_r))
         .inner_margin(Margin::same(menu_margin))
-        .shadow(egui::Shadow {
-            offset: [0, 6],
-            blur: 16,
-            spread: 0,
-            color: Color32::from_black_alpha(if t.is_dark { 112 } else { 28 }),
-        });
+        .shadow(t.popover_shadow());
     egui::Popup::menu(&response)
         .gap(4.0)
         .frame(menu_frame)

@@ -54,7 +54,8 @@ fn draw_stylus_button_row(
         spec.idle_badge
     };
     let badge_bg = crate::motion::lerp_color(t.field_bg, t.accent.gamma_multiply(0.16), act_t);
-    let badge_border = crate::motion::lerp_color(t.hairline(), t.accent.gamma_multiply(0.45), act_t);
+    let badge_border =
+        crate::motion::lerp_color(t.hairline(), t.accent.gamma_multiply(0.45), act_t);
     let badge_fg = crate::motion::lerp_color(t.text_muted, t.accent, act_t);
 
     let mut chosen = None;
@@ -81,14 +82,9 @@ fn draw_stylus_button_row(
             if ui.available_width() >= 185.0 {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(spec.title)
-                                .size(12.2)
-                                .strong()
-                                .color(title_color),
-                        )
-                        .selectable(false)
-                        .truncate(),
+                        egui::Label::new(RichText::new(spec.title).size(12.2).color(title_color))
+                            .selectable(false)
+                            .truncate(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         draw_badge(ui);
@@ -96,14 +92,9 @@ fn draw_stylus_button_row(
                 });
             } else {
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(spec.title)
-                            .size(12.2)
-                            .strong()
-                            .color(title_color),
-                    )
-                    .selectable(false)
-                    .wrap(),
+                    egui::Label::new(RichText::new(spec.title).size(12.2).color(title_color))
+                        .selectable(false)
+                        .wrap(),
                 );
                 ui.add_space(2.0);
                 draw_badge(ui);
@@ -121,16 +112,6 @@ fn draw_stylus_button_row(
                     }
                 }
             });
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(spec.current.description())
-                        .size(11.0)
-                        .color(t.text_muted),
-                )
-                .selectable(false)
-                .wrap(),
-            );
         });
 
     chosen.filter(|&next| next != spec.current)
@@ -143,7 +124,7 @@ fn draw_touch_and_palm_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
             ui,
             Icon::Pencil,
             "Touch & Palm Rejection",
-            "Control how finger and palm touches behave on the canvas while writing with a stylus.",
+            "Ignore finger and palm marks while writing.",
             t,
         );
 
@@ -152,7 +133,7 @@ fn draw_touch_and_palm_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
             ui,
             "settings_stylus_only_switch",
             "Draw with stylus only",
-            "Ignore finger and resting palm touches when drawing, erasing, or placing shapes. Drag with one finger to pan the page and pinch with two fingers to zoom; mouse input still draws normally.",
+            "Ignore finger and resting palm touches when drawing, erasing, or placing shapes. Drag with one finger to pan, pinch with two fingers to zoom, and quick-tap with two or three fingers to undo/redo; mouse input still draws normally.",
             &mut stylus_only,
             t,
         );
@@ -162,16 +143,6 @@ fn draw_touch_and_palm_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                 &json!({ "stylus_only_drawing": stylus_only }),
             );
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Finger and resting palm touches pan the canvas instead of leaving stray marks. Quick-tap the canvas with two fingers to undo or three fingers to redo. Stylus and mouse input continue drawing normally, and toolbar controls remain tappable by touch.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
     });
 }
 
@@ -182,7 +153,7 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
             ui,
             Icon::Eraser,
             "Scribble to Erase",
-            "Erase existing strokes and shapes naturally without switching away from your pen.",
+            "Scribble over strokes to erase them.",
             t,
         );
 
@@ -191,7 +162,7 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
             ui,
             "settings_scribble_to_erase_switch",
             "Scribble over ink to erase",
-            "Scribble quickly back and forth across written strokes or shape borders with a writing pen to erase them on lift.",
+            "Scribble quickly back and forth across written strokes or shape borders with a writing pen to erase them on lift. Highlighter stays unaffected; turn off for rapid shading.",
             &mut scribble_erase,
             t,
         );
@@ -201,16 +172,6 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
                 &json!({ "enabled": scribble_erase }),
             );
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Works with Fountain, Ballpoint, Brush, and Pencil pens; deliberate drawing stays ink and the Highlighter stays unaffected. Turn this off when sketching rapid shading directly over ink.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
     });
 }
 
@@ -416,10 +377,7 @@ fn draw_pointer_style_tile(
                 );
             }
             ui.add_space(5.0);
-            let label = RichText::new(style.label())
-                .size(11.5)
-                .strong()
-                .color(label_color);
+            let label = RichText::new(style.label()).size(11.5).color(label_color);
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(label).selectable(false).truncate());
             });
@@ -529,12 +487,11 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     paint_icon(ui.painter(), icon_rect, Icon::EyeOff, icon_color);
                     let title = RichText::new(PenPointerStyle::None.label())
                         .size(12.0)
-                        .strong()
                         .color(title_color);
                     ui.add(egui::Label::new(title).selectable(false));
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Native cursor / system stylus hover")
+                            RichText::new("System cursor")
                                 .size(10.5)
                                 .color(t.text_muted),
                         )
@@ -572,13 +529,11 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     .inner_margin(Margin::symmetric(6, 1))
                     .show(ui, |ui| {
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{size_pct}%"))
-                                    .size(10.8)
-                                    .strong()
-                                    .monospace()
-                                    .color(label_color),
-                            )
+                            egui::Label::new(crate::theme::ui_label_strong(
+                                format!("{size_pct}%"),
+                                11.0,
+                                label_color,
+                            ))
                             .selectable(false),
                         );
                     });
@@ -609,15 +564,6 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                 &json!({ "hide_while_writing": hide_while_writing }),
             );
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new("Visible on hover only; hidden during strokes.")
-                    .size(10.5)
-                    .color(t.text_muted),
-            )
-            .selectable(false)
-            .truncate(),
-        );
     });
 
     if reset_requested {
@@ -645,7 +591,7 @@ fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
             ui,
             Icon::BallPen,
             "Stylus detection",
-            "Connect a supported stylus or pen display to configure hardware button shortcuts.",
+            "Connect a stylus to customize buttons.",
             t,
         );
 
@@ -663,23 +609,10 @@ fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
                     ui.label(
                         RichText::new("No stylus detected")
                             .size(11.5)
-                            .strong()
                             .color(t.text_muted),
                     );
                 });
             });
-
-        ui.add_space(8.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Bring your stylus near the screen or connect a pen tablet to detect it automatically and customize Side Button 1, Side Button 2, and Eraser End shortcuts.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
     });
 }
 
@@ -700,7 +633,7 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             ui,
             Icon::BallPen,
             "Stylus shortcuts",
-            "Assign quick tool and edit actions to your connected stylus buttons.",
+            "Actions for connected stylus buttons.",
             t,
         );
 
@@ -727,7 +660,6 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                                 egui::Label::new(
                                     RichText::new(format!("Connected · {device_label}"))
                                         .size(11.5)
-                                        .strong()
                                         .color(t.success_fg),
                                 )
                                 .truncate(),
@@ -1215,12 +1147,7 @@ fn draw_appearance_controls(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Theme Presets")
-                            .size(12.0)
-                            .strong()
-                            .color(t.text),
-                    );
+                    ui.label(RichText::new("Theme Presets").size(12.0).color(t.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let add_tip = if can_add_preset {
                             "Create a new custom Infinite theme preset"
@@ -1286,13 +1213,10 @@ fn draw_appearance_controls(
                 };
                 if visible_presets.is_empty() {
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(
-                                "No custom presets yet. Click New Preset to pick your own UI color, icon color, button color, and canvas backdrop.",
-                            )
-                            .size(11.0)
-                            .color(t.text_muted),
-                        )
+                        egui::Label::new(crate::theme::ui_caption(
+                            "No custom presets yet. Click New Preset to create one.",
+                            t.text_muted,
+                        ))
                         .wrap(),
                     );
                 } else {
@@ -1338,16 +1262,13 @@ fn draw_appearance_controls(
                 }
 
                 ui.add_space(5.0);
-                let foot_note = if app.view.infinite_presets_tab == crate::InfinitePresetTab::Starter {
-                    "System themes are fixed · UI only · documents unchanged"
-                } else {
-                    "UI only · documents unchanged"
-                };
-                ui.label(
-                    RichText::new(foot_note)
-                        .size(10.5)
-                        .color(t.text_muted),
-                );
+                let foot_note =
+                    if app.view.infinite_presets_tab == crate::InfinitePresetTab::Starter {
+                        "Built-in · UI only"
+                    } else {
+                        "UI only · documents unchanged"
+                    };
+                ui.label(crate::theme::ui_caption(foot_note, t.text_muted));
             });
 
         if open_new_modal {
@@ -1381,18 +1302,8 @@ fn draw_appearance_controls(
             &json!({ "auto_contrast_with_theme": auto_contrast }),
         );
     }
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "Shifts paper light/dark to match the theme and adjusts ink brightness along its original hue for high contrast without changing exports.",
-            )
-            .size(11.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
-    );
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     let mut sync_theme = app.session.is_sync_theme_enabled();
     let sync_theme_resp = toggle_switch_row(
         ui,
@@ -1408,16 +1319,6 @@ fn draw_appearance_controls(
             &json!({ "sync_theme": sync_theme }),
         );
     }
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "Shares Light/Dark, Infinite tint, and auto-adapt colors with other synced devices.",
-            )
-            .size(11.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
-    );
 }
 
 fn draw_appearance_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -1436,7 +1337,7 @@ fn draw_appearance_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             ui,
             header_icon,
             "Appearance",
-            "Switch the studio workspace between Light, Dark, and custom-colored Infinite themes.",
+            "Light, Dark, or custom studio colors.",
             t,
         );
         draw_appearance_controls(app, ui, "inspector_theme_switch", t);
@@ -1455,50 +1356,47 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ui,
             Icon::ZoomIn,
             "App Scale",
-            "Resize interface panels, text, and controls. Also works anytime with Ctrl+Plus, Ctrl+Minus, and Ctrl+0.",
+            "Interface size · Ctrl+Plus / Minus / 0.",
             t,
         );
 
-        let draw_stepper_controls =
-            |ui: &mut egui::Ui, next_scale: &mut Option<f32>| {
-                let at_min = current_scale <= UserStudioConfig::MIN_UI_SCALE + 0.005;
-                if compact_icon_button(ui, Icon::ZoomOut, None, false, !at_min, t)
-                    .on_hover_text("Decrease app scale by 10% (Ctrl+Minus)")
-                    .clicked()
-                {
-                    *next_scale = Some(((current_scale - 0.1) * 10.0).round() / 10.0);
-                }
+        let draw_stepper_controls = |ui: &mut egui::Ui, next_scale: &mut Option<f32>| {
+            let at_min = current_scale <= UserStudioConfig::MIN_UI_SCALE + 0.005;
+            if compact_icon_button(ui, Icon::ZoomOut, None, false, !at_min, t)
+                .on_hover_text("Decrease app scale by 10% (Ctrl+Minus)")
+                .clicked()
+            {
+                *next_scale = Some(((current_scale - 0.1) * 10.0).round() / 10.0);
+            }
 
-                crate::squircle::SquircleFrame::new()
-                    .fill(if is_default {
-                        t.toolbar_bg
-                    } else {
-                        t.accent_soft
-                    })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if is_default { t.hairline() } else { t.accent },
-                    ))
-                    .corner_radius(8)
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("{current_pct}%"))
-                                .size(12.0)
-                                .strong()
-                                .monospace()
-                                .color(if is_default { t.text } else { t.accent }),
-                        );
-                    });
+            crate::squircle::SquircleFrame::new()
+                .fill(if is_default {
+                    t.toolbar_bg
+                } else {
+                    t.accent_soft
+                })
+                .stroke(Stroke::new(
+                    1.0,
+                    if is_default { t.hairline() } else { t.accent },
+                ))
+                .corner_radius(8)
+                .inner_margin(Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.label(crate::theme::ui_label_strong(
+                        format!("{current_pct}%"),
+                        12.0,
+                        if is_default { t.text } else { t.accent },
+                    ));
+                });
 
-                let at_max = current_scale >= UserStudioConfig::MAX_UI_SCALE - 0.005;
-                if compact_icon_button(ui, Icon::ZoomIn, None, false, !at_max, t)
-                    .on_hover_text("Increase app scale by 10% (Ctrl+Plus)")
-                    .clicked()
-                {
-                    *next_scale = Some(((current_scale + 0.1) * 10.0).round() / 10.0);
-                }
-            };
+            let at_max = current_scale >= UserStudioConfig::MAX_UI_SCALE - 0.005;
+            if compact_icon_button(ui, Icon::ZoomIn, None, false, !at_max, t)
+                .on_hover_text("Increase app scale by 10% (Ctrl+Plus)")
+                .clicked()
+            {
+                *next_scale = Some(((current_scale + 0.1) * 10.0).round() / 10.0);
+            }
+        };
 
         if ui.available_width() >= 276.0 {
             ui.horizontal(|ui| {
@@ -1533,13 +1431,11 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         .corner_radius(8)
                         .inner_margin(Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{current_pct}%"))
-                                    .size(12.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(if is_default { t.text } else { t.accent }),
-                            );
+                            ui.label(crate::theme::ui_label_strong(
+                                format!("{current_pct}%"),
+                                12.0,
+                                if is_default { t.text } else { t.accent },
+                            ));
                         });
 
                     let at_min = current_scale <= UserStudioConfig::MIN_UI_SCALE + 0.005;
@@ -1651,7 +1547,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
             ui,
             Icon::MoveDown,
             "App Updates",
-            "Check for new official PaperCraft releases and install updates in place.",
+            "Check for and install updates.",
             t,
         );
 
@@ -1662,12 +1558,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(7, 3))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(text)
-                            .size(10.5)
-                            .strong()
-                            .color(t.accent),
-                    );
+                    ui.label(RichText::new(text).size(10.5).color(t.accent));
                 });
         };
         let draw_version_badges = |ui: &mut egui::Ui| {
@@ -1677,13 +1568,11 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(papercraft_doc::format_release_version(&current_ver))
-                            .size(11.5)
-                            .strong()
-                            .monospace()
-                            .color(t.text),
-                    );
+                    ui.label(crate::theme::ui_label_strong(
+                        papercraft_doc::format_release_version(&current_ver),
+                        11.5,
+                        t.text,
+                    ));
                 });
             if is_dev_build {
                 draw_accent_pill(ui, "Dev build (not public)");
@@ -1726,16 +1615,6 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                 .session
                 .execute("updates.setAutoCheck", &json!({ "enabled": auto_check }));
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Checks GitHub Releases quietly when PaperCraft starts. Turn off for completely offline use.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
 
         ui.add_space(8.0);
         let mut desktop_shortcut = app.session.prefs.auto_create_desktop_shortcut;
@@ -1751,14 +1630,10 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
             app.set_desktop_shortcut_enabled(desktop_shortcut);
         }
         ui.add(
-            egui::Label::new(
-                RichText::new(format!(
-                    "{} Also refreshed automatically whenever PaperCraft updates. Place the app in the permanent folder where you want to keep it.",
-                    papercraft_updater::shortcut_architecture_hint()
-                ))
-                .size(11.0)
-                .color(t.text_muted),
-            )
+            egui::Label::new(crate::theme::ui_caption(
+                papercraft_updater::shortcut_architecture_hint(),
+                t.text_muted,
+            ))
             .wrap(),
         );
         if let Some((true, ref msg)) = app.view.desktop_shortcut_feedback {
@@ -1856,7 +1731,6 @@ fn draw_system_info_row(
     ui: &mut egui::Ui,
     label: &str,
     value: &str,
-    monospace: bool,
     tooltip: Option<&str>,
     t: &Tokens,
 ) {
@@ -1870,10 +1744,7 @@ fn draw_system_info_row(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut text = RichText::new(value).size(11.5).strong().color(t.text);
-            if monospace {
-                text = text.monospace();
-            }
+            let text = crate::theme::ui_label_strong(value, 11.5, t.text);
             let resp = ui.add(egui::Label::new(text).truncate());
             if let Some(tip) = tooltip {
                 resp.on_hover_text(tip);
@@ -2090,7 +1961,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ui,
             Icon::Info,
             "System Info",
-            "Installed build, runtime environment, and workspace storage details.",
+            "Build, runtime, and storage info.",
             t,
         );
 
@@ -2106,7 +1977,6 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     ui,
                     "Version",
                     &version,
-                    true,
                     Some(crate::display_version_tooltip()),
                     t,
                 );
@@ -2123,33 +1993,18 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     ui,
                     "Channel",
                     channel,
-                    true,
                     Some(crate::display_version_tooltip()),
                     t,
                 );
-                draw_system_info_row(ui, "Platform", &platform, false, None, t);
-                draw_system_info_row(ui, "Renderer", renderer, false, None, t);
-                draw_system_info_row(
-                    ui,
-                    "Workspace",
-                    &workspace,
-                    false,
-                    workspace_tip.as_deref(),
-                    t,
-                );
-                draw_system_info_row(ui, "Notebooks", &notebooks, false, None, t);
-                draw_system_info_row(ui, "Storage", &storage, true, storage_tip.as_deref(), t);
+                draw_system_info_row(ui, "Platform", &platform, None, t);
+                draw_system_info_row(ui, "Renderer", renderer, None, t);
+                draw_system_info_row(ui, "Workspace", &workspace, workspace_tip.as_deref(), t);
+                draw_system_info_row(ui, "Notebooks", &notebooks, None, t);
+                draw_system_info_row(ui, "Storage", &storage, storage_tip.as_deref(), t);
                 if let Some(status) = app.web_storage_status.as_ref()
                     && let Some((usage_text, usage_tip)) = web_storage_usage_row(status)
                 {
-                    draw_system_info_row(
-                        ui,
-                        "Storage Used",
-                        &usage_text,
-                        true,
-                        usage_tip.as_deref(),
-                        t,
-                    );
+                    draw_system_info_row(ui, "Storage Used", &usage_text, usage_tip.as_deref(), t);
                 }
             });
         if let Some(quota_note) = app
@@ -2217,7 +2072,7 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             ui,
             header_icon,
             "Toolbar Position",
-            "Choose which screen edge holds the toolbar and open notebook tabs. Sidebars automatically open from the matching side.",
+            "Dock edge for toolbar and tabs.",
             t,
         );
         let options = [
@@ -2310,18 +2165,8 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                 &json!({ "sync_toolbar_position": sync_toolbar }),
             );
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Shares your docked toolbar edge with other synced devices.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         let mut auto_hide_toolbar = app.session.prefs.toolbar_auto_hide;
         let auto_hide_resp = toggle_switch_row(
             ui,
@@ -2337,16 +2182,6 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                 &json!({ "toolbar_auto_hide": auto_hide_toolbar }),
             );
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Smoothly hides the editor toolbar while writing; hover with a mouse or stylus, or click its edge handle, to reveal it.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
     });
 }
 
@@ -2373,7 +2208,7 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Settings, t.accent_icon_fg());
-        ui.label(RichText::new("Settings").size(17.0).strong().color(t.text));
+        ui.label(crate::theme::ui_heading("Settings", 17.0, t.text));
         if show_close {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if compact_icon_button(ui, Icon::Close, None, false, true, t)
@@ -2386,11 +2221,10 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         }
     });
     ui.add(
-        egui::Label::new(
-            RichText::new("Hardware stylus shortcuts, studio appearance, and system info.")
-                .size(11.5)
-                .color(t.text_muted),
-        )
+        egui::Label::new(crate::theme::ui_subtitle(
+            "Stylus, appearance, and system.",
+            t.text_muted,
+        ))
         .wrap(),
     );
     ui.add_space(6.0);
@@ -4421,11 +4255,9 @@ mod tests {
                     .expect("pointer label should exist")
             })
             .collect();
-        let base_none_sub = auto_contrast_ui_tests::find_text_rect_in_shapes(
-            &baseline,
-            "Native cursor / system stylus hover",
-        )
-        .expect("None subtitle should exist");
+        let base_none_sub =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&baseline, "System cursor")
+                .expect("None subtitle should exist");
         let base_hide = auto_contrast_ui_tests::find_text_rect_in_shapes(
             &baseline,
             "Hide pointer while writing",
@@ -4501,11 +4333,9 @@ mod tests {
                             .expect("pointer label should remain visible");
                     assert_rect_eq(rect, expected_rect, &format!("{style:?} {phase} `{label}`"));
                 }
-                let none_sub = auto_contrast_ui_tests::find_text_rect_in_shapes(
-                    shapes,
-                    "Native cursor / system stylus hover",
-                )
-                .expect("None subtitle should remain visible");
+                let none_sub =
+                    auto_contrast_ui_tests::find_text_rect_in_shapes(shapes, "System cursor")
+                        .expect("None subtitle should remain visible");
                 assert_rect_eq(
                     none_sub,
                     base_none_sub,
@@ -5032,11 +4862,9 @@ mod tests {
                 .expect("Infinite Theme Presets header");
         let new_preset_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "New Preset")
             .expect("Infinite New Preset button");
-        let hint_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
-            &shapes,
-            "UI only · documents unchanged",
-        )
-        .expect("Infinite hint text");
+        let hint_r =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Built-in · UI only")
+                .expect("Infinite hint text");
         let first_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Orange Dark")
             .expect("first preset in the preview grid");
         let second_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Asuka")
@@ -5132,7 +4960,7 @@ mod tests {
                     .expect("Settings title");
             let subtitle_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
                 &shapes,
-                "Hardware stylus shortcuts, studio appearance, and system info.",
+                "Stylus, appearance, and system.",
             )
             .expect("Settings subtitle");
             let presets_hdr_r =
@@ -5149,11 +4977,9 @@ mod tests {
             let starter_r =
                 auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Orange Dark")
                     .expect("Starter preset Orange Dark");
-            let hint_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
-                &shapes,
-                "UI only · documents unchanged",
-            )
-            .expect("Infinite hint text");
+            let hint_r =
+                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Built-in · UI only")
+                    .expect("Infinite hint text");
             let auto_adapt_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
                 &shapes,
                 "Auto-adapt canvas colors to theme",

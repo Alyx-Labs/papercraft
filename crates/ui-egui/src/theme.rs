@@ -295,6 +295,44 @@ impl Tokens {
         }
     }
 
+    /// Recessed neutral track fill for borderless segmented controls.
+    #[inline]
+    #[must_use]
+    pub fn segmented_track_bg(&self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.canvas_bg, self.panel_bg, 0.42)
+        } else {
+            crate::motion::lerp_color(self.toolbar_bg, self.border, 0.32)
+        }
+    }
+
+    /// Elevated active pill surface fill for borderless segmented controls.
+    #[inline]
+    #[must_use]
+    pub fn segmented_pill_bg(&self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.field_bg, self.border, 0.36)
+        } else {
+            self.field_bg
+        }
+    }
+
+    /// Tight ambient shadow lifting the active pill inside segmented controls.
+    #[inline]
+    #[must_use]
+    pub fn segmented_pill_shadow(&self, alpha_scale: f32) -> egui::Shadow {
+        let base = if self.is_dark { 72.0 } else { 26.0 };
+        let alpha = (base * crate::motion::clamp01(alpha_scale))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 4,
+            spread: 0,
+            color: Color32::from_black_alpha(alpha),
+        }
+    }
+
     /// Applies Infinite Theme customization to UI chrome tokens while optionally enforcing
     /// perceptual WCAG contrast and applying an optional manual icon color override.
     #[must_use]
@@ -1164,6 +1202,7 @@ pub fn apply_visuals_with_infinite(
     theme: UiTheme,
     infinite: InfiniteThemeConfig,
 ) {
+    ensure_ui_fonts_installed(ctx);
     let t = Tokens::for_theme_with_infinite(theme, infinite);
     let hairline = t.hairline();
     let surface_rim = t.surface_rim();
@@ -1380,6 +1419,114 @@ pub(crate) fn brand_wordmark_job(font_size: f32, t: &Tokens) -> egui::text::Layo
     job
 }
 
+/// Registered bold sans-serif UI font family paired with `FontFamily::Proportional`.
+pub(crate) const UI_BOLD_FONT_FAMILY: &str = "RichSansBold";
+
+const UI_FONTS_READY_KEY: &str = "papercraft_ui_fonts_ready";
+
+/// Marks `ctx` as having the bundled UI regular/bold sans-serif fonts installed.
+pub(crate) fn mark_ui_fonts_ready(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(UI_FONTS_READY_KEY), true));
+}
+
+/// Ensures bundled UI regular and bold sans-serif fonts are registered in `ctx` so
+/// headings, segmented switches, and tests never silently fall back to monospace.
+pub(crate) fn ensure_ui_fonts_installed(ctx: &egui::Context) {
+    let ready_id = egui::Id::unique(UI_FONTS_READY_KEY);
+    if ctx.data(|d| d.get_temp::<bool>(ready_id)).unwrap_or(false) {
+        return;
+    }
+    let bold_family = egui::FontFamily::Name(UI_BOLD_FONT_FAMILY.into());
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "roboto_regular".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(
+            papercraft_engine::ROBOTO_REGULAR_TTF,
+        )),
+    );
+    fonts.font_data.insert(
+        "roboto_bold".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(
+            papercraft_engine::ROBOTO_BOLD_TTF,
+        )),
+    );
+    let base_prop_fallback = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut ui_prop = vec!["roboto_regular".to_owned()];
+    ui_prop.extend(base_prop_fallback.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, ui_prop);
+    let mut ui_bold = vec!["roboto_bold".to_owned()];
+    ui_bold.extend(base_prop_fallback);
+    fonts.families.insert(bold_family, ui_bold);
+    ctx.set_fonts(fonts);
+    mark_ui_fonts_ready(ctx);
+}
+
+/// Regular UI body/control font descriptor.
+#[inline]
+#[must_use]
+pub(crate) fn ui_regular_font(size: f32) -> egui::FontId {
+    egui::FontId::proportional(size)
+}
+
+/// Bold UI heading/emphasis font descriptor using the bundled bold sans face.
+#[inline]
+#[must_use]
+pub(crate) fn ui_bold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(UI_BOLD_FONT_FAMILY.into()))
+}
+
+/// Styled bold heading text that preserves weight independently of its color.
+#[inline]
+#[must_use]
+pub(crate) fn ui_heading(text: impl Into<String>, size: f32, color: Color32) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(ui_bold_font(size))
+        .color(color)
+}
+
+/// Emphasized UI label/readout text kept at regular weight to avoid heavy 700 bold
+/// on pills, badges, buttons, and table values until a Medium (500) face is bundled.
+#[inline]
+#[must_use]
+pub(crate) fn ui_label_strong(
+    text: impl Into<String>,
+    size: f32,
+    color: Color32,
+) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(ui_regular_font(size))
+        .color(color)
+}
+
+/// Styled regular UI label text using the unified proportional font family.
+#[inline]
+#[must_use]
+pub(crate) fn ui_label(text: impl Into<String>, size: f32, color: Color32) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(ui_regular_font(size))
+        .color(color)
+}
+
+/// Standard muted subtitle text for card, drawer, and modal headers.
+#[inline]
+#[must_use]
+pub(crate) fn ui_subtitle(text: impl Into<String>, color: Color32) -> egui::RichText {
+    ui_label(text, 11.5, color)
+}
+
+/// Standard muted caption text for secondary UI descriptions.
+#[inline]
+#[must_use]
+pub(crate) fn ui_caption(text: impl Into<String>, color: Color32) -> egui::RichText {
+    ui_label(text, 11.0, color)
+}
+
 /// Builds the single-line release-stage label (e.g. `"DEV PREVIEW"`, `"DEV"`, `"ALPHA"`, `"BETA"`)
 /// shown next to the `"Paper Craft"` wordmark in a neutral header color that maintains contrast
 /// across Light, Dark, and Infinite themes.
@@ -1389,7 +1536,7 @@ pub(crate) fn brand_stage_job(label: &str, t: &Tokens) -> egui::text::LayoutJob 
         label,
         0.0,
         egui::TextFormat {
-            font_id: egui::FontId::new(10.5, egui::FontFamily::Name("RichSansBold".into())),
+            font_id: ui_bold_font(10.5),
             color: t.header_fg_muted,
             extra_letter_spacing: 0.7,
             ..Default::default()
@@ -2367,8 +2514,16 @@ mod tests {
 
         let ctx = egui::Context::default();
         let cases = [
-            (UiTheme::Light, InfiniteThemeConfig::default(), egui::Theme::Light),
-            (UiTheme::Dark, InfiniteThemeConfig::default(), egui::Theme::Dark),
+            (
+                UiTheme::Light,
+                InfiniteThemeConfig::default(),
+                egui::Theme::Light,
+            ),
+            (
+                UiTheme::Dark,
+                InfiniteThemeConfig::default(),
+                egui::Theme::Dark,
+            ),
             (
                 UiTheme::Dark,
                 InfiniteThemeConfig {
@@ -2391,5 +2546,94 @@ mod tests {
             assert_eq!(visuals.window_shadow, t.modal_shadow());
             assert_eq!(visuals.popup_shadow, t.popover_shadow());
         }
+    }
+
+    #[test]
+    fn segmented_surface_tokens_preserve_separation_and_contrast_across_all_starter_themes() {
+        let mut tokens = vec![Tokens::light(), Tokens::dark()];
+        for preset in papercraft_doc::starter_infinite_theme_presets() {
+            tokens.push(Tokens::for_theme_with_infinite(
+                preset.base_theme,
+                preset.to_infinite_config(),
+            ));
+        }
+        for t in tokens {
+            let track = t.segmented_track_bg();
+            let pill = t.segmented_pill_bg();
+            assert_ne!(track, pill, "segmented track and active pill must separate");
+            assert!(
+                contrast_ratio(t.text, pill) >= 7.0,
+                "active segmented label must stay crisp on pill background"
+            );
+            let unselected_fg = crate::motion::lerp_color(t.text_muted, t.text, 0.58);
+            assert!(
+                contrast_ratio(unselected_fg, track) >= 4.45,
+                "unselected segmented label contrast too low on recessed track"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_typography_helpers_select_regular_and_bold_families() {
+        let bold_family = egui::FontFamily::Name(super::UI_BOLD_FONT_FAMILY.into());
+        assert_eq!(super::ui_bold_font(15.0).family, bold_family);
+        assert_eq!(
+            super::ui_regular_font(12.0).family,
+            egui::FontFamily::Proportional
+        );
+
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(RawInput::default(), |ui| {
+            let layout = |text: egui::RichText| {
+                egui::WidgetText::from(text).into_galley(
+                    ui,
+                    None,
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+            };
+            let h = layout(super::ui_heading("Title", 15.0, Color32::WHITE));
+            let s = layout(super::ui_label_strong("100%", 12.0, Color32::WHITE));
+            let r = layout(super::ui_label("Body", 12.0, Color32::WHITE));
+            let sub = layout(super::ui_subtitle("Subtitle", Color32::WHITE));
+            let cap = layout(super::ui_caption("Caption", Color32::WHITE));
+            assert_eq!(h.job.sections[0].format.font_id.family, bold_family);
+            assert_eq!(
+                s.job.sections[0].format.font_id.family,
+                egui::FontFamily::Proportional
+            );
+            assert_eq!(
+                r.job.sections[0].format.font_id.family,
+                egui::FontFamily::Proportional
+            );
+            assert_eq!(
+                sub.job.sections[0].format.font_id.family,
+                egui::FontFamily::Proportional
+            );
+            assert_eq!(
+                cap.job.sections[0].format.font_id.family,
+                egui::FontFamily::Proportional
+            );
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn apply_visuals_ensures_ui_sans_regular_and_bold_fonts_installed() {
+        let ctx = egui::Context::default();
+        super::apply_visuals(&ctx, UiTheme::Light);
+        let out = ctx.run_ui(RawInput::default(), |_| {});
+        out.drop_without_applying_deltas();
+        let defs = ctx.fonts(|f| f.definitions().clone());
+        let prop = defs
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .expect("proportional family");
+        assert_eq!(prop.first().map(String::as_str), Some("roboto_regular"));
+        let bold = defs
+            .families
+            .get(&egui::FontFamily::Name(super::UI_BOLD_FONT_FAMILY.into()))
+            .expect("bold UI family");
+        assert_eq!(bold.first().map(String::as_str), Some("roboto_bold"));
     }
 }

@@ -2022,7 +2022,10 @@ fn draw_styled_icon_button_with_opts(
                 let (rest_s, hover_s) = if style.borderless_at_rest {
                     (Color32::TRANSPARENT, t.text_muted.gamma_multiply(0.42))
                 } else {
-                    (t.border, t.text_muted.gamma_multiply(0.5))
+                    (
+                        t.control_border().gamma_multiply(enabled_alpha),
+                        t.border.gamma_multiply(0.85),
+                    )
                 };
                 (
                     t.border.gamma_multiply(0.45),
@@ -2688,19 +2691,21 @@ fn measure_switch_segment(
     metrics: &SwitchMetrics,
     seg_h: f32,
 ) -> MeasuredSegment {
-    let galley = opt.label.filter(|txt| !txt.is_empty()).map(|txt| {
+    let text = opt.label.filter(|txt| !txt.is_empty());
+    let galley = text.map(|txt| {
         ui.painter().layout_no_wrap(
             txt.to_string(),
-            FontId::proportional(metrics.font_size),
+            crate::theme::ui_regular_font(metrics.font_size),
             Color32::WHITE,
         )
     });
-    let compact_width = match (opt.icon.is_some(), &galley) {
-        (true, Some(g)) => {
-            (metrics.pad_x + metrics.icon_dim + metrics.gap + g.size().x + metrics.pad_x).max(seg_h)
+    let label_w = galley.as_ref().map(|reg| reg.size().x);
+    let compact_width = match (opt.icon.is_some(), label_w) {
+        (true, Some(w)) => {
+            (metrics.pad_x + metrics.icon_dim + metrics.gap + w + metrics.pad_x).max(seg_h)
         }
         (true, None) => seg_h,
-        (false, Some(g)) => (metrics.pad_x + 2.0 + g.size().x + metrics.pad_x + 2.0).max(34.0),
+        (false, Some(w)) => (metrics.pad_x + 2.0 + w + metrics.pad_x + 2.0).max(34.0),
         (false, None) => seg_h,
     };
     MeasuredSegment {
@@ -2850,9 +2855,7 @@ pub fn segmented_switch_width_with_dividers(
 
 struct SwitchPalette {
     track_bg: Color32,
-    track_border: Color32,
     active_fill: Color32,
-    active_border: Color32,
     fg_muted: Color32,
     fg_rest: Color32,
     active_fg: Color32,
@@ -2863,16 +2866,9 @@ impl SwitchPalette {
     fn for_layout(layout: SwitchLayout, t: &Tokens) -> Self {
         let on_header = matches!(layout, SwitchLayout::Toolbar);
         if on_header {
-            let active_border = if t.is_dark {
-                t.accent
-            } else {
-                t.header_active_fg
-            };
             Self {
                 track_bg: t.header_track_bg,
-                track_border: t.header_border,
                 active_fill: t.header_active_bg,
-                active_border,
                 fg_muted: t.header_fg_muted,
                 fg_rest: t.header_fg,
                 active_fg: t.header_active_fg,
@@ -2880,13 +2876,11 @@ impl SwitchPalette {
             }
         } else {
             Self {
-                track_bg: t.toolbar_bg,
-                track_border: t.border,
-                active_fill: t.accent_soft,
-                active_border: t.accent,
+                track_bg: t.segmented_track_bg(),
+                active_fill: t.segmented_pill_bg(),
                 fg_muted: t.text_muted,
                 fg_rest: t.text,
-                active_fg: t.accent,
+                active_fg: t.text,
                 on_header: false,
             }
         }
@@ -2996,12 +2990,11 @@ fn paint_switch_track_and_segments(
     let pal = SwitchPalette::for_layout(paint.layout, t);
     let p = ui.painter();
     if !pal.on_header {
-        crate::squircle::paint_squircle(
+        crate::squircle::paint_squircle_filled(
             p,
             paint.track_rect,
             f32::from(paint.metrics.track_radius),
             pal.track_bg,
-            Stroke::new(1.0, pal.track_border),
         );
     }
 
@@ -3009,7 +3002,7 @@ fn paint_switch_track_and_segments(
         let div_color = if pal.on_header {
             crate::theme::header_hairline(t)
         } else {
-            t.border.gamma_multiply(0.75)
+            t.hairline()
         };
         let pad_y = if paint.track_rect.height() > 30.0 {
             8.0
@@ -3037,8 +3030,10 @@ fn paint_switch_track_and_segments(
         if opt.enabled && !is_active && hover_t > 0.02 {
             let hov_fill = if pal.on_header {
                 t.header_control_hover.gamma_multiply(hover_t)
+            } else if t.is_dark {
+                Color32::from_white_alpha((14.0 * hover_t).round() as u8)
             } else {
-                t.border.gamma_multiply(0.35 * hover_t)
+                Color32::from_black_alpha((10.0 * hover_t).round() as u8)
             };
             crate::squircle::paint_squircle_filled(
                 p,
@@ -3093,13 +3088,20 @@ fn paint_switch_track_and_segments(
                 fill,
             );
         } else {
-            let border = pal.active_border.gamma_multiply(pill_alpha);
-            crate::squircle::paint_squircle(
+            let rim = if t.is_dark {
+                Color32::from_white_alpha((18.0 * pill_alpha).round() as u8)
+            } else {
+                t.surface_rim().gamma_multiply(0.55 * pill_alpha)
+            };
+            crate::squircle::paint_squircle_surface(
                 p,
                 pill_rect,
-                f32::from(paint.metrics.pill_radius),
-                fill,
-                Stroke::new(1.2, border),
+                crate::squircle::SquircleSurface {
+                    fill,
+                    stroke: Stroke::new(0.75, rim),
+                    corner_radius: paint.metrics.pill_radius,
+                    shadow: Some(t.segmented_pill_shadow(pill_alpha)),
+                },
             );
         }
     }
@@ -3121,23 +3123,39 @@ fn paint_switch_track_and_segments(
         let rest_fg = if pal.on_header && !t.is_dark {
             pal.fg_rest.gamma_multiply(0.90)
         } else {
-            let mix = if pal.on_header { 0.7 } else { 0.35 };
+            let mix = if pal.on_header { 0.7 } else { 0.58 };
             crate::motion::lerp_color(pal.fg_muted, pal.fg_rest, mix)
         };
         let hovered_fg = crate::motion::lerp_color(rest_fg, pal.fg_rest, hover_t);
         let on_fg = crate::motion::lerp_color(hovered_fg, pal.active_fg, select_t);
         let fg = crate::motion::lerp_color(pal.fg_muted.gamma_multiply(0.55), on_fg, enabled_t);
-        let icon_fg = if !pal.on_header && t.has_custom_icon_color {
-            crate::motion::lerp_color(t.icon_fg_muted.gamma_multiply(0.55), t.icon_fg, enabled_t)
+        let icon_fg = if !pal.on_header {
+            let icon_rest = if t.has_custom_icon_color {
+                t.icon_fg_muted
+            } else {
+                rest_fg
+            };
+            let icon_hovered = if t.has_custom_icon_color {
+                t.icon_fg
+            } else {
+                pal.fg_rest
+            };
+            let icon_on = crate::motion::lerp_color(
+                crate::motion::lerp_color(icon_rest, icon_hovered, hover_t),
+                t.accent_icon_fg(),
+                select_t,
+            );
+            crate::motion::lerp_color(t.icon_fg_muted.gamma_multiply(0.55), icon_on, enabled_t)
         } else {
             fg
         };
+        let seg_galley = paint.measured[idx].galley.as_ref();
         paint_switch_segment_content(
             p,
             &SegmentContentDraw {
                 seg_rect: paint.seg_rects[idx],
                 icon: opt.icon,
-                galley: paint.measured[idx].galley.as_ref(),
+                galley: seg_galley,
                 fg,
                 icon_fg,
                 active: is_active,
@@ -3747,11 +3765,9 @@ pub fn section_card_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle:
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
         paint_icon(ui.painter(), icon_rect, icon, t.accent_icon_fg());
-        ui.add(
-            egui::Label::new(egui::RichText::new(title).size(15.0).strong().color(t.text)).wrap(),
-        );
+        ui.add(egui::Label::new(crate::theme::ui_heading(title, 15.0, t.text)).wrap());
     });
-    ui.add(egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_muted)).wrap());
+    ui.add(egui::Label::new(crate::theme::ui_subtitle(subtitle, t.text_muted)).wrap());
     ui.add_space(4.0);
 }
 
@@ -4144,7 +4160,7 @@ mod tests {
                 .rect;
             },
         );
-        let pill_rects = collect_fill_rects(&out.shapes, t.accent_soft);
+        let pill_rects = collect_fill_rects(&out.shapes, t.segmented_pill_bg());
         out.drop_without_applying_deltas();
 
         assert!((compact_rect.height() - 28.0).abs() < 0.01);
@@ -4192,7 +4208,7 @@ mod tests {
                     track_rect = r.rect;
                 },
             );
-            let pills = collect_fill_rects(&out.shapes, t.accent_soft);
+            let pills = collect_fill_rects(&out.shapes, t.segmented_pill_bg());
             out.drop_without_applying_deltas();
             (track_rect, clicked, pills)
         };
@@ -5469,7 +5485,7 @@ mod tests {
             )
             .0;
         }
-        let x0_before = find_pill_left(&settled_shapes, t.accent_soft)
+        let x0_before = find_pill_left(&settled_shapes, t.segmented_pill_bg())
             .expect("settled active pill shape on segment 0");
 
         // Press then release on segment 1 ("List").
@@ -5508,12 +5524,112 @@ mod tests {
         );
 
         // The click frame itself must already have moved the painted pill rightwards toward segment 1.
-        let x0_after = find_pill_left(&release_shapes, t.accent_soft)
+        let x0_after = find_pill_left(&release_shapes, t.segmented_pill_bg())
             .expect("active pill shape on click frame");
         assert!(
             x0_after > x0_before + 1.0,
             "pill animation must advance toward clicked segment on click frame (before={x0_before}, after={x0_after})"
         );
+    }
+
+    #[test]
+    fn segmented_switch_uses_borderless_track_shadowed_pill_and_regular_active_label() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let opts = [
+            SwitchOption::new(None, Some("80%"), "80%", true),
+            SwitchOption::new(None, Some("100%"), "100%", true),
+        ];
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = segmented_switch(
+                    ui,
+                    "sw_elevated_pill_test",
+                    &opts,
+                    Some(1),
+                    SwitchLayout::Compact,
+                    &t,
+                );
+            },
+        );
+        let mut has_borderless_track = false;
+        let mut has_shadowed_pill = false;
+        let mut reg_labels = Vec::new();
+        let mut bold_labels = Vec::new();
+        let bold_family = egui::FontFamily::Name(crate::theme::UI_BOLD_FONT_FAMILY.into());
+
+        fn visit(
+            shape: &egui::Shape,
+            t: &Tokens,
+            bold_family: &egui::FontFamily,
+            has_track: &mut bool,
+            has_shadow: &mut bool,
+            bold_labels: &mut Vec<String>,
+            reg_labels: &mut Vec<String>,
+        ) {
+            match shape {
+                egui::Shape::Path(p)
+                    if p.closed && p.fill == t.segmented_track_bg() && p.stroke.width == 0.0 =>
+                {
+                    *has_track = true;
+                }
+                egui::Shape::Vec(items) => {
+                    let shadow = items
+                        .iter()
+                        .any(|s| matches!(s, egui::Shape::Rect(r) if r.blur_width > 0.0));
+                    let pill = items.iter().any(|s| {
+                        matches!(s, egui::Shape::Path(p) if p.closed && p.fill == t.segmented_pill_bg())
+                    });
+                    if shadow && pill {
+                        *has_shadow = true;
+                    }
+                    for item in items {
+                        visit(
+                            item,
+                            t,
+                            bold_family,
+                            has_track,
+                            has_shadow,
+                            bold_labels,
+                            reg_labels,
+                        );
+                    }
+                }
+                egui::Shape::Text(txt) => {
+                    let family = &txt.galley.job.sections[0].format.font_id.family;
+                    if family == bold_family {
+                        bold_labels.push(txt.galley.text().to_owned());
+                    } else if *family == egui::FontFamily::Proportional {
+                        reg_labels.push(txt.galley.text().to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            visit(
+                &clipped.shape,
+                &t,
+                &bold_family,
+                &mut has_borderless_track,
+                &mut has_shadowed_pill,
+                &mut bold_labels,
+                &mut reg_labels,
+            );
+        }
+        out.drop_without_applying_deltas();
+        assert!(has_borderless_track, "expected borderless recessed track");
+        assert!(has_shadowed_pill, "expected shadowed elevated active pill");
+        assert!(
+            bold_labels.is_empty(),
+            "expected calm regular weight on switch labels"
+        );
+        assert!(reg_labels.iter().any(|s| s == "100%"));
+        assert!(reg_labels.iter().any(|s| s == "80%"));
     }
 
     #[test]
@@ -5747,9 +5863,7 @@ mod tests {
             t.primary_btn_bg
         );
         assert!(
-            !rects
-                .iter()
-                .any(|&(fill, _, _)| fill == t.accent),
+            !rects.iter().any(|&(fill, _, _)| fill == t.accent),
             "ON switch must not fall back to accent {:?} when primary_btn_bg is customized",
             t.accent
         );
@@ -5776,7 +5890,10 @@ mod tests {
                     let thumb = super::paint_capsule_slider(
                         ui.painter(),
                         &super::CapsuleSliderVisuals {
-                            track_rect: Rect::from_min_size(pos2(12.0, 60.0), Vec2::new(140.0, 8.0)),
+                            track_rect: Rect::from_min_size(
+                                pos2(12.0, 60.0),
+                                Vec2::new(140.0, 8.0),
+                            ),
                             thumb_cx: 82.0,
                             thumb_size: Vec2::new(
                                 super::TOGGLE_THUMB_WIDTH,
@@ -5796,7 +5913,10 @@ mod tests {
                     let hostile = super::paint_capsule_slider(
                         ui.painter(),
                         &super::CapsuleSliderVisuals {
-                            track_rect: Rect::from_min_size(pos2(12.0, 90.0), Vec2::new(120.0, 8.0)),
+                            track_rect: Rect::from_min_size(
+                                pos2(12.0, 90.0),
+                                Vec2::new(120.0, 8.0),
+                            ),
                             thumb_cx: f32::NAN,
                             thumb_size: Vec2::new(f32::INFINITY, f32::NAN),
                             thumb_color: None,
@@ -5868,7 +5988,10 @@ mod tests {
                     let _ = super::paint_capsule_slider(
                         ui.painter(),
                         &super::CapsuleSliderVisuals {
-                            track_rect: Rect::from_min_size(pos2(12.0, 60.0), Vec2::new(140.0, 8.0)),
+                            track_rect: Rect::from_min_size(
+                                pos2(12.0, 60.0),
+                                Vec2::new(140.0, 8.0),
+                            ),
                             thumb_cx: 82.0,
                             thumb_size: Vec2::new(
                                 super::TOGGLE_THUMB_WIDTH,
@@ -5930,9 +6053,8 @@ mod tests {
             let thumb_lum = papercraft_color::relative_luminance(crate::theme::to_doc_color(
                 inf.primary_btn_bg,
             ));
-            let prog_lum = papercraft_color::relative_luminance(crate::theme::to_doc_color(
-                expected_progress,
-            ));
+            let prog_lum =
+                papercraft_color::relative_luminance(crate::theme::to_doc_color(expected_progress));
             if inf.is_dark {
                 assert!(
                     prog_lum < thumb_lum,

@@ -347,13 +347,7 @@ fn draw_download_progress_box(
                         .color(t.text),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(readout)
-                            .size(11.5)
-                            .monospace()
-                            .strong()
-                            .color(t.accent),
-                    );
+                    ui.label(crate::theme::ui_label_strong(readout, 11.5, t.accent));
                 });
             });
             ui.add_space(7.0);

@@ -6053,18 +6053,23 @@ impl PaperCraftApp {
                 papercraft_engine::ROBOTO_BOLD_ITALIC_TTF,
             )),
         );
-        let prop_fallback = fonts
+        let base_prop_fallback = fonts
             .families
             .get(&egui::FontFamily::Proportional)
             .cloned()
             .unwrap_or_default();
+        let mut ui_prop = vec!["roboto_regular".to_owned()];
+        ui_prop.extend(base_prop_fallback.iter().cloned());
+        fonts
+            .families
+            .insert(egui::FontFamily::Proportional, ui_prop);
         let mono_fallback = fonts
             .families
             .get(&egui::FontFamily::Monospace)
             .cloned()
             .unwrap_or_default();
         let mut brand_list = vec!["bricolage_bold".to_owned()];
-        brand_list.extend(prop_fallback.iter().cloned());
+        brand_list.extend(base_prop_fallback.iter().cloned());
         fonts.families.insert(
             egui::FontFamily::Name(BRAND_DISPLAY_FAMILY.into()),
             brand_list,
@@ -6076,7 +6081,7 @@ impl PaperCraftApp {
             ("RichSansBoldItalic", "roboto_bold_italic"),
         ] {
             let mut list = vec![primary.to_owned()];
-            list.extend(prop_fallback.iter().cloned());
+            list.extend(base_prop_fallback.iter().cloned());
             fonts
                 .families
                 .insert(egui::FontFamily::Name(name.into()), list);
@@ -6088,7 +6093,7 @@ impl PaperCraftApp {
         ] {
             let mut list = mono_fallback.clone();
             list.push(primary.to_owned());
-            list.extend(prop_fallback.iter().cloned());
+            list.extend(base_prop_fallback.iter().cloned());
             fonts
                 .families
                 .insert(egui::FontFamily::Name(name.into()), list);
@@ -6112,6 +6117,7 @@ impl PaperCraftApp {
         self.system_fonts
             .set_base_fonts(ctx, fonts.clone(), post_fallback_prop);
         ctx.set_fonts(fonts);
+        crate::theme::mark_ui_fonts_ready(ctx);
         emoji_keycaps::install(ctx);
         self.view.rich_fonts_installed = true;
     }
@@ -9586,6 +9592,30 @@ mod tests {
                 "{family:?} must include the complete emoji icon fallback"
             );
         }
+    }
+
+    #[test]
+    fn ui_proportional_font_uses_bundled_sans_regular_and_preserves_bold_and_emoji() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+        let definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        let prop = definitions
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .expect("proportional family registered");
+        assert_eq!(prop.first().map(String::as_str), Some("roboto_regular"));
+        assert!(prop.iter().any(|name| name == "NotoColorEmoji"));
+        let bold = definitions
+            .families
+            .get(&egui::FontFamily::Name(
+                crate::theme::UI_BOLD_FONT_FAMILY.into(),
+            ))
+            .expect("bold UI family registered");
+        assert_eq!(bold.first().map(String::as_str), Some("roboto_bold"));
     }
 
     #[test]

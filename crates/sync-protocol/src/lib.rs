@@ -60,7 +60,10 @@ pub use compatibility::ServerCompatibilityStatus;
 /// opt-in quick-insert toolbar shapes when re-serializing `studio_prefs`.
 /// v14 adds `UserStudioConfig::default_text_font` so older v13 servers cannot silently drop the
 /// user's remembered default text font when re-serializing `studio_prefs`.
-pub const PROTOCOL_VERSION: u32 = 14;
+/// v15 removes the 48-sticker cap on `UserStudioConfig::saved_elements` and the 128-folder cap
+/// on `UserStudioConfig::sticker_folders` so older v14 servers cannot silently truncate stickers
+/// or sticker collections when sanitizing `studio_prefs` on push.
+pub const PROTOCOL_VERSION: u32 = 15;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

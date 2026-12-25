@@ -25,11 +25,11 @@ use papercraft_doc::{
     MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_INFINITE_THEME_PRESETS, MAX_LIBRARY_FOLDERS,
     MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES,
     MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS,
-    MAX_POLYGON_VERTICES, MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MAX_TEXT_SIZE,
-    MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage, NotebookPreset, PageImage,
-    PageOrientation, PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor,
-    PaperTemplate, PdfPageBackdrop, PenKind, PenPointerStyle, PenPreset, PenSettings,
-    PressureCurve, PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    MAX_POLYGON_VERTICES, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MAX_TEXT_SIZE, MIN_TEXT_SIZE,
+    MathEquation, NotebookCover, NotebookPage, NotebookPreset, PageImage, PageOrientation,
+    PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate,
+    PdfPageBackdrop, PenKind, PenPointerStyle, PenPreset, PenSettings, PressureCurve,
+    PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
     StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
     StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, ToolbarTool,
     UiTheme, UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
@@ -38,7 +38,8 @@ use papercraft_doc::{
     sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name, sanitize_library_folders,
     sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title,
     sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id,
-    sanitize_preset_name, sanitize_template_id, sanitize_toolbar_tool_order,
+    sanitize_preset_name, sanitize_sticker_folders, sanitize_template_id,
+    sanitize_toolbar_tool_order,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -10550,10 +10551,10 @@ pub(crate) fn preview_element_from_targets(
     build_saved_element_from_targets(doc, "element.preview", String::new(), None, &parsed).ok()
 }
 
-const MAX_STUDIO_PREFS_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STUDIO_PREFS_JSON_BYTES: usize = 128 * 1024 * 1024;
 
 fn validate_studio_prefs_storage(prefs: &UserStudioConfig, id: &str) -> Result<(), EngineError> {
-    let serialized = serde_json::to_vec(&prefs.sanitized()).map_err(|err| {
+    let serialized = serde_json::to_vec_pretty(&prefs.sanitized()).map_err(|err| {
         invalid(
             id,
             format!("failed to validate sticker library storage: {err}"),
@@ -10562,7 +10563,7 @@ fn validate_studio_prefs_storage(prefs: &UserStudioConfig, id: &str) -> Result<(
     if serialized.len() > MAX_STUDIO_PREFS_JSON_BYTES {
         return Err(invalid(
             id,
-            "sticker library exceeds the 16 MiB portable storage limit; delete unused stickers to free space",
+            "sticker library exceeds the 128 MiB portable storage limit; delete unused stickers to free space",
         ));
     }
     Ok(())
@@ -10573,9 +10574,6 @@ fn store_saved_element(
     id: &str,
     clean_el: SavedElement,
 ) -> Result<usize, EngineError> {
-    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
-        return Err(invalid(id, "saved elements limit reached"));
-    }
     let mut next_prefs = session.prefs.clone();
     next_prefs.saved_elements.push(clean_el);
     next_prefs.sticker_folders = normalize_sticker_folders_and_elements(
@@ -10808,7 +10806,7 @@ fn cmd_element_folder_create(
     }
     let mut folders = session.prefs.sticker_folders.clone();
     folders.push(clean.clone());
-    session.prefs.sticker_folders = sanitize_library_folders(&folders);
+    session.prefs.sticker_folders = sanitize_sticker_folders(&folders);
     session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({ "path": clean, "created": true }))
@@ -11046,18 +11044,6 @@ fn cmd_element_import_pack(
     let pack = load_sticker_pack_bytes(&raw)
         .map_err(|err| invalid(id, format!("invalid sticker pack: {err}")))?;
     let imported_count = pack.elements.len();
-    if session
-        .prefs
-        .saved_elements
-        .len()
-        .saturating_add(imported_count)
-        > MAX_SAVED_ELEMENTS
-    {
-        return Err(invalid(
-            id,
-            format!("importing this pack would exceed the {MAX_SAVED_ELEMENTS} sticker limit"),
-        ));
-    }
     let target_folder = sanitize_optional_sticker_folder(p.folder_path.as_deref());
     let mut next_prefs = session.prefs.clone();
     let now = papercraft_sync_protocol::now_unix_ms();
@@ -11275,6 +11261,71 @@ mod tests {
             saved_el.strokes[0].smoothed_points
         );
         assert_eq!(session.prefs.saved_elements.len(), 1);
+    }
+
+    #[test]
+    fn stickers_and_collections_exceed_former_limits_and_persist() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_unlimited_stickers_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = TempDirGuard(dir);
+
+        let mut session = Session::open_desktop_library(guard.0.clone());
+        session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 10.0, "y1": 20.0, "x2": 60.0, "y2": 70.0 }),
+            )
+            .unwrap();
+        let targets = vec![json!({ "kind": "shape", "index": 0 })];
+
+        for idx in 0..60 {
+            session
+                .execute(
+                    "element.save",
+                    &json!({
+                        "name": format!("Sticker {idx}"),
+                        "targets": targets,
+                        "folder_path": format!("Collection {idx}"),
+                    }),
+                )
+                .unwrap();
+        }
+        assert_eq!(session.prefs.saved_elements.len(), 60);
+
+        for idx in 0..140 {
+            session
+                .execute(
+                    "element.folderCreate",
+                    &json!({ "path": format!("Collection {idx}") }),
+                )
+                .unwrap();
+        }
+        assert!(session.prefs.sticker_folders.len() >= 140);
+
+        let pack_bytes = session.export_sticker_pack_bytes().unwrap();
+        session
+            .execute("element.importPack", &json!({ "bytes": pack_bytes }))
+            .unwrap();
+        assert_eq!(session.prefs.saved_elements.len(), 120);
+
+        let reloaded = Session::open_desktop_library(guard.0.clone());
+        assert!(!reloaded.local_storage_status().prefs_locked);
+        assert_eq!(reloaded.prefs.saved_elements.len(), 120);
+        assert!(reloaded.prefs.sticker_folders.len() >= 140);
     }
 
     #[test]

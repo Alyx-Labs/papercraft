@@ -2951,4 +2951,83 @@ mod tests {
         assert!((remote_prefs.prefs.pen_pointer_scale - 1.8).abs() < 1e-6);
         assert!(remote_prefs.prefs.hide_pointer_while_writing);
     }
+
+    #[test]
+    fn studio_prefs_unlimited_stickers_and_collections_roundtrip() {
+        use papercraft_doc::{InkStroke, PenSettings, SavedElement, StrokeId, StrokeSample};
+
+        let temp = TempDbDir::new("unlimited_stickers_prefs");
+        let db = ServerDb::open(&temp.0.join("sync.redb")).expect("open temp db");
+        let auth = db
+            .register_user(
+                "stickeruser",
+                "strong-password-1",
+                Some("Sticker User"),
+                Some("TestDesktop"),
+                true,
+                TokenTtls {
+                    access_ttl_ms: 60_000,
+                    refresh_ttl_ms: 600_000,
+                },
+            )
+            .expect("register user");
+
+        let points = vec![
+            StrokeSample::from_xy_pressure(1.0, 2.0, 0.5),
+            StrokeSample::from_xy_pressure(6.0, 10.0, 0.8),
+        ];
+        let saved_elements: Vec<SavedElement> = (0..65)
+            .map(|i| SavedElement {
+                id: format!("el_{i}"),
+                name: format!("Sticker {i}"),
+                width: 32.0,
+                height: 24.0,
+                folder_path: Some(format!("Collection {i}")),
+                strokes: vec![InkStroke::new(
+                    StrokeId(1),
+                    PenSettings::default(),
+                    points.clone(),
+                    points.clone(),
+                )],
+                ..SavedElement::default()
+            })
+            .collect();
+        let sticker_folders: Vec<String> = (0..140).map(|i| format!("Collection {i}")).collect();
+        let custom_prefs = UserStudioConfig {
+            saved_elements,
+            sticker_folders,
+            ..UserStudioConfig::default()
+        };
+        let push_resp = db
+            .push_changes(
+                &auth.user.user_id,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "TestDesktop".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: Some(LocalPrefsPush {
+                        base_version: 0,
+                        content_hash: canonical_prefs_hash(&custom_prefs),
+                        prefs: custom_prefs,
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect("push studio prefs with 65 stickers and 140 collections");
+        assert_eq!(push_resp.prefs_version, 1);
+        assert!(push_resp.prefs_conflict.is_none());
+
+        let pulled = db
+            .pull_changes(&auth.user.user_id, 0)
+            .expect("pull studio prefs");
+        let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
+        assert_eq!(remote_prefs.prefs.saved_elements.len(), 65);
+        assert_eq!(remote_prefs.prefs.sticker_folders.len(), 140);
+        assert_eq!(
+            remote_prefs.prefs.saved_elements[64].folder_path.as_deref(),
+            Some("Collection 64")
+        );
+    }
 }

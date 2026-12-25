@@ -6005,6 +6005,32 @@ pub fn sanitize_library_folders(raw: &[String]) -> Vec<String> {
     out
 }
 
+/// Normalizes and case-insensitively deduplicates a list of explicit sticker collection paths,
+/// automatically ensuring parent collections exist for nested subcollections without a count cap.
+#[must_use]
+pub fn sanitize_sticker_folders(raw: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for entry in raw {
+        let clean = sanitize_folder_path(entry);
+        if clean.is_empty() {
+            continue;
+        }
+        let mut prefix = String::new();
+        for seg in clean.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            let key = prefix.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(prefix.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Curated quick-pick colors for library folders (`(label, #RRGGBB)`).
 pub const FOLDER_COLOR_PRESETS: &[(&str, &str)] = &[
     ("Blue", "#2563EB"),
@@ -11043,7 +11069,6 @@ mod theme_contrast_tests {
 }
 
 pub const MAX_STYLE_FAVORITES: usize = 8;
-pub const MAX_SAVED_ELEMENTS: usize = 48;
 pub const MAX_ELEMENT_NAME_LEN: usize = 48;
 pub const MAX_ELEMENT_STROKES: usize = 128;
 pub const MAX_ELEMENT_SHAPES: usize = 64;
@@ -12594,13 +12619,13 @@ pub fn sanitize_infinite_theme_presets(raw: &[InfiniteThemePreset]) -> Vec<Infin
     out
 }
 
-/// Sanitizes and deduplicates a collection of user-saved stickers while enforcing library limits.
+/// Sanitizes and deduplicates a collection of user-saved stickers.
 #[must_use]
 pub fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
-    let mut used = std::collections::HashSet::new();
+    let mut used = std::collections::HashSet::with_capacity(raw.len());
     let mut seq = 1usize;
-    let mut out = Vec::with_capacity(raw.len().min(MAX_SAVED_ELEMENTS));
-    for item in raw.iter().take(MAX_SAVED_ELEMENTS) {
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
         let Some(mut clean) = item.sanitized() else {
             continue;
         };
@@ -12620,7 +12645,11 @@ pub fn normalize_sticker_folders_and_elements(
 ) -> Vec<String> {
     let mut combined = raw_folders.to_vec();
     combined.extend(elements.iter().filter_map(|el| el.folder_path.clone()));
-    let folders = sanitize_library_folders(&combined);
+    let folders = sanitize_sticker_folders(&combined);
+    let canonical_by_lower: std::collections::HashMap<String, &str> = folders
+        .iter()
+        .map(|f| (f.to_ascii_lowercase(), f.as_str()))
+        .collect();
     for el in elements.iter_mut() {
         let Some(ref raw_path) = el.folder_path else {
             continue;
@@ -12630,10 +12659,9 @@ pub fn normalize_sticker_folders_and_elements(
             el.folder_path = None;
             continue;
         }
-        el.folder_path = folders
-            .iter()
-            .find(|f| f.eq_ignore_ascii_case(&clean))
-            .cloned()
+        el.folder_path = canonical_by_lower
+            .get(&clean.to_ascii_lowercase())
+            .map(|canonical| (*canonical).to_string())
             .or(Some(clean));
     }
     folders
@@ -14195,6 +14223,64 @@ mod tests {
         assert_eq!(cfg.style_favorites[0].id, "fav_1");
         assert_eq!(cfg.style_favorites[0].size, 120.0);
         assert!(!cfg.saved_elements[0].built_in);
+    }
+
+    #[test]
+    fn saved_elements_and_sticker_folders_have_no_count_cap() {
+        let points = vec![
+            StrokeSample::from_xy_pressure(1.0, 2.0, 0.5),
+            StrokeSample::from_xy_pressure(8.0, 12.0, 0.8),
+        ];
+        let mut folders: Vec<String> = (0..145).map(|i| format!("Collection {i}")).collect();
+        folders.push("Parent/Child/Leaf".to_string());
+        folders.push("Extra A".to_string());
+        folders.push("Extra B".to_string());
+
+        let elements: Vec<SavedElement> = (0..100)
+            .map(|i| SavedElement {
+                id: if i % 2 == 0 {
+                    format!("custom_{i}")
+                } else {
+                    String::new()
+                },
+                name: format!("Sticker {i}"),
+                width: 40.0,
+                height: 32.0,
+                folder_path: if i == 0 {
+                    Some("parent/child/leaf".to_string())
+                } else {
+                    Some(format!("collection {i}"))
+                },
+                strokes: vec![InkStroke::new(
+                    StrokeId(1),
+                    PenSettings::default(),
+                    points.clone(),
+                    points.clone(),
+                )],
+                ..SavedElement::default()
+            })
+            .collect();
+
+        let cfg = UserStudioConfig {
+            saved_elements: elements,
+            sticker_folders: folders,
+            ..UserStudioConfig::default()
+        }
+        .sanitized();
+
+        assert_eq!(cfg.saved_elements.len(), 100);
+        assert_eq!(cfg.sticker_folders.len(), 150);
+        let unique_ids: std::collections::HashSet<&str> =
+            cfg.saved_elements.iter().map(|el| el.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), 100);
+        assert_eq!(
+            cfg.saved_elements[0].folder_path.as_deref(),
+            Some("Parent/Child/Leaf")
+        );
+        assert_eq!(
+            cfg.saved_elements[99].folder_path.as_deref(),
+            Some("Collection 99")
+        );
     }
 
     #[test]

@@ -8,11 +8,10 @@ use egui::{Color32, CornerRadius, FontId, Mesh, Pos2, Sense, Stroke, StrokeKind,
 use papercraft_color::Color;
 use papercraft_doc::{
     CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS,
-    MAX_ELEMENT_NAME_LEN, MAX_SAVED_ELEMENTS, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PaletteTarget, PenKind,
-    SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, TextAlignment,
-    TextFont, TextItem, TextStyleAttr, ToolbarPosition, ToolbarTool, UserStudioConfig,
-    find_text_url_spans, folder_path_suffix, parse_list_line_prefix, sanitize_folder_path,
-    sanitize_link_url,
+    MAX_ELEMENT_NAME_LEN, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PaletteTarget, PenKind, SavedElement,
+    ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, TextAlignment, TextFont,
+    TextItem, TextStyleAttr, ToolbarPosition, ToolbarTool, UserStudioConfig, find_text_url_spans,
+    folder_path_suffix, parse_list_line_prefix, sanitize_folder_path, sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::Point;
@@ -4287,7 +4286,7 @@ fn draw_color_dock_divider(ui: &mut egui::Ui, inner_w: f32, t: &Tokens) {
                 egui::pos2(rect.left() + 4.0, y),
                 egui::pos2(rect.right() - 4.0, y),
             ],
-            Stroke::new(1.0, t.border.gamma_multiply(0.8)),
+            Stroke::new(1.0, t.hairline()),
         );
     }
 }
@@ -4304,7 +4303,7 @@ fn draw_color_dock_vertical_divider(ui: &mut egui::Ui, height: f32, t: &Tokens) 
                 egui::pos2(x, rect.top() + 4.0),
                 egui::pos2(x, rect.bottom() - 4.0),
             ],
-            Stroke::new(1.0, t.border.gamma_multiply(0.8)),
+            Stroke::new(1.0, t.hairline()),
         );
     }
 }
@@ -7989,8 +7988,9 @@ fn show_top_context_tray_in_rect(
             ui.multiply_opacity(reveal);
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(CONTEXT_TRAY_CORNER_RADIUS)
+                .shadow(t.floating_shadow())
                 .inner_margin(egui::Margin::symmetric(
                     CONTEXT_TRAY_INNER_MARGIN_X as i8,
                     CONTEXT_TRAY_INNER_MARGIN_Y as i8,
@@ -8002,7 +8002,7 @@ fn show_top_context_tray_in_rect(
                             container_width: dock_content_w,
                             row_height: CONTEXT_TRAY_ROW_HEIGHT,
                             row_gap: CONTEXT_TRAY_ROW_GAP,
-                            divider_color: t.border,
+                            divider_color: t.hairline(),
                         };
                         if scroll_tray {
                             ui.style_mut().spacing.scroll.floating = true;
@@ -9093,7 +9093,8 @@ fn show_color_dock_in_rect(
         area_id.with("drag_lift"),
         app.view.color_dock.is_dragging,
     );
-    let border_c = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), drag_lift);
+    let border_c =
+        crate::motion::lerp_color(t.surface_rim(), t.accent.gamma_multiply(0.75), drag_lift);
 
     struct DockAreaOutput {
         grip_resp: egui::Response,
@@ -9120,6 +9121,7 @@ fn show_color_dock_in_rect(
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(COLOR_DOCK_BORDER_WIDTH, border_c))
                 .corner_radius(COLOR_DOCK_CORNER_RADIUS)
+                .shadow(t.floating_shadow())
                 .inner_margin(egui::Margin::symmetric(
                     COLOR_DOCK_INNER_MARGIN_X as i8,
                     COLOR_DOCK_INNER_MARGIN_Y as i8,
@@ -11734,7 +11736,6 @@ fn draw_stickers_control_bar(
         _ => None,
     };
     let folder_selected = folder_selected_path.is_some();
-    let can_import = user_saved.len() < MAX_SAVED_ELEMENTS;
     let export_count = user_saved
         .iter()
         .filter(|el| app.view.sticker_folder_filter.matches(el))
@@ -11795,20 +11796,11 @@ fn draw_stickers_control_bar(
                         {
                             actions.export_pack = true;
                         }
-                        if compact_pill_icon_button(
-                            ui,
-                            Icon::Package,
-                            Some("Pack"),
-                            false,
-                            can_import,
-                            t,
-                        )
-                        .on_hover_text(if can_import {
-                            "Import a .pcraftstickers pack and merge it into My Stickers"
-                        } else {
-                            "My Stickers library is full"
-                        })
-                        .clicked()
+                        if compact_pill_icon_button(ui, Icon::Package, Some("Pack"), false, true, t)
+                            .on_hover_text(
+                                "Import a .pcraftstickers pack and merge it into My Stickers",
+                            )
+                            .clicked()
                         {
                             actions.import_pack = true;
                         }
@@ -11892,20 +11884,11 @@ fn draw_stickers_control_bar(
                     {
                         actions.toggle_show_names = Some(!show_names);
                     }
-                    if compact_pill_icon_button(
-                        ui,
-                        Icon::Package,
-                        Some("Pack"),
-                        false,
-                        can_import,
-                        t,
-                    )
-                    .on_hover_text(if can_import {
-                        "Import a .pcraftstickers pack and merge it into My Stickers"
-                    } else {
-                        "My Stickers library is full"
-                    })
-                    .clicked()
+                    if compact_pill_icon_button(ui, Icon::Package, Some("Pack"), false, true, t)
+                        .on_hover_text(
+                            "Import a .pcraftstickers pack and merge it into My Stickers",
+                        )
+                        .clicked()
                     {
                         actions.import_pack = true;
                     }
@@ -12110,14 +12093,9 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(16)
-                .shadow(egui::Shadow {
-                    offset: [0, 8],
-                    blur: 22,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 128 } else { 36 }),
-                })
+                .shadow(t.popover_shadow())
                 .inner_margin(egui::Margin::same(16))
                 .show(ui, |ui| {
                     ui.multiply_opacity(tab_opacity);
@@ -12145,18 +12123,15 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                 ui.add_space(6.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(crate::theme::ui_heading(
+                                        "Stickers & Elements",
+                                        15.0,
+                                        t.text,
+                                    ));
                                     ui.label(
-                                        egui::RichText::new("Stickers & Elements")
-                                            .size(15.0)
-                                            .strong()
-                                            .color(t.text),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Click any sticker to place it on the current page.",
-                                        )
-                                        .size(11.5)
-                                        .color(t.text_muted),
+                                        egui::RichText::new("Click a sticker to place it.")
+                                            .size(11.5)
+                                            .color(t.text_muted),
                                     );
                                 });
                                 ui.with_layout(
@@ -13166,14 +13141,9 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(16)
-                .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
-                })
+                .shadow(t.popover_shadow())
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(pop_w - 24.0);
@@ -13187,12 +13157,11 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                                 let (ir, _) =
                                     ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                                 paint_icon(ui.painter(), ir, Icon::Stabilizer, t.accent_icon_fg());
-                                ui.label(
-                                    egui::RichText::new("Stroke Smoothing")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(t.text),
-                                );
+                                ui.label(crate::theme::ui_heading(
+                                    "Stroke Smoothing",
+                                    13.0,
+                                    t.text,
+                                ));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -13205,23 +13174,23 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                                             .stroke(Stroke::new(
                                                 1.0,
                                                 crate::motion::lerp_color(
-                                                    t.border, t.accent, badge_t,
+                                                    t.hairline(),
+                                                    t.accent,
+                                                    badge_t,
                                                 ),
                                             ))
                                             .corner_radius(7)
                                             .inner_margin(egui::Margin::symmetric(7, 2))
                                             .show(ui, |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(&value_label)
-                                                        .size(11.0)
-                                                        .strong()
-                                                        .monospace()
-                                                        .color(crate::motion::lerp_color(
-                                                            t.text_muted,
-                                                            t.accent,
-                                                            badge_t,
-                                                        )),
-                                                );
+                                                ui.label(crate::theme::ui_label_strong(
+                                                    &value_label,
+                                                    11.5,
+                                                    crate::motion::lerp_color(
+                                                        t.text_muted,
+                                                        t.accent,
+                                                        badge_t,
+                                                    ),
+                                                ));
                                             });
                                     },
                                 );
@@ -13361,14 +13330,9 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(16)
-                .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
-                })
+                .shadow(t.popover_shadow())
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(pop_w - 24.0);
@@ -13714,25 +13678,15 @@ pub(crate) fn show_overflow_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             }
             SquircleFrame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
+                .stroke(Stroke::new(1.0, t.surface_rim()))
                 .corner_radius(14)
-                .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
-                })
+                .shadow(t.popover_shadow())
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.set_width(pop_w - 16.0);
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("Tools")
-                                .size(13.0)
-                                .strong()
-                                .color(t.text),
-                        );
+                        ui.label(crate::theme::ui_heading("Tools", 13.0, t.text));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(4.0);
                             let count_label = format!("{} hidden", hidden.len());

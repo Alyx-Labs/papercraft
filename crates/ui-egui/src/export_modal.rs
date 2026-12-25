@@ -429,7 +429,7 @@ fn draw_output_summary(ui: &mut egui::Ui, width: f32, icon: Icon, summary: &str,
     let mut job = egui::text::LayoutJob::single_section(
         summary.to_string(),
         egui::TextFormat {
-            font_id: egui::FontId::monospace(11.0),
+            font_id: crate::theme::ui_regular_font(11.0),
             color: t.text_muted,
             ..Default::default()
         },
@@ -1690,7 +1690,7 @@ fn extension_badge_metrics(
     let color = if selected { t.accent } else { t.text_muted };
     let galley = ui.painter().layout_no_wrap(
         spec.extension_tag.to_string(),
-        egui::FontId::monospace(10.5),
+        crate::theme::ui_bold_font(10.5),
         color,
     );
     (

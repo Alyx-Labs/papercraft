@@ -426,7 +426,11 @@ fn draw_split_layout(
         },
         t.panel_bg,
     );
-    p.vline(sep_x + 0.5, full_rect.y_range(), Stroke::new(1.0, t.hairline()));
+    p.vline(
+        sep_x + 0.5,
+        full_rect.y_range(),
+        Stroke::new(1.0, t.hairline()),
+    );
 
     // Left sidebar: title, name field, Cover & Paper switcher cards, and bottom-docked Folder/Favorite/Tags.
     let mut left_ui = ui.new_child(
@@ -1815,7 +1819,11 @@ fn draw_combo_option_with_meta(
         } else {
             t.text_muted
         };
-        let meta_galley = p.layout_no_wrap(meta.to_string(), FontId::monospace(10.5), meta_color);
+        let meta_galley = p.layout_no_wrap(
+            meta.to_string(),
+            crate::theme::ui_regular_font(10.5),
+            meta_color,
+        );
         let meta_x = rect.right() - (if selected { 26.0 } else { 10.0 }) - meta_galley.size().x;
         p.galley(
             pos2(meta_x, rect.center().y - meta_galley.size().y * 0.5),
