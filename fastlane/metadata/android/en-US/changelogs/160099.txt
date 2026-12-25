@@ -1,0 +1,11 @@
+Features:
+- Searchable system font picker with recents and default text font.
+- Optional quick-shape buttons and drag-to-reorder toolbar.
+- Canvas pointer styles, size slider, and hide-while-writing toggle.
+- Unlimited stickers and collections, No Cover option, and tactile scrollbars.
+
+Improvements:
+- Windows graphics auto-probing, software fallback, and crash logs.
+- Refined typography, borderless switches, and rounded previews.
+
+Update sync servers to v0.16.0 (protocol v15).
