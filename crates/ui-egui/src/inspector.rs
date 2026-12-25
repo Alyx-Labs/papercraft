@@ -3111,14 +3111,22 @@ mod auto_contrast_ui_tests {
                 "Dracula",
                 "Solarized Light",
                 "Notion Light",
-                "Sakura Breeze",
-                "Peach Sorbet",
-                "Honey Butter",
-                "Mint Cream",
+                "Sakura Mist",
+                "Peach Blush",
+                "Honey Latte",
+                "Sage Mint",
+                "Dusty Aqua",
+                "Periwinkle",
                 "Lilac Cloud",
-                "Matcha Studio",
-                "Terracotta",
-                "Berry Blossom",
+                "Dusty Mauve",
+                "Vivid Crimson",
+                "Coral Flame",
+                "Tangerine Pop",
+                "Emerald Fresh",
+                "Electric Teal",
+                "Cobalt Azure",
+                "Vivid Violet",
+                "Magenta Pop",
                 "Twilight Indigo",
                 "Synthwave",
                 "Emerald Canopy",
@@ -3127,6 +3135,10 @@ mod auto_contrast_ui_tests {
                 "Lagoon Teal",
                 "Espresso Gold",
                 "Cyber Lime",
+                "Rose Quartz Dark",
+                "Mint Cloud Dark",
+                "Lilac Haze Dark",
+                "Neon Coral",
             ]
         );
         let orange_row_r = find_text_rect_in_shapes(shapes_inf, "Orange Dark")
@@ -3157,8 +3169,8 @@ mod auto_contrast_ui_tests {
         }
         let scroll_anchor = orange_row_r.center();
         let mut shapes_bottom = shapes_scrolled.clone();
-        for _ in 0..8 {
-            if find_text_rect_in_shapes(&shapes_bottom, "Cyber Lime").is_some() {
+        for _ in 0..16 {
+            if find_text_rect_in_shapes(&shapes_bottom, "Neon Coral").is_some() {
                 break;
             }
             let mut scroll_more = base_input();
@@ -3175,7 +3187,7 @@ mod auto_contrast_ui_tests {
             let _ = run_editor_frame(ctx, app, scroll_more, time_s);
             shapes_bottom = run_editor_frame(ctx, app, base_input(), time_s);
         }
-        for colorful in ["Espresso Gold", "Cyber Lime"] {
+        for colorful in ["Lilac Haze Dark", "Neon Coral"] {
             assert!(
                 find_text_rect_in_shapes(&shapes_bottom, colorful).is_some(),
                 "colorful starter preset `{colorful}` should be visible after scrolling to bottom"
@@ -3183,7 +3195,7 @@ mod auto_contrast_ui_tests {
         }
         // Scroll back to the top so subsequent assertions start from row 0.
         let mut shapes_after = shapes_bottom.clone();
-        for _ in 0..10 {
+        for _ in 0..18 {
             if find_text_rect_in_shapes(&shapes_after, "Orange Dark").is_some() {
                 break;
             }

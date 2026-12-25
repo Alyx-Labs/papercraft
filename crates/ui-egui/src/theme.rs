@@ -2133,17 +2133,39 @@ mod tests {
     #[test]
     fn all_starter_infinite_theme_presets_satisfy_contrast_and_distinctness() {
         let starters = papercraft_doc::starter_infinite_theme_presets();
-        assert!(starters.len() >= 24);
+        assert_eq!(starters.len(), 36);
         assert_eq!(starters.len() % 2, 0, "starter grid should have full rows");
 
         let mut seen_ids = std::collections::HashSet::new();
         let mut seen_names = std::collections::HashSet::new();
-        for preset in &starters {
+        for (idx, preset) in starters.iter().enumerate() {
             assert!(seen_ids.insert(preset.id.as_str()));
             assert!(seen_names.insert(preset.name.as_str()));
             assert!(preset.auto_contrast);
             let t = Tokens::for_theme_with_infinite(preset.base_theme, preset.to_infinite_config());
             let name = &preset.name;
+            if idx >= 8 && preset.base_theme == UiTheme::Light {
+                assert_eq!(
+                    t.header_fg,
+                    Color32::WHITE,
+                    "{name}: Light starter header icons must stay pure white"
+                );
+                assert_eq!(
+                    t.header_active_fg,
+                    Color32::WHITE,
+                    "{name}: Light starter active header icons must stay pure white"
+                );
+                assert_eq!(
+                    t.tab_strip_fg,
+                    Color32::WHITE,
+                    "{name}: Light starter tab strip icons must stay pure white"
+                );
+                assert_eq!(
+                    t.brand_craft,
+                    Color32::WHITE,
+                    "{name}: Light starter wordmark accent must stay pure white"
+                );
+            }
             for bg in [t.panel_bg, t.toolbar_bg, t.field_bg, t.accent_soft] {
                 assert!(
                     contrast_ratio(t.text, bg) >= 7.0,
