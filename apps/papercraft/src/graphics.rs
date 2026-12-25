@@ -222,13 +222,19 @@ where
 }
 
 fn default_backend_options() -> wgpu::BackendOptions {
-    let mut opts = wgpu::BackendOptions::from_env_or_default();
     #[cfg(target_os = "windows")]
-    if std::env::var_os("WGPU_DX12_COMPILER").is_none() {
-        // Prefer Windows' built-in d3dcompiler_47.dll over stray dxcompiler.dll binaries on PATH.
-        opts.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    {
+        let mut opts = wgpu::BackendOptions::from_env_or_default();
+        if std::env::var_os("WGPU_DX12_COMPILER").is_none() {
+            // Prefer Windows' built-in d3dcompiler_47.dll over stray dxcompiler.dll binaries on PATH.
+            opts.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        }
+        opts
     }
-    opts
+    #[cfg(not(target_os = "windows"))]
+    {
+        wgpu::BackendOptions::from_env_or_default()
+    }
 }
 
 fn default_power_preference() -> wgpu::PowerPreference {
