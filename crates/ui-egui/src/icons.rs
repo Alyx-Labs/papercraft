@@ -3363,7 +3363,40 @@ pub fn chip_close_button(ui: &mut egui::Ui, tooltip: &str, color: Color32, t: &T
         .on_hover_text(tooltip)
 }
 
-/// Renders an animated boolean pill toggle switch (`36x20`) styled with active theme tokens.
+/// Outer width (in logical points) of the capsule boolean toggle switch.
+pub const TOGGLE_SWITCH_WIDTH: f32 = 44.0;
+/// Outer height (in logical points) of the capsule boolean toggle switch.
+pub const TOGGLE_SWITCH_HEIGHT: f32 = 20.0;
+const TOGGLE_THUMB_PAD: f32 = 2.0;
+pub(crate) const TOGGLE_THUMB_WIDTH: f32 = 24.0;
+pub(crate) const TOGGLE_THUMB_HEIGHT: f32 = 16.0;
+const TOGGLE_THUMB_PRESS_EXPAND_W: f32 = 3.0;
+const TOGGLE_THUMB_PRESS_EXPAND_H: f32 = 0.8;
+
+/// Returns a neutral capsule track color that preserves contrast behind a theme-colored
+/// `thumb_color` across Light, Dark, and Infinite themes.
+fn neutral_contrast_track(thumb_color: Color32, t: &Tokens) -> Color32 {
+    if t.is_dark {
+        let dark_base = crate::motion::lerp_color(t.field_bg, t.border, 0.72);
+        let light_base = crate::motion::lerp_color(t.text, t.text_muted, 0.35);
+        if crate::theme::wcag_contrast(thumb_color, dark_base) >= 2.6 {
+            dark_base
+        } else {
+            light_base
+        }
+    } else {
+        let light_base = crate::motion::lerp_color(t.toolbar_bg, t.border, 0.58);
+        let dark_base = crate::motion::lerp_color(t.text, t.panel_bg, 0.16);
+        if crate::theme::wcag_contrast(thumb_color, light_base) >= 2.6 {
+            light_base
+        } else {
+            dark_base
+        }
+    }
+}
+
+/// Renders an animated boolean capsule toggle switch (`44x20`) with a theme-colored elongated
+/// thumb when ON, borderless neutral contrast pill track, and soft elevation shadow.
 pub fn toggle_switch(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
@@ -3377,7 +3410,8 @@ pub fn toggle_switch(
     } else {
         Sense::hover()
     };
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), sense);
+    let (rect, mut resp) =
+        ui.allocate_exact_size(Vec2::new(TOGGLE_SWITCH_WIDTH, TOGGLE_SWITCH_HEIGHT), sense);
     if interactive && resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -3405,44 +3439,84 @@ pub fn toggle_switch(
             let enabled_t = crate::motion::enabled_factor(ui.ctx(), base_id.with("en"), enabled);
             crate::motion::lerp_f32(0.55, 1.0, enabled_t)
         };
-        let rest_track_fill = crate::motion::lerp_color(t.field_bg, t.primary_btn_bg, anim_t);
+        let off_track = if t.is_dark {
+            crate::motion::lerp_color(t.field_bg, t.border, 0.72)
+        } else {
+            crate::motion::lerp_color(t.toolbar_bg, t.border, 0.58)
+        };
+        let on_track = neutral_contrast_track(t.primary_btn_bg, t);
+        let rest_track_fill = crate::motion::lerp_color(off_track, on_track, anim_t);
         let track_fill = if hover_t > 0.01 {
-            let hov_target = crate::motion::lerp_color(
-                t.border.gamma_multiply(0.35),
-                t.primary_btn_hover,
-                anim_t,
-            );
-            crate::motion::lerp_color(rest_track_fill, hov_target, hover_t * 0.45)
+            let hover_target = if t.is_dark { t.text_muted } else { t.border };
+            crate::motion::lerp_color(rest_track_fill, hover_target, hover_t * 0.25)
         } else {
             rest_track_fill
         }
         .gamma_multiply(alpha);
-        let rest_stroke = crate::motion::lerp_color(t.border, t.primary_btn_bg, anim_t);
-        let hover_stroke =
-            crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, hover_t * 0.45);
-        let track_stroke = crate::motion::lerp_color(rest_stroke, hover_stroke, hover_t * 0.45)
-            .gamma_multiply(alpha);
-        let knob_base = crate::motion::lerp_color(t.text_muted, t.primary_btn_fg, anim_t);
-        let knob_fill =
-            crate::motion::lerp_color(knob_base, t.text, (1.0 - anim_t) * hover_t * 0.35)
-                .gamma_multiply(alpha);
 
         let p = ui.painter();
+        let track_cr = CornerRadius::same((TOGGLE_SWITCH_HEIGHT * 0.5).round() as u8);
+        p.rect_filled(rect, track_cr, track_fill);
+
+        let thumb_w = TOGGLE_THUMB_WIDTH + press_t * TOGGLE_THUMB_PRESS_EXPAND_W;
+        let thumb_h = TOGGLE_THUMB_HEIGHT + press_t * TOGGLE_THUMB_PRESS_EXPAND_H;
+        let thumb_min_cx = rect.left() + TOGGLE_THUMB_PAD + TOGGLE_THUMB_WIDTH * 0.5;
+        let thumb_max_cx = rect.right() - TOGGLE_THUMB_PAD - TOGGLE_THUMB_WIDTH * 0.5;
+        let thumb_cx = egui::lerp(thumb_min_cx..=thumb_max_cx, anim_t);
+        let press_shift = if *on {
+            -press_t * (TOGGLE_THUMB_PRESS_EXPAND_W * 0.5)
+        } else {
+            press_t * (TOGGLE_THUMB_PRESS_EXPAND_W * 0.5)
+        };
+        let knob_rect = Rect::from_center_size(
+            pos2(thumb_cx + press_shift, rect.center().y),
+            Vec2::new(thumb_w, thumb_h),
+        );
+        let knob_cr = CornerRadius::same((TOGGLE_THUMB_HEIGHT * 0.5).round() as u8);
+
+        let base_shadow_a = if t.is_dark { 72.0 } else { 28.0 };
+        let shadow_a = (base_shadow_a * alpha * (1.0 + 0.25 * hover_t))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if shadow_a > 0 {
+            let shadow = egui::Shadow {
+                offset: [0, 1],
+                blur: if press_t > 0.05 { 5 } else { 4 },
+                spread: 0,
+                color: Color32::from_black_alpha(shadow_a),
+            };
+            p.add(egui::Shape::Rect(shadow.as_shape(knob_rect, knob_cr)));
+        }
+
+        let off_knob_fill = if t.is_dark { t.text } else { t.field_bg };
+        let on_knob_fill = if hover_t > 0.01 {
+            crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, hover_t * 0.65)
+        } else {
+            t.primary_btn_bg
+        };
+        let knob_fill =
+            crate::motion::lerp_color(off_knob_fill, on_knob_fill, anim_t).gamma_multiply(alpha);
+        let off_rim_a = if t.is_dark {
+            0.0
+        } else {
+            14.0 * alpha * (1.0 - anim_t)
+        };
+        let knob_stroke = if off_rim_a >= 1.0 {
+            let [r, g, b, _] = t.text.to_srgba_unmultiplied();
+            Stroke::new(
+                0.5,
+                Color32::from_rgba_unmultiplied(r, g, b, off_rim_a.round() as u8),
+            )
+        } else {
+            Stroke::NONE
+        };
         p.rect(
-            rect,
-            CornerRadius::same(10),
-            track_fill,
-            Stroke::new(1.0, track_stroke),
+            knob_rect,
+            knob_cr,
+            knob_fill,
+            knob_stroke,
             StrokeKind::Inside,
         );
-        let knob_x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), anim_t);
-        let knob_w = 14.0 + press_t * 3.0;
-        let knob_shift = if *on { -press_t * 1.5 } else { press_t * 1.5 };
-        let knob_rect = Rect::from_center_size(
-            pos2(knob_x + knob_shift, rect.center().y),
-            Vec2::new(knob_w, 14.0),
-        );
-        p.rect_filled(knob_rect, CornerRadius::same(7), knob_fill);
     }
 
     if interactive {
@@ -3450,6 +3524,148 @@ pub fn toggle_switch(
     } else {
         resp
     }
+}
+
+/// Visual configuration for [`paint_capsule_slider`].
+pub(crate) struct CapsuleSliderVisuals {
+    /// Outer borderless rounded track rectangle.
+    pub track_rect: Rect,
+    /// Horizontal center of the floating capsule thumb.
+    pub thumb_cx: f32,
+    /// Resting thumb width and height in logical points.
+    pub thumb_size: Vec2,
+    /// Optional thumb override; when `None`, uses `t.primary_btn_bg` blended toward `t.primary_btn_hover`.
+    pub thumb_color: Option<Color32>,
+    /// Whether the neutral progress track segment left of the thumb is painted.
+    pub show_fill: bool,
+    /// Whether the slider is enabled/interactive.
+    pub interactive: bool,
+    /// Combined hover/drag emphasis in `0.0..=1.0`.
+    pub active_t: f32,
+    /// Active drag/press emphasis in `0.0..=1.0`.
+    pub drag_t: f32,
+}
+
+/// Paints a borderless neutral pill slider track with a theme-colored pill capsule thumb matching
+/// [`toggle_switch`] and soft elevation shadow. Returns the painted thumb bounds.
+pub(crate) fn paint_capsule_slider(
+    painter: &egui::Painter,
+    vis: &CapsuleSliderVisuals,
+    t: &Tokens,
+) -> Rect {
+    if !vis.track_rect.is_positive()
+        || !vis.track_rect.left().is_finite()
+        || !vis.track_rect.right().is_finite()
+        || !vis.track_rect.top().is_finite()
+        || !vis.track_rect.bottom().is_finite()
+    {
+        return Rect::NOTHING;
+    }
+
+    let active_t = crate::motion::clamp01(vis.active_t);
+    let drag_t = crate::motion::clamp01(vis.drag_t);
+    let track_h = vis.track_rect.height().max(1.0);
+    let track_cr = CornerRadius::same((track_h * 0.5).round().clamp(1.0, 255.0) as u8);
+    let disabled_alpha = if vis.interactive { 1.0 } else { 0.55 };
+
+    let thumb_base = if !vis.interactive {
+        t.text_muted.gamma_multiply(0.55)
+    } else {
+        vis.thumb_color.unwrap_or_else(|| {
+            crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, active_t)
+        })
+    };
+    let unfilled_base = if vis.interactive {
+        neutral_contrast_track(thumb_base, t)
+    } else if t.is_dark {
+        crate::motion::lerp_color(t.field_bg, t.border, 0.72)
+    } else {
+        crate::motion::lerp_color(t.toolbar_bg, t.border, 0.58)
+    };
+    let progress_fill = if vis.interactive {
+        if t.is_dark {
+            crate::motion::lerp_color(thumb_base, t.panel_bg, 0.45)
+        } else {
+            crate::motion::lerp_color(thumb_base, t.field_bg, 0.42)
+        }
+    } else {
+        crate::motion::lerp_color(t.border, t.text_muted, 0.30)
+    };
+
+    painter.rect_filled(
+        vis.track_rect,
+        track_cr,
+        unfilled_base.gamma_multiply(disabled_alpha),
+    );
+
+    let thumb_cx = if vis.thumb_cx.is_finite() {
+        vis.thumb_cx
+            .clamp(vis.track_rect.left(), vis.track_rect.right())
+    } else {
+        vis.track_rect.left()
+    };
+    if vis.show_fill {
+        let fill_right = thumb_cx.clamp(vis.track_rect.left(), vis.track_rect.right());
+        if fill_right - vis.track_rect.left() >= 1.0 {
+            let fill_rect =
+                Rect::from_min_max(vis.track_rect.min, pos2(fill_right, vis.track_rect.max.y));
+            painter.rect_filled(
+                fill_rect,
+                track_cr,
+                progress_fill.gamma_multiply(disabled_alpha),
+            );
+        }
+    }
+
+    let base_w = if vis.thumb_size.x.is_finite() {
+        vis.thumb_size.x.max(8.0)
+    } else {
+        TOGGLE_THUMB_WIDTH
+    };
+    let base_h = if vis.thumb_size.y.is_finite() {
+        vis.thumb_size.y.max(8.0)
+    } else {
+        TOGGLE_THUMB_HEIGHT
+    };
+    let thumb_w = base_w + drag_t * TOGGLE_THUMB_PRESS_EXPAND_W;
+    let thumb_h = base_h + drag_t * TOGGLE_THUMB_PRESS_EXPAND_H;
+    let thumb_center = pos2(thumb_cx, vis.track_rect.center().y);
+    let thumb_rect = Rect::from_center_size(thumb_center, Vec2::new(thumb_w, thumb_h));
+    let thumb_cr = CornerRadius::same((thumb_h * 0.5).round().clamp(1.0, 255.0) as u8);
+
+    let base_shadow_a = if t.is_dark { 72.0 } else { 28.0 };
+    let shadow_a = (base_shadow_a * disabled_alpha * (1.0 + 0.25 * active_t))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    if shadow_a > 0 {
+        let shadow = egui::Shadow {
+            offset: [0, 1],
+            blur: if drag_t > 0.05 { 5 } else { 4 },
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_a),
+        };
+        painter.add(egui::Shape::Rect(shadow.as_shape(thumb_rect, thumb_cr)));
+    }
+
+    let thumb_fill = if !vis.interactive {
+        t.panel_bg.gamma_multiply(0.88)
+    } else {
+        thumb_base
+    };
+    let thumb_stroke = if !vis.interactive {
+        Stroke::new(1.0, t.border.gamma_multiply(0.75))
+    } else {
+        Stroke::NONE
+    };
+    painter.rect(
+        thumb_rect,
+        thumb_cr,
+        thumb_fill,
+        thumb_stroke,
+        StrokeKind::Inside,
+    );
+
+    thumb_rect
 }
 
 /// Renders a labeled settings row with a clickable label on the left and a right-aligned pill
@@ -3465,7 +3681,7 @@ pub fn toggle_switch_row_enabled(
 ) -> Response {
     let was_on = *on;
     let interactive = enabled && ui.is_enabled();
-    let switch_w = 36.0_f32;
+    let switch_w = TOGGLE_SWITCH_WIDTH;
     let gap = 8.0_f32;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -5515,23 +5731,219 @@ mod tests {
         }
 
         assert!(
-            rects.iter().any(|&(fill, stroke, r)| r == 10
-                && fill == t.primary_btn_bg
-                && stroke == t.primary_btn_bg),
-            "expected ON switch track to use primary_btn_bg {:?}, got {rects:?}",
+            rects
+                .iter()
+                .any(|&(fill, _, r)| r == 8 && fill == t.primary_btn_bg),
+            "expected ON switch capsule knob to use primary_btn_bg {:?}, got {rects:?}",
             t.primary_btn_bg
         );
         assert!(
-            rects
-                .iter()
-                .any(|&(fill, _, r)| r == 7 && fill == t.primary_btn_fg),
-            "expected ON switch knob to use primary_btn_fg {:?}, got {rects:?}",
-            t.primary_btn_fg
+            rects.iter().any(|&(fill, stroke, r)| r == 10
+                && stroke == Color32::TRANSPARENT
+                && fill != t.primary_btn_bg
+                && fill != t.accent
+                && crate::theme::wcag_contrast(t.primary_btn_bg, fill) >= 3.0),
+            "expected ON switch borderless track to use a neutral contrasting fill against {:?}, got {rects:?}",
+            t.primary_btn_bg
         );
         assert!(
-            !rects.iter().any(|&(fill, _, _)| fill == t.accent),
+            !rects
+                .iter()
+                .any(|&(fill, _, _)| fill == t.accent),
             "ON switch must not fall back to accent {:?} when primary_btn_bg is customized",
             t.accent
         );
+    }
+
+    #[test]
+    fn capsule_switch_and_slider_geometry_across_themes_and_hostile_inputs() {
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
+            let t = crate::theme::Tokens::for_theme(theme);
+            let ctx = egui::Context::default();
+            let mut on = false;
+            let mut switch_rect = Rect::NOTHING;
+            let out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 120.0))),
+                    time: Some(0.05),
+                    ..Default::default()
+                },
+                |ui| {
+                    switch_rect = toggle_switch(ui, ("cap_sw", theme), &mut on, true, &t).rect;
+                    let thumb = super::paint_capsule_slider(
+                        ui.painter(),
+                        &super::CapsuleSliderVisuals {
+                            track_rect: Rect::from_min_size(pos2(12.0, 60.0), Vec2::new(140.0, 8.0)),
+                            thumb_cx: 82.0,
+                            thumb_size: Vec2::new(
+                                super::TOGGLE_THUMB_WIDTH,
+                                super::TOGGLE_THUMB_HEIGHT,
+                            ),
+                            thumb_color: None,
+                            show_fill: true,
+                            interactive: true,
+                            active_t: 0.4,
+                            drag_t: 0.8,
+                        },
+                        &t,
+                    );
+                    assert!(thumb.width() > thumb.height());
+                    assert!(thumb.height() > super::TOGGLE_THUMB_HEIGHT);
+
+                    let hostile = super::paint_capsule_slider(
+                        ui.painter(),
+                        &super::CapsuleSliderVisuals {
+                            track_rect: Rect::from_min_size(pos2(12.0, 90.0), Vec2::new(120.0, 8.0)),
+                            thumb_cx: f32::NAN,
+                            thumb_size: Vec2::new(f32::INFINITY, f32::NAN),
+                            thumb_color: None,
+                            show_fill: true,
+                            interactive: false,
+                            active_t: f32::NAN,
+                            drag_t: f32::INFINITY,
+                        },
+                        &t,
+                    );
+                    assert!(hostile.is_finite());
+                },
+            );
+            assert!(!out.shapes.is_empty());
+            fn collect_slider_thumbs(shape: &egui::Shape, out: &mut Vec<(Color32, Color32, u8)>) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if rs.blur_width == 0.0
+                            && rs.corner_radius.nw >= 8
+                            && rs.rect.top() >= 45.0
+                            && rs.rect.bottom() <= 80.0 =>
+                    {
+                        out.push((rs.fill, rs.stroke.color, rs.corner_radius.nw));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect_slider_thumbs(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut slider_thumbs = Vec::new();
+            for clipped in &out.shapes {
+                collect_slider_thumbs(&clipped.shape, &mut slider_thumbs);
+            }
+            assert!(
+                slider_thumbs
+                    .iter()
+                    .any(|&(_, stroke, r)| r >= 8 && stroke == Color32::TRANSPARENT),
+                "expected crisp borderless pill slider thumb matching toggle_switch, got {slider_thumbs:?}"
+            );
+            assert!(
+                !out.shapes
+                    .iter()
+                    .any(|c| matches!(c.shape, egui::Shape::Circle(_))),
+                "capsule slider thumb must not render a center dot"
+            );
+            out.drop_without_applying_deltas();
+            assert!((switch_rect.width() - super::TOGGLE_SWITCH_WIDTH).abs() < 0.01);
+            assert!((switch_rect.height() - super::TOGGLE_SWITCH_HEIGHT).abs() < 0.01);
+
+            let inf = crate::theme::Tokens::for_theme_with_infinite(
+                theme,
+                papercraft_doc::InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(papercraft_color::Color::from_rgba8(0xB4, 0x3C, 0x78, 0xFF)),
+                    tint_intensity: 85.0,
+                    ..papercraft_doc::InfiniteThemeConfig::default()
+                },
+            );
+            let inf_out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 120.0))),
+                    time: Some(0.10),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = super::paint_capsule_slider(
+                        ui.painter(),
+                        &super::CapsuleSliderVisuals {
+                            track_rect: Rect::from_min_size(pos2(12.0, 60.0), Vec2::new(140.0, 8.0)),
+                            thumb_cx: 82.0,
+                            thumb_size: Vec2::new(
+                                super::TOGGLE_THUMB_WIDTH,
+                                super::TOGGLE_THUMB_HEIGHT,
+                            ),
+                            thumb_color: None,
+                            show_fill: true,
+                            interactive: true,
+                            active_t: 0.0,
+                            drag_t: 0.0,
+                        },
+                        &inf,
+                    );
+                },
+            );
+            let mut inf_thumbs = Vec::new();
+            let mut inf_progress = Vec::new();
+            fn collect_progress_fills(shape: &egui::Shape, out: &mut Vec<Color32>) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if rs.blur_width == 0.0
+                            && (rs.rect.height() - 8.0).abs() <= 0.5
+                            && rs.rect.width() < 120.0
+                            && rs.rect.top() >= 55.0
+                            && rs.rect.bottom() <= 72.0 =>
+                    {
+                        out.push(rs.fill);
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect_progress_fills(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &inf_out.shapes {
+                collect_slider_thumbs(&clipped.shape, &mut inf_thumbs);
+                collect_progress_fills(&clipped.shape, &mut inf_progress);
+            }
+            inf_out.drop_without_applying_deltas();
+            assert!(
+                inf_thumbs
+                    .iter()
+                    .any(|&(fill, _, _)| fill == inf.primary_btn_bg && fill != t.primary_btn_bg),
+                "expected Infinite theme slider thumb to use {:?}, got {inf_thumbs:?}",
+                inf.primary_btn_bg
+            );
+            let expected_progress = if inf.is_dark {
+                crate::motion::lerp_color(inf.primary_btn_bg, inf.panel_bg, 0.45)
+            } else {
+                crate::motion::lerp_color(inf.primary_btn_bg, inf.field_bg, 0.42)
+            };
+            assert!(
+                inf_progress.contains(&expected_progress),
+                "expected filled slider track to match tinted thumb {:?}, got {inf_progress:?}",
+                expected_progress
+            );
+            let thumb_lum = papercraft_color::relative_luminance(crate::theme::to_doc_color(
+                inf.primary_btn_bg,
+            ));
+            let prog_lum = papercraft_color::relative_luminance(crate::theme::to_doc_color(
+                expected_progress,
+            ));
+            if inf.is_dark {
+                assert!(
+                    prog_lum < thumb_lum,
+                    "dark theme filled track ({prog_lum}) must be darker than thumb ({thumb_lum})"
+                );
+            } else {
+                assert!(
+                    prog_lum > thumb_lum,
+                    "light theme filled track ({prog_lum}) must be lighter than thumb ({thumb_lum})"
+                );
+            }
+        }
     }
 }

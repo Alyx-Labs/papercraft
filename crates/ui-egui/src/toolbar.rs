@@ -58,9 +58,9 @@ const MOBILE_TOOL_DOCK_OUTER_PAD_X: f32 = 8.0;
 const RULER_ANGLE_CONTROL_WIDTH: f32 = 62.0;
 const SHAPE_CURVE_CONTROL_WIDTH: f32 = 84.0;
 const PATH_SIZE_SLIDER_WIDTH: f32 = 126.0;
-const PATH_SIZE_TRACK_HEIGHT: f32 = 14.0;
-const PATH_SIZE_THUMB_RADIUS: f32 = 8.8;
-const PATH_SIZE_THUMB_HOVER_RADIUS: f32 = 9.8;
+const PATH_SIZE_TRACK_HEIGHT: f32 = 8.0;
+const PATH_SIZE_THUMB_WIDTH: f32 = crate::icons::TOGGLE_THUMB_WIDTH;
+const PATH_SIZE_THUMB_HEIGHT: f32 = crate::icons::TOGGLE_THUMB_HEIGHT;
 const CONTEXT_TRAY_SETTLE_OFFSET_Y: f32 = 8.0;
 const COLOR_DOCK_OUTER_MARGIN: f32 = 12.0;
 const COLOR_DOCK_TRAY_GAP: f32 = 8.0;
@@ -712,60 +712,20 @@ fn paint_path_size_slider(
         return thumb_center;
     }
 
-    let cap_pad = PATH_SIZE_TRACK_HEIGHT * 0.5;
-    let track_bg = t.slider_track_bg();
-    let fill_color = crate::motion::lerp_color(t.accent, t.accent_hover, active_t);
-    let track_border = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.65), active_t);
-
-    let p = ui.painter();
-    let track_cr = CornerRadius::same(7);
-    p.rect_filled(track_rect, track_cr, track_bg);
-    let fill_right = (thumb_cx + cap_pad).clamp(
-        (track_rect.left() + PATH_SIZE_TRACK_HEIGHT).min(track_rect.right()),
-        track_rect.right(),
+    let _ = crate::icons::paint_capsule_slider(
+        ui.painter(),
+        &crate::icons::CapsuleSliderVisuals {
+            track_rect,
+            thumb_cx,
+            thumb_size: Vec2::new(PATH_SIZE_THUMB_WIDTH, PATH_SIZE_THUMB_HEIGHT),
+            thumb_color: None,
+            show_fill: true,
+            interactive: true,
+            active_t,
+            drag_t,
+        },
+        t,
     );
-    let fill_rect =
-        egui::Rect::from_min_max(track_rect.min, egui::pos2(fill_right, track_rect.max.y));
-    p.rect_filled(fill_rect, track_cr, fill_color);
-    p.rect_stroke(
-        track_rect,
-        track_cr,
-        Stroke::new(1.0, track_border),
-        StrokeKind::Inside,
-    );
-
-    let thumb_r = crate::motion::lerp_f32(
-        PATH_SIZE_THUMB_RADIUS,
-        PATH_SIZE_THUMB_HOVER_RADIUS,
-        active_t,
-    );
-    if active_t > 0.01 {
-        p.circle_filled(
-            thumb_center,
-            thumb_r + 2.5 * active_t,
-            t.accent.gamma_multiply(0.18 * active_t),
-        );
-    }
-    p.circle(
-        thumb_center,
-        thumb_r,
-        t.field_bg,
-        Stroke::new(2.5, fill_color),
-    );
-    let clean_c = spec.display_color.sanitized();
-    let core_color = if clean_c.a <= 0.01 {
-        t.text_muted
-    } else if clean_c.a < 0.25 {
-        to_color32(clean_c.with_alpha(0.25))
-    } else {
-        let ink_c32 = to_color32(clean_c);
-        if color_contrast_dist(ink_c32, t.field_bg) > 0.16 {
-            ink_c32
-        } else {
-            fill_color
-        }
-    };
-    p.circle_filled(thumb_center, 3.0, core_color);
     thumb_center
 }
 
@@ -782,17 +742,17 @@ fn draw_path_size_slider(
     );
     let track_rect = egui::Rect::from_min_max(
         egui::pos2(
-            rect.left() + 5.0,
+            rect.left() + 2.0,
             rect.center().y - PATH_SIZE_TRACK_HEIGHT * 0.5,
         ),
         egui::pos2(
-            rect.right() - 3.0,
+            rect.right() - 2.0,
             rect.center().y + PATH_SIZE_TRACK_HEIGHT * 0.5,
         ),
     );
-    let cap_pad = PATH_SIZE_TRACK_HEIGHT * 0.5;
-    let travel_min_x = track_rect.left() + cap_pad;
-    let travel_max_x = (track_rect.right() - cap_pad).max(travel_min_x + 1.0);
+    let thumb_half_w = PATH_SIZE_THUMB_WIDTH * 0.5;
+    let travel_min_x = track_rect.left() + thumb_half_w;
+    let travel_max_x = (track_rect.right() - thumb_half_w).max(travel_min_x + 1.0);
     let travel_w = (travel_max_x - travel_min_x).max(1.0);
 
     let drag_id = ui.make_persistent_id(id_salt);
@@ -12868,9 +12828,9 @@ const SMOOTHING_QUICK_LEVELS: [(&str, f32, &str); 4] = [
     ),
 ];
 
-const SMOOTHING_TRACK_H: f32 = 12.0;
-const SMOOTHING_THUMB_R: f32 = 7.2;
-const SMOOTHING_THUMB_HOVER_R: f32 = 8.2;
+const SMOOTHING_TRACK_H: f32 = 8.0;
+const SMOOTHING_THUMB_W: f32 = crate::icons::TOGGLE_THUMB_WIDTH;
+const SMOOTHING_THUMB_H: f32 = crate::icons::TOGGLE_THUMB_HEIGHT;
 
 #[derive(Clone, Copy, Default)]
 struct SmoothingSliderDragState {
@@ -13054,15 +13014,15 @@ fn draw_smoothing_strength_slider(
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(width.max(80.0), 26.0), Sense::click_and_drag());
     let track_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 4.0, rect.center().y - SMOOTHING_TRACK_H * 0.5),
+        egui::pos2(rect.left() + 2.0, rect.center().y - SMOOTHING_TRACK_H * 0.5),
         egui::pos2(
-            rect.right() - 4.0,
+            rect.right() - 2.0,
             rect.center().y + SMOOTHING_TRACK_H * 0.5,
         ),
     );
-    let cap_pad = SMOOTHING_TRACK_H * 0.5;
-    let travel_min_x = track_rect.left() + cap_pad;
-    let travel_max_x = (track_rect.right() - cap_pad).max(travel_min_x + 1.0);
+    let thumb_half_w = SMOOTHING_THUMB_W * 0.5;
+    let travel_min_x = track_rect.left() + thumb_half_w;
+    let travel_max_x = (track_rect.right() - thumb_half_w).max(travel_min_x + 1.0);
     let travel_w = (travel_max_x - travel_min_x).max(1.0);
 
     let drag_id = ui.make_persistent_id(id_salt);
@@ -13096,52 +13056,20 @@ fn draw_smoothing_strength_slider(
     let thumb_cx = travel_min_x + anim_frac * travel_w;
     let thumb_center = egui::pos2(thumb_cx, track_rect.center().y);
     if ui.is_rect_visible(track_rect) {
-        let track_bg = if t.is_dark {
-            t.panel_bg
-        } else {
-            t.slider_track_bg()
-        };
-        let fill_color = if display_val <= SmoothingConfig::SMOOTHING_OFF_EPSILON {
-            t.text_muted
-        } else {
-            crate::motion::lerp_color(t.accent, t.accent_hover, active_t)
-        };
-        let track_border =
-            crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.65), active_t);
-        let p = ui.painter();
-        let cr = CornerRadius::same(6);
-        p.rect_filled(track_rect, cr, track_bg);
-        if display_val > SmoothingConfig::SMOOTHING_OFF_EPSILON {
-            let fill_right = (thumb_cx + cap_pad).clamp(
-                (track_rect.left() + SMOOTHING_TRACK_H).min(track_rect.right()),
-                track_rect.right(),
-            );
-            p.rect_filled(
-                egui::Rect::from_min_max(track_rect.min, egui::pos2(fill_right, track_rect.max.y)),
-                cr,
-                fill_color,
-            );
-        }
-        p.rect_stroke(
-            track_rect,
-            cr,
-            Stroke::new(1.0, track_border),
-            StrokeKind::Inside,
-        );
-
-        let thumb_r = crate::motion::lerp_f32(SMOOTHING_THUMB_R, SMOOTHING_THUMB_HOVER_R, active_t);
-        if active_t > 0.01 {
-            p.circle_filled(
-                thumb_center,
-                thumb_r + 2.5 * active_t,
-                t.accent.gamma_multiply(0.18 * active_t),
-            );
-        }
-        p.circle(
-            thumb_center,
-            thumb_r,
-            t.field_bg,
-            Stroke::new(2.2, fill_color),
+        let show_fill = display_val > SmoothingConfig::SMOOTHING_OFF_EPSILON;
+        let _ = crate::icons::paint_capsule_slider(
+            ui.painter(),
+            &crate::icons::CapsuleSliderVisuals {
+                track_rect,
+                thumb_cx,
+                thumb_size: Vec2::new(SMOOTHING_THUMB_W, SMOOTHING_THUMB_H),
+                thumb_color: None,
+                show_fill,
+                interactive: true,
+                active_t,
+                drag_t,
+            },
+            t,
         );
     }
 
@@ -25400,11 +25328,14 @@ mod tests {
         ) -> Option<f32> {
             fn visit(shape: &egui::Shape, area: egui::Rect) -> Option<f32> {
                 match shape {
-                    egui::Shape::Circle(c)
-                        if area.contains(c.center)
-                            && (c.radius - PATH_SIZE_THUMB_RADIUS).abs() <= 2.0 =>
+                    egui::Shape::Rect(rs)
+                        if rs.blur_width == 0.0
+                            && rs.corner_radius.nw >= 8
+                            && area.contains(rs.rect.center())
+                            && (rs.rect.width() - PATH_SIZE_THUMB_WIDTH).abs() <= 4.0
+                            && (rs.rect.height() - PATH_SIZE_THUMB_HEIGHT).abs() <= 2.0 =>
                     {
-                        Some(c.center.x)
+                        Some(rs.rect.center().x)
                     }
                     egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, area)),
                     _ => None,

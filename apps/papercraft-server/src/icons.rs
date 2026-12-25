@@ -795,7 +795,18 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
     }
 }
 
-/// Renders an animated boolean pill toggle switch (`36x20`) styled with active theme tokens.
+/// Outer width (in logical points) of the capsule boolean toggle switch.
+pub const TOGGLE_SWITCH_WIDTH: f32 = 44.0;
+/// Outer height (in logical points) of the capsule boolean toggle switch.
+pub const TOGGLE_SWITCH_HEIGHT: f32 = 20.0;
+const TOGGLE_THUMB_PAD: f32 = 2.0;
+const TOGGLE_THUMB_WIDTH: f32 = 24.0;
+const TOGGLE_THUMB_HEIGHT: f32 = 16.0;
+const TOGGLE_THUMB_PRESS_EXPAND_W: f32 = 3.0;
+const TOGGLE_THUMB_PRESS_EXPAND_H: f32 = 0.8;
+
+/// Renders an animated boolean capsule toggle switch (`44x20`) with a wide elongated thumb,
+/// borderless pill track, and soft elevation shadow styled with active theme tokens.
 pub fn toggle_switch(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
@@ -809,7 +820,8 @@ pub fn toggle_switch(
     } else {
         Sense::hover()
     };
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), sense);
+    let (rect, mut resp) =
+        ui.allocate_exact_size(Vec2::new(TOGGLE_SWITCH_WIDTH, TOGGLE_SWITCH_HEIGHT), sense);
     if interactive && resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -832,43 +844,81 @@ pub fn toggle_switch(
             let enabled_t = crate::theme::enabled_factor(ui.ctx(), base_id.with("en"), enabled);
             lerp_f32(0.55, 1.0, enabled_t)
         };
-        let rest_track_fill = lerp_color(t.field_bg, t.accent, anim_t);
-        let track_fill = if hov_t > 0.01 {
-            let hov_target = lerp_color(t.border.gamma_multiply(0.35), t.accent_hover, anim_t);
-            lerp_color(rest_track_fill, hov_target, hov_t * 0.45)
+        let base_track = if t.is_dark {
+            lerp_color(t.field_bg, t.border, 0.72)
         } else {
-            rest_track_fill
+            lerp_color(t.toolbar_bg, t.border, 0.58)
+        };
+        let track_fill = if hov_t > 0.01 {
+            let hover_target = if t.is_dark { t.text_muted } else { t.border };
+            lerp_color(base_track, hover_target, hov_t * 0.25)
+        } else {
+            base_track
         }
-        .gamma_multiply(alpha);
-        let track_stroke = lerp_color(
-            lerp_color(t.border, t.accent, anim_t),
-            t.accent,
-            hov_t * 0.45,
-        )
-        .gamma_multiply(alpha);
-        let knob_fill = lerp_color(
-            lerp_color(t.text_muted, t.on_accent, anim_t),
-            t.text,
-            (1.0 - anim_t) * hov_t * 0.35,
-        )
         .gamma_multiply(alpha);
 
         let p = ui.painter();
+        let track_cr = CornerRadius::same((TOGGLE_SWITCH_HEIGHT * 0.5).round() as u8);
+        p.rect_filled(rect, track_cr, track_fill);
+
+        let thumb_w = TOGGLE_THUMB_WIDTH + press_t * TOGGLE_THUMB_PRESS_EXPAND_W;
+        let thumb_h = TOGGLE_THUMB_HEIGHT + press_t * TOGGLE_THUMB_PRESS_EXPAND_H;
+        let thumb_min_cx = rect.left() + TOGGLE_THUMB_PAD + TOGGLE_THUMB_WIDTH * 0.5;
+        let thumb_max_cx = rect.right() - TOGGLE_THUMB_PAD - TOGGLE_THUMB_WIDTH * 0.5;
+        let thumb_cx = egui::lerp(thumb_min_cx..=thumb_max_cx, anim_t);
+        let press_shift = if *on {
+            -press_t * (TOGGLE_THUMB_PRESS_EXPAND_W * 0.5)
+        } else {
+            press_t * (TOGGLE_THUMB_PRESS_EXPAND_W * 0.5)
+        };
+        let knob_rect = Rect::from_center_size(
+            pos2(thumb_cx + press_shift, rect.center().y),
+            Vec2::new(thumb_w, thumb_h),
+        );
+        let knob_cr = CornerRadius::same((TOGGLE_THUMB_HEIGHT * 0.5).round() as u8);
+
+        let base_shadow_a = if t.is_dark { 72.0 } else { 28.0 };
+        let shadow_a = (base_shadow_a * alpha * (1.0 + 0.25 * hov_t))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if shadow_a > 0 {
+            let shadow = egui::Shadow {
+                offset: [0, 1],
+                blur: if press_t > 0.05 { 5 } else { 4 },
+                spread: 0,
+                color: Color32::from_black_alpha(shadow_a),
+            };
+            p.add(egui::Shape::Rect(shadow.as_shape(knob_rect, knob_cr)));
+        }
+
+        let off_knob_fill = if t.is_dark { t.text } else { t.field_bg };
+        let on_knob_fill = if hov_t > 0.01 {
+            lerp_color(t.accent, t.accent_hover, hov_t * 0.65)
+        } else {
+            t.accent
+        };
+        let knob_fill = lerp_color(off_knob_fill, on_knob_fill, anim_t).gamma_multiply(alpha);
+        let off_rim_a = if t.is_dark {
+            0.0
+        } else {
+            14.0 * alpha * (1.0 - anim_t)
+        };
+        let knob_stroke = if off_rim_a >= 1.0 {
+            let [r, g, b, _] = t.text.to_srgba_unmultiplied();
+            Stroke::new(
+                0.5,
+                Color32::from_rgba_unmultiplied(r, g, b, off_rim_a.round() as u8),
+            )
+        } else {
+            Stroke::NONE
+        };
         p.rect(
-            rect,
-            CornerRadius::same(10),
-            track_fill,
-            Stroke::new(1.0, track_stroke),
+            knob_rect,
+            knob_cr,
+            knob_fill,
+            knob_stroke,
             StrokeKind::Inside,
         );
-        let knob_x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), anim_t);
-        let knob_w = 14.0 + press_t * 3.0;
-        let knob_shift = if *on { -press_t * 1.5 } else { press_t * 1.5 };
-        let knob_rect = Rect::from_center_size(
-            pos2(knob_x + knob_shift, rect.center().y),
-            Vec2::new(knob_w, 14.0),
-        );
-        p.rect_filled(knob_rect, CornerRadius::same(7), knob_fill);
     }
 
     if interactive {
@@ -891,7 +941,7 @@ pub fn toggle_switch_row_enabled(
 ) -> egui::Response {
     let was_on = *on;
     let interactive = enabled && ui.is_enabled();
-    let switch_w = 36.0_f32;
+    let switch_w = TOGGLE_SWITCH_WIDTH;
     let gap = 8.0_f32;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;

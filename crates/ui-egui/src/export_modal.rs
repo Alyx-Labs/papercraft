@@ -1362,7 +1362,7 @@ fn draw_separate_files_grid_row(
     page_count: usize,
     t: &Tokens,
 ) {
-    const SWITCH_COL_W: f32 = 36.0;
+    const SWITCH_COL_W: f32 = crate::icons::TOGGLE_SWITCH_WIDTH;
     const OPTION_COL_GAP: f32 = 16.0;
 
     let scope_supported = is_document_section_option(option);
@@ -2591,8 +2591,12 @@ mod tests {
                 egui::epaint::Shape::Rect(rect_shape) => {
                     let r = rect_shape.rect;
                     if rect_shape.corner_radius.nw >= 9
-                        && (34.0..=38.0).contains(&r.width())
-                        && (18.0..=22.0).contains(&r.height())
+                        && ((crate::icons::TOGGLE_SWITCH_WIDTH - 2.0)
+                            ..=(crate::icons::TOGGLE_SWITCH_WIDTH + 2.0))
+                            .contains(&r.width())
+                        && ((crate::icons::TOGGLE_SWITCH_HEIGHT - 2.0)
+                            ..=(crate::icons::TOGGLE_SWITCH_HEIGHT + 2.0))
+                            .contains(&r.height())
                         && r.top() >= min_y
                     {
                         Some(r)

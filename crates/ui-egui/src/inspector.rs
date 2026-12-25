@@ -217,9 +217,9 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
 const POINTER_TILE_CORNER_RADIUS: u8 = 10;
 const POINTER_TILE_BORDER_WIDTH: f32 = 1.0;
 const POINTER_TILE_STROKE_PAD: i8 = 1;
-const POINTER_SLIDER_TRACK_H: f32 = 6.0;
-const POINTER_SLIDER_THUMB_R: f32 = 6.5;
-const POINTER_SLIDER_THUMB_HOVER_R: f32 = 7.5;
+const POINTER_SLIDER_TRACK_H: f32 = 8.0;
+const POINTER_SLIDER_THUMB_W: f32 = crate::icons::TOGGLE_THUMB_WIDTH;
+const POINTER_SLIDER_THUMB_H: f32 = crate::icons::TOGGLE_THUMB_HEIGHT;
 
 fn pointer_preview_scale(scale: f32) -> f32 {
     let clean = UserStudioConfig::sanitize_pen_pointer_scale(scale);
@@ -248,20 +248,20 @@ fn draw_pointer_size_slider(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), sense);
     let track_rect = Rect::from_min_max(
         pos2(
-            rect.left() + 5.0,
+            rect.left() + 2.0,
             rect.center().y - POINTER_SLIDER_TRACK_H * 0.5,
         ),
         pos2(
-            rect.right() - 5.0,
+            rect.right() - 2.0,
             rect.center().y + POINTER_SLIDER_TRACK_H * 0.5,
         ),
     );
-    let cap_pad = POINTER_SLIDER_TRACK_H * 0.5;
-    let travel_min_x = track_rect.left() + cap_pad;
-    let travel_max_x = (track_rect.right() - cap_pad).max(travel_min_x + 1.0);
+    let thumb_half_w = POINTER_SLIDER_THUMB_W * 0.5;
+    let travel_min_x = track_rect.left() + thumb_half_w;
+    let travel_max_x = (track_rect.right() - thumb_half_w).max(travel_min_x + 1.0);
     let travel_w = (travel_max_x - travel_min_x).max(1.0);
 
     let slider_id = ui.make_persistent_id(id_salt);
@@ -309,59 +309,20 @@ fn draw_pointer_size_slider(
         .clamp(0.0, 1.0);
 
     let thumb_cx = travel_min_x + anim_frac * travel_w;
-    let thumb_center = pos2(thumb_cx, track_rect.center().y);
     if ui.is_rect_visible(track_rect) {
-        let track_bg = if t.is_dark {
-            t.panel_bg
-        } else {
-            t.slider_track_bg()
-        };
-        let fill_color = if interactive {
-            crate::motion::lerp_color(t.accent, t.accent_hover, active_t)
-        } else {
-            t.text_muted.gamma_multiply(0.45)
-        };
-        let track_border = if interactive {
-            crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.65), active_t)
-        } else {
-            t.border.gamma_multiply(0.7)
-        };
-        let p = ui.painter();
-        let cr = CornerRadius::same(6);
-        p.rect_filled(track_rect, cr, track_bg);
-        let fill_right = (thumb_cx + cap_pad).clamp(
-            (track_rect.left() + POINTER_SLIDER_TRACK_H).min(track_rect.right()),
-            track_rect.right(),
-        );
-        p.rect_filled(
-            Rect::from_min_max(track_rect.min, pos2(fill_right, track_rect.max.y)),
-            cr,
-            fill_color,
-        );
-        p.rect_stroke(
-            track_rect,
-            cr,
-            Stroke::new(1.0, track_border),
-            StrokeKind::Inside,
-        );
-
-        let thumb_r = crate::motion::lerp_f32(
-            POINTER_SLIDER_THUMB_R,
-            POINTER_SLIDER_THUMB_HOVER_R,
-            active_t,
-        );
-        if active_t > 0.01 {
-            p.circle_filled(
-                thumb_center,
-                thumb_r + 2.5 * active_t,
-                t.accent.gamma_multiply(0.18 * active_t),
-            );
-        }
-        p.circle(
-            thumb_center,
-            thumb_r,
-            if interactive { t.field_bg } else { t.panel_bg },
-            Stroke::new(2.0, fill_color),
+        let _ = crate::icons::paint_capsule_slider(
+            ui.painter(),
+            &crate::icons::CapsuleSliderVisuals {
+                track_rect,
+                thumb_cx,
+                thumb_size: Vec2::new(POINTER_SLIDER_THUMB_W, POINTER_SLIDER_THUMB_H),
+                thumb_color: None,
+                show_fill: true,
+                interactive,
+                active_t,
+                drag_t,
+            },
+            t,
         );
     }
 
