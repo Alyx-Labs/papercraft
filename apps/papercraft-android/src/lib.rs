@@ -750,4 +750,107 @@ mod tests {
             }
         );
     }
+
+    fn jni_type_to_proguard(desc: &str) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        let bytes = desc.as_bytes();
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            let mut array_dims = 0usize;
+            while idx < bytes.len() && bytes[idx] == b'[' {
+                array_dims += 1;
+                idx += 1;
+            }
+            let base = match bytes.get(idx).copied() {
+                Some(b'Z') => {
+                    idx += 1;
+                    "boolean".to_string()
+                }
+                Some(b'B') => {
+                    idx += 1;
+                    "byte".to_string()
+                }
+                Some(b'I') => {
+                    idx += 1;
+                    "int".to_string()
+                }
+                Some(b'J') => {
+                    idx += 1;
+                    "long".to_string()
+                }
+                Some(b'F') => {
+                    idx += 1;
+                    "float".to_string()
+                }
+                Some(b'D') => {
+                    idx += 1;
+                    "double".to_string()
+                }
+                Some(b'V') => {
+                    idx += 1;
+                    "void".to_string()
+                }
+                Some(b'L') => {
+                    idx += 1;
+                    let start = idx;
+                    while idx < bytes.len() && bytes[idx] != b';' {
+                        idx += 1;
+                    }
+                    let cls = desc[start..idx].replace('/', ".");
+                    if idx < bytes.len() {
+                        idx += 1;
+                    }
+                    cls
+                }
+                other => {
+                    return Err(format!(
+                        "unexpected JNI descriptor byte: {other:?} in {desc}"
+                    ));
+                }
+            };
+            let suffix = "[]".repeat(array_dims);
+            out.push(format!("{base}{suffix}"));
+        }
+        Ok(out)
+    }
+
+    fn extract_quoted_after(haystack: &str, marker: &str) -> Option<String> {
+        let start = haystack.find(marker)? + marker.len();
+        let rest = &haystack[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    }
+
+    #[test]
+    fn proguard_keeps_every_main_activity_jni_method_called_from_rust() {
+        let proguard = include_str!("../android/app/proguard-rules.pro");
+        let rust_jni = include_str!("../../../crates/tablet/src/android.rs");
+
+        let mut checked = 0usize;
+        for chunk in rust_jni.split("env.call_method(").skip(1) {
+            let call_block = chunk.split(")?;").next().unwrap_or(chunk);
+            let name = extract_quoted_after(call_block, "jni_str!(\"").expect("jni method name");
+            let sig = extract_quoted_after(call_block, "jni_sig!(\"").expect("jni method sig");
+            let (params_raw, ret_raw) = sig
+                .strip_prefix('(')
+                .and_then(|s| s.split_once(')'))
+                .expect("valid JNI signature");
+            let params = jni_type_to_proguard(params_raw)
+                .expect("valid param descriptor")
+                .join(", ");
+            let ret = jni_type_to_proguard(ret_raw)
+                .expect("valid return descriptor")
+                .join("");
+            let expected_rule = format!("public {ret} {name}({params});");
+            assert!(
+                proguard.lines().any(|line| line.trim() == expected_rule),
+                "missing ProGuard keep rule in proguard-rules.pro: `{expected_rule}`"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 10,
+            "expected at least 10 JNI calls checked, found {checked}"
+        );
+    }
 }

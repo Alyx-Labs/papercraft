@@ -350,12 +350,34 @@ fn primary_tool_idx(tool: ToolbarTool) -> Option<usize> {
     }
 }
 
-fn visible_primary_tools(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
+pub(crate) const NUMBER_TOOL_KEYS: [(egui::Key, &str); 9] = [
+    (egui::Key::Num1, "1"),
+    (egui::Key::Num2, "2"),
+    (egui::Key::Num3, "3"),
+    (egui::Key::Num4, "4"),
+    (egui::Key::Num5, "5"),
+    (egui::Key::Num6, "6"),
+    (egui::Key::Num7, "7"),
+    (egui::Key::Num8, "8"),
+    (egui::Key::Num9, "9"),
+];
+
+pub(crate) fn visible_primary_tools(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
     let hidden = prefs.hidden_toolbar_tools_clean();
     prefs
         .ordered_primary_tools()
         .into_iter()
         .filter(|tool| tool.is_locked() || !hidden.contains(tool))
+        .collect()
+}
+
+/// Returns visible primary tools (excluding locked `Select`, which stays on `V`) in the user's
+/// configured toolbar order. Slot `i` binds to [`NUMBER_TOOL_KEYS`]`[i]`.
+pub(crate) fn visible_primary_number_tools(prefs: &UserStudioConfig) -> Vec<ToolbarTool> {
+    visible_primary_tools(prefs)
+        .into_iter()
+        .filter(|tool| !tool.is_locked())
+        .take(NUMBER_TOOL_KEYS.len())
         .collect()
 }
 
@@ -2075,41 +2097,65 @@ fn active_primary_tool_idx(app: &PaperCraftApp) -> Option<usize> {
     }
 }
 
-fn primary_tool_tips(read_only: bool) -> [String; 10] {
-    let pen_tip = |kind: PenKind, key: &str| {
-        tool_tip_text(
-            read_only,
-            &format!("{} (Shortcut: {key})\n{}", kind.label(), kind.description()),
-        )
+fn primary_tool_tips(visible: &[ToolbarTool], read_only: bool) -> [String; 10] {
+    let shortcut_for = |tool: ToolbarTool| -> Option<&'static str> {
+        visible
+            .iter()
+            .filter(|candidate| !candidate.is_locked())
+            .take(NUMBER_TOOL_KEYS.len())
+            .position(|&candidate| candidate == tool)
+            .and_then(|idx| NUMBER_TOOL_KEYS.get(idx).map(|(_, label)| *label))
     };
+    let format_header = |base: &str, key: Option<&'static str>| -> String {
+        match key {
+            Some(k) => format!("{base} (Shortcut: {k})"),
+            None => base.to_string(),
+        }
+    };
+    let pen_tip = |kind: PenKind, tool: ToolbarTool| {
+        let header = format_header(kind.label(), shortcut_for(tool));
+        tool_tip_text(read_only, &format!("{header}\n{}", kind.description()))
+    };
+    let laser_header = format_header("Laser Pointer", shortcut_for(ToolbarTool::LaserPointer));
     [
         tool_tip_text(
             read_only,
             "Select (Shortcut: V)\nSelect and move objects with rectangle or freeform lasso, resize, rotate, copy, or duplicate.",
         ),
-        pen_tip(PenKind::FountainPen, "1"),
-        pen_tip(PenKind::BallPen, "2"),
-        pen_tip(PenKind::BrushPen, "3"),
-        pen_tip(PenKind::Pencil, "6"),
-        pen_tip(PenKind::Highlighter, "4"),
+        pen_tip(PenKind::FountainPen, ToolbarTool::FountainPen),
+        pen_tip(PenKind::BallPen, ToolbarTool::BallPen),
+        pen_tip(PenKind::BrushPen, ToolbarTool::BrushPen),
+        pen_tip(PenKind::Pencil, ToolbarTool::Pencil),
+        pen_tip(PenKind::Highlighter, ToolbarTool::Highlighter),
         tool_tip_text(
             read_only,
-            "Eraser (Shortcut: 5)\nRemove whole strokes, slice paths, or filter to highlighter marks only.",
+            &format!(
+                "{}\nRemove whole strokes, slice paths, or filter to highlighter marks only.",
+                format_header("Eraser", shortcut_for(ToolbarTool::Eraser)),
+            ),
         ),
         if read_only {
-            "Laser Pointer (Shortcut: 7)\nTemporary fading spotlight or trail for presentations — works in Read-Only Mode (click again to return to drag-to-pan)."
-                .to_string()
+            format!(
+                "{laser_header}\nTemporary fading spotlight or trail for presentations — works in Read-Only Mode (click again to return to drag-to-pan)."
+            )
         } else {
-            "Laser Pointer (Shortcut: 7)\nTemporary fading spotlight or trail for presentations (never saved to the page)."
-                .to_string()
+            format!(
+                "{laser_header}\nTemporary fading spotlight or trail for presentations (never saved to the page)."
+            )
         },
         tool_tip_text(
             read_only,
-            "Text Box\nClick anywhere on the page to write formatted rich text, lists, links, LaTeX math, or chemistry formulas.",
+            &format!(
+                "{}\nClick anywhere on the page to write formatted rich text, lists, links, LaTeX math, or chemistry formulas.",
+                format_header("Text Box", shortcut_for(ToolbarTool::Text)),
+            ),
         ),
         tool_tip_text(
             read_only,
-            "Shapes\nDraw lines, rectangles, ellipses, triangles, arrows, or polygons with fill and dashed styles.",
+            &format!(
+                "{}\nDraw lines, rectangles, ellipses, triangles, arrows, or polygons with fill and dashed styles.",
+                format_header("Shapes", shortcut_for(ToolbarTool::Shapes)),
+            ),
         ),
     ]
 }
@@ -2155,6 +2201,7 @@ fn apply_primary_tool_click(app: &mut PaperCraftApp, idx: usize) {
             app.view.text_link_input.clear();
             app.view.smoothing_popover_open = false;
             app.view.snap_popover_open = false;
+            app.view.toolbar_overflow_popover_open = false;
             clear_ruler_drag(app);
             app.view.shape_drag_start = None;
             app.view.shape_drag_end = None;
@@ -2213,7 +2260,7 @@ fn primary_tool_dynamic_color(app: &PaperCraftApp, idx: usize) -> Option<Color32
     }
 }
 
-fn is_toolbar_tool_active(app: &PaperCraftApp, tool: ToolbarTool) -> bool {
+pub(crate) fn is_toolbar_tool_active(app: &PaperCraftApp, tool: ToolbarTool) -> bool {
     match primary_tool_idx(tool) {
         Some(idx) => active_primary_tool_idx(app) == Some(idx),
         None => match tool {
@@ -2241,7 +2288,7 @@ fn hidden_tool_is_active(app: &PaperCraftApp) -> bool {
         .any(|tool| is_toolbar_tool_active(app, tool))
 }
 
-fn activate_toolbar_tool(app: &mut PaperCraftApp, tool: ToolbarTool) {
+pub(crate) fn activate_toolbar_tool(app: &mut PaperCraftApp, tool: ToolbarTool) {
     let read_only = app.session.is_read_only();
     if read_only && tool != ToolbarTool::LaserPointer {
         return;
@@ -2294,8 +2341,8 @@ fn draw_primary_tool_switch(
 ) {
     let read_only = app.session.is_read_only();
     let active_idx = active_primary_tool_idx(app);
-    let tips = primary_tool_tips(read_only);
     let visible = visible_primary_tools(&app.session.prefs);
+    let tips = primary_tool_tips(&visible, read_only);
     let dividers = primary_dividers_for(&visible);
     let tools_enabled = !read_only;
 
@@ -26305,5 +26352,38 @@ mod tests {
         assert!(!app.view.shape_insert_mode);
         assert!(!app.view.shape_quick_tap_insert);
         assert!(!is_toolbar_tool_active(&app, ToolbarTool::ShapeTriangle));
+    }
+
+    #[test]
+    fn primary_tool_tips_reflect_custom_toolbar_order_and_hidden_tools() {
+        let mut prefs = UserStudioConfig::default();
+        let default_visible = visible_primary_tools(&prefs);
+        let default_tips = primary_tool_tips(&default_visible, false);
+        assert!(default_tips[1].starts_with("Fountain Pen (Shortcut: 1)"));
+        assert!(default_tips[4].starts_with("Pencil (Shortcut: 4)"));
+        assert!(default_tips[5].starts_with("Highlighter (Shortcut: 5)"));
+        assert!(default_tips[6].starts_with("Eraser (Shortcut: 6)"));
+        assert!(default_tips[7].starts_with("Laser Pointer (Shortcut: 7)"));
+        assert!(default_tips[8].starts_with("Text Box (Shortcut: 8)"));
+        assert!(default_tips[9].starts_with("Shapes (Shortcut: 9)"));
+
+        prefs.hidden_toolbar_tools = vec![ToolbarTool::FountainPen, ToolbarTool::BrushPen];
+        prefs.toolbar_tool_order = vec![
+            ToolbarTool::Select,
+            ToolbarTool::Eraser,
+            ToolbarTool::BallPen,
+            ToolbarTool::LaserPointer,
+            ToolbarTool::Pencil,
+            ToolbarTool::Highlighter,
+            ToolbarTool::Text,
+            ToolbarTool::Shapes,
+        ];
+        let custom_visible = visible_primary_tools(&prefs);
+        let custom_tips = primary_tool_tips(&custom_visible, false);
+        assert!(custom_tips[1].starts_with("Fountain Pen\n"));
+        assert!(custom_tips[6].starts_with("Eraser (Shortcut: 1)"));
+        assert!(custom_tips[2].starts_with("Ball Pen (Shortcut: 2)"));
+        assert!(custom_tips[7].starts_with("Laser Pointer (Shortcut: 3)"));
+        assert!(custom_tips[9].starts_with("Shapes (Shortcut: 7)"));
     }
 }

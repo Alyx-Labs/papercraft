@@ -900,8 +900,17 @@ pub fn poll_file_events() -> Vec<AndroidFileEvent> {
         .unwrap_or_default()
 }
 
+fn report_file_bridge_error(message: String) {
+    if let Ok(mut guard) = state_lock().lock() {
+        guard
+            .motion
+            .push_file_event(AndroidFileEvent::Error(message));
+    }
+    request_repaint();
+}
+
 pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str, allow_multiple: bool) {
-    let _ = with_activity(|env, activity| {
+    let called = with_activity(|env, activity| {
         let j_mimes = env.new_string(mime_types_csv)?;
         let j_exts = env.new_string(extensions_csv)?;
         env.call_method(
@@ -916,6 +925,9 @@ pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str, allow_mu
         )?;
         Ok(())
     });
+    if called.is_none() {
+        report_file_bridge_error("Failed to open Android file picker.".to_string());
+    }
 }
 
 pub fn open_image_picker() {

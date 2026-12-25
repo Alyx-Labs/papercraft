@@ -5448,18 +5448,26 @@ impl PaperCraftApp {
             return Some(KeyboardShortcutAction::DeleteSelection);
         }
 
-        let tool_keys = [
-            (egui::Key::Num1, "FountainPen"),
-            (egui::Key::Num2, "BallPen"),
-            (egui::Key::Num3, "BrushPen"),
-            (egui::Key::Num4, "Highlighter"),
-            (egui::Key::Num5, "Eraser"),
-            (egui::Key::Num6, "Pencil"),
-            (egui::Key::Num7, "LaserPointer"),
-        ];
-        for (key, tool) in tool_keys {
-            if i.key_pressed(key) {
-                return Some(KeyboardShortcutAction::SelectTool(tool));
+        if !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt {
+            let number_tools = toolbar::visible_primary_number_tools(&self.session.prefs);
+            for (idx, (key, _)) in toolbar::NUMBER_TOOL_KEYS.iter().enumerate() {
+                if i.key_pressed(*key)
+                    && !i.events.iter().any(|ev| {
+                        matches!(
+                            ev,
+                            egui::Event::Key {
+                                key: ev_key,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if ev_key == key
+                                && (modifiers.command || modifiers.ctrl || modifiers.alt)
+                        )
+                    })
+                    && let Some(&tool) = number_tools.get(idx)
+                {
+                    return Some(KeyboardShortcutAction::SelectTool(tool));
+                }
             }
         }
 
@@ -5551,41 +5559,14 @@ impl PaperCraftApp {
                 }
             }
             KeyboardShortcutAction::SelectTool(tool) => {
-                if !editor_read_only || tool == "LaserPointer" {
-                    let target_tool = if editor_read_only
-                        && tool == "LaserPointer"
-                        && self.session.active_tool == papercraft_engine::ToolKind::LaserPointer
-                    {
-                        if self.view.color_picker.is_laser_wildcard_mode() {
-                            self.view.color_picker.close();
-                        }
-                        tool_command_name(papercraft_engine::ToolKind::Pen(
-                            self.session.last_pen_kind,
-                        ))
-                    } else {
-                        tool
-                    };
-                    canvas::commit_pending_text(self);
-                    self.view.text_insert_mode = false;
-                    self.view.clear_selection();
-                    self.view.text_style_open = false;
-                    self.view.text_link_editor_open = false;
-                    self.view.text_link_draft = None;
-                    self.view.text_link_input.clear();
-                    self.view.shape_insert_mode = false;
-                    self.view.shape_quick_tap_insert = false;
-                    self.view.clear_shape_drag();
-                    self.view.smoothing_popover_open = false;
+                if !editor_read_only || tool == papercraft_doc::ToolbarTool::LaserPointer {
                     self.view.font_popover_open = false;
                     self.view.font_browser_open = false;
                     self.view.elements_popover_open = false;
-                    self.view.snap_popover_open = false;
                     self.view.toolbar_overflow_popover_open = false;
                     color_picker::commit_palette_name_draft(self);
                     self.view.color_picker.close();
-                    let _ = self
-                        .session
-                        .execute("tool.select", &json!({ "tool": target_tool }));
+                    toolbar::activate_toolbar_tool(self, tool);
                 }
             }
             KeyboardShortcutAction::AdjustPenSize(delta) => {
@@ -5670,7 +5651,7 @@ enum KeyboardShortcutAction {
         cut: bool,
     },
     DeleteSelection,
-    SelectTool(&'static str),
+    SelectTool(papercraft_doc::ToolbarTool),
     AdjustPenSize(f32),
     ToggleInspector,
     TogglePagesSidebar,
@@ -15825,5 +15806,239 @@ mod tests {
             save_active_notebook_camera(&mut app);
         }
         assert!(app.view.notebook_cameras.len() <= MAX_NOTEBOOK_CAMERAS);
+    }
+
+    fn send_editor_key(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: f64,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(time),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.show_ui(ui))
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn number_key_tool_shortcuts_follow_custom_toolbar_visibility_and_order() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+
+        let none = egui::Modifiers::NONE;
+        // Default toolbar order matches keys 1..=9 after Select (V).
+        let default_cases = [
+            (
+                egui::Key::Num4,
+                papercraft_engine::ToolKind::Pen(PenKind::Pencil),
+            ),
+            (
+                egui::Key::Num5,
+                papercraft_engine::ToolKind::Pen(PenKind::Highlighter),
+            ),
+            (egui::Key::Num6, papercraft_engine::ToolKind::Eraser),
+            (egui::Key::Num7, papercraft_engine::ToolKind::LaserPointer),
+        ];
+        let mut t = 0.016;
+        for (key, expected) in default_cases {
+            send_editor_key(&ctx, &mut app, t, key, none);
+            assert_eq!(app.session.active_tool, expected, "key {key:?}");
+            t += 0.016;
+        }
+
+        // Keys 8 and 9 toggle Text Box and Shapes on the default toolbar.
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num8, none);
+        assert!(app.view.text_insert_mode);
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num8, none);
+        assert!(!app.view.text_insert_mode);
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num9, none);
+        assert!(app.view.shape_insert_mode);
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num9, none);
+        assert!(!app.view.shape_insert_mode);
+        t += 0.016;
+
+        // Hide FountainPen and BrushPen, and reorder Eraser first + Shapes second.
+        app.session
+            .execute(
+                "theme.set",
+                &json!({
+                    "hidden_toolbar_tools": ["FountainPen", "BrushPen"],
+                    "toolbar_tool_order": [
+                        "Select",
+                        "Eraser",
+                        "Shapes",
+                        "BallPen",
+                        "Pencil",
+                        "Highlighter",
+                        "LaserPointer",
+                        "Text"
+                    ],
+                }),
+            )
+            .expect("customize toolbar");
+
+        // Pressing 1 selects Eraser (never hidden FountainPen); 2 toggles Shapes.
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num1, none);
+        assert_eq!(app.session.active_tool, papercraft_engine::ToolKind::Eraser);
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num2, none);
+        assert!(app.view.shape_insert_mode);
+        t += 0.016;
+        // Selecting a pen key exits shape insert mode and picks the visible slot tool.
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num3, none);
+        assert!(!app.view.shape_insert_mode);
+        assert_eq!(
+            app.session.active_tool,
+            papercraft_engine::ToolKind::Pen(PenKind::BallPen)
+        );
+        t += 0.016;
+        // 6 = LaserPointer, 7 = Text, 8/9 = unassigned (no-op).
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num6, none);
+        assert_eq!(
+            app.session.active_tool,
+            papercraft_engine::ToolKind::LaserPointer
+        );
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num7, none);
+        assert!(app.view.text_insert_mode);
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num8, none);
+        assert!(app.view.text_insert_mode);
+        t += 0.016;
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num9, none);
+        assert!(app.view.text_insert_mode);
+        t += 0.016;
+        // Exit text insert mode via slot 1, and verify Ctrl/Alt+digit do not switch tools.
+        send_editor_key(&ctx, &mut app, t, egui::Key::Num1, none);
+        assert!(!app.view.text_insert_mode);
+        assert_eq!(app.session.active_tool, papercraft_engine::ToolKind::Eraser);
+        t += 0.016;
+        send_editor_key(
+            &ctx,
+            &mut app,
+            t,
+            egui::Key::Num3,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.session.active_tool, papercraft_engine::ToolKind::Eraser);
+        t += 0.016;
+        send_editor_key(
+            &ctx,
+            &mut app,
+            t,
+            egui::Key::Num3,
+            egui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.session.active_tool, papercraft_engine::ToolKind::Eraser);
+    }
+
+    #[test]
+    fn read_only_laser_shortcut_follows_custom_toolbar_position_and_visibility() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }));
+        toolbar::set_editor_read_only(&mut app, true);
+        app.session
+            .execute(
+                "theme.set",
+                &json!({
+                    "toolbar_tool_order": [
+                        "Select",
+                        "FountainPen",
+                        "LaserPointer",
+                        "BallPen"
+                    ],
+                }),
+            )
+            .expect("move laser pointer to slot 2");
+
+        // Slot 7 is no longer LaserPointer in read-only mode.
+        send_editor_key(
+            &ctx,
+            &mut app,
+            0.016,
+            egui::Key::Num7,
+            egui::Modifiers::NONE,
+        );
+        assert_ne!(
+            app.session.active_tool,
+            papercraft_engine::ToolKind::LaserPointer
+        );
+
+        // Slot 2 activates and toggles off LaserPointer in read-only mode.
+        send_editor_key(
+            &ctx,
+            &mut app,
+            0.032,
+            egui::Key::Num2,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(
+            app.session.active_tool,
+            papercraft_engine::ToolKind::LaserPointer
+        );
+        send_editor_key(
+            &ctx,
+            &mut app,
+            0.048,
+            egui::Key::Num2,
+            egui::Modifiers::NONE,
+        );
+        assert_ne!(
+            app.session.active_tool,
+            papercraft_engine::ToolKind::LaserPointer
+        );
+
+        // Hiding LaserPointer removes its number shortcut completely.
+        app.session
+            .execute(
+                "theme.set",
+                &json!({ "hidden_toolbar_tools": ["LaserPointer"] }),
+            )
+            .expect("hide laser pointer");
+        send_editor_key(
+            &ctx,
+            &mut app,
+            0.064,
+            egui::Key::Num2,
+            egui::Modifiers::NONE,
+        );
+        assert_ne!(
+            app.session.active_tool,
+            papercraft_engine::ToolKind::LaserPointer
+        );
     }
 }

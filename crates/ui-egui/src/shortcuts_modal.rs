@@ -1,7 +1,7 @@
 //! Single-page Keyboard Shortcuts modal.
 
 use egui::{CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
-use papercraft_doc::PenKind;
+use papercraft_doc::{ToolbarTool, UserStudioConfig};
 use papercraft_engine::ToolKind;
 
 use crate::icons::{Icon, paint_icon};
@@ -26,65 +26,36 @@ struct ShortcutEntry {
     icon: Icon,
     label: &'static str,
     keys: &'static [&'static str],
-    tool: Option<ToolKind>,
+    tool: Option<ToolbarTool>,
 }
 
-const TOOL_SHORTCUTS: &[ShortcutEntry] = &[
-    ShortcutEntry {
+fn tool_shortcuts(prefs: &UserStudioConfig) -> Vec<ShortcutEntry> {
+    let number_tools = crate::toolbar::visible_primary_number_tools(prefs);
+    let mut entries = Vec::with_capacity(number_tools.len() + 2);
+    entries.push(ShortcutEntry {
         icon: Icon::Select,
         label: "Select",
         keys: &["V"],
-        tool: Some(ToolKind::Select),
-    },
-    ShortcutEntry {
-        icon: Icon::FountainPen,
-        label: "Fountain Pen",
-        keys: &["1"],
-        tool: Some(ToolKind::Pen(PenKind::FountainPen)),
-    },
-    ShortcutEntry {
-        icon: Icon::BallPen,
-        label: "Ballpoint Pen",
-        keys: &["2"],
-        tool: Some(ToolKind::Pen(PenKind::BallPen)),
-    },
-    ShortcutEntry {
-        icon: Icon::BrushPen,
-        label: "Brush Pen",
-        keys: &["3"],
-        tool: Some(ToolKind::Pen(PenKind::BrushPen)),
-    },
-    ShortcutEntry {
-        icon: Icon::Highlighter,
-        label: "Highlighter",
-        keys: &["4"],
-        tool: Some(ToolKind::Pen(PenKind::Highlighter)),
-    },
-    ShortcutEntry {
-        icon: Icon::Eraser,
-        label: "Eraser",
-        keys: &["5"],
-        tool: Some(ToolKind::Eraser),
-    },
-    ShortcutEntry {
-        icon: Icon::Pencil,
-        label: "Pencil",
-        keys: &["6"],
-        tool: Some(ToolKind::Pen(PenKind::Pencil)),
-    },
-    ShortcutEntry {
-        icon: Icon::LaserPointer,
-        label: "Laser Pointer",
-        keys: &["7"],
-        tool: Some(ToolKind::LaserPointer),
-    },
-    ShortcutEntry {
+        tool: Some(ToolbarTool::Select),
+    });
+    for (idx, tool) in number_tools.into_iter().enumerate() {
+        if let Some((_, key_label)) = crate::toolbar::NUMBER_TOOL_KEYS.get(idx) {
+            entries.push(ShortcutEntry {
+                icon: crate::toolbar_customize_modal::tool_icon(tool),
+                label: tool.label(),
+                keys: std::slice::from_ref(key_label),
+                tool: Some(tool),
+            });
+        }
+    }
+    entries.push(ShortcutEntry {
         icon: Icon::LineShape,
         label: "Nib Size",
         keys: &["[", "]"],
         tool: None,
-    },
-];
+    });
+    entries
+}
 
 const EDITING_SHORTCUTS: &[ShortcutEntry] = &[
     ShortcutEntry {
@@ -274,6 +245,7 @@ const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[
 
 /// Renders the single-page Keyboard Shortcuts modal body. Returns `true` when the modal should close.
 pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
+    let tool_entries = tool_shortcuts(&app.session.prefs);
     let active_tool = active_editor_tool(app);
     let avail_w = ui.available_width().max(160.0);
 
@@ -282,7 +254,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         let col_w = ((avail_w - gap * 2.0) / 3.0).max(160.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
-            draw_section_column(ui, "TOOLS", TOOL_SHORTCUTS, col_w, active_tool, t);
+            draw_section_column(ui, "TOOLS", &tool_entries, col_w, active_tool, t);
             draw_section_column(ui, "EDITING", EDITING_SHORTCUTS, col_w, active_tool, t);
             draw_section_column(
                 ui,
@@ -298,7 +270,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         let col_w = ((avail_w - gap) * 0.5).max(160.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
-            draw_section_column(ui, "TOOLS", TOOL_SHORTCUTS, col_w, active_tool, t);
+            draw_section_column(ui, "TOOLS", &tool_entries, col_w, active_tool, t);
             draw_section_column(ui, "EDITING", EDITING_SHORTCUTS, col_w, active_tool, t);
         });
         ui.add_space(12.0);
@@ -312,7 +284,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             t,
         );
     } else {
-        draw_section_column(ui, "TOOLS", TOOL_SHORTCUTS, avail_w, active_tool, t);
+        draw_section_column(ui, "TOOLS", &tool_entries, avail_w, active_tool, t);
         ui.add_space(12.0);
         draw_section_column(ui, "EDITING", EDITING_SHORTCUTS, avail_w, active_tool, t);
         ui.add_space(12.0);
@@ -350,18 +322,17 @@ pub(crate) fn render_footer(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
     should_close
 }
 
-fn active_editor_tool(app: &PaperCraftApp) -> Option<ToolKind> {
+fn active_editor_tool(app: &PaperCraftApp) -> Option<ToolbarTool> {
     if app.view.screen != AppScreen::Editor {
         return None;
     }
     if app.session.is_read_only() {
         return (app.session.active_tool == ToolKind::LaserPointer)
-            .then_some(ToolKind::LaserPointer);
+            .then_some(ToolbarTool::LaserPointer);
     }
-    if app.view.text_insert_mode || app.view.text_editing || app.view.shape_insert_mode {
-        return None;
-    }
-    Some(app.session.active_tool)
+    crate::toolbar::visible_primary_tools(&app.session.prefs)
+        .into_iter()
+        .find(|&tool| crate::toolbar::is_toolbar_tool_active(app, tool))
 }
 
 fn draw_section_column(
@@ -369,7 +340,7 @@ fn draw_section_column(
     heading: &str,
     entries: &[ShortcutEntry],
     col_w: f32,
-    active_tool: Option<ToolKind>,
+    active_tool: Option<ToolbarTool>,
     t: &Tokens,
 ) {
     ui.allocate_ui_with_layout(
@@ -395,7 +366,7 @@ fn draw_two_column_section(
     entries: &[ShortcutEntry],
     col_w: f32,
     gap: f32,
-    active_tool: Option<ToolKind>,
+    active_tool: Option<ToolbarTool>,
     t: &Tokens,
 ) {
     draw_section_heading(ui, heading, t);
@@ -413,7 +384,7 @@ fn draw_entry_stack(
     ui: &mut egui::Ui,
     entries: &[ShortcutEntry],
     col_w: f32,
-    active_tool: Option<ToolKind>,
+    active_tool: Option<ToolbarTool>,
     t: &Tokens,
 ) {
     ui.allocate_ui_with_layout(
@@ -660,7 +631,7 @@ mod tests {
             assert!(last_texts.iter().any(|t| t == "TOOLS"));
             assert!(last_texts.iter().any(|t| t == "EDITING"));
             assert!(last_texts.iter().any(|t| t == "NAVIGATION"));
-            for entry in TOOL_SHORTCUTS
+            for entry in tool_shortcuts(&app.session.prefs)
                 .iter()
                 .chain(EDITING_SHORTCUTS.iter())
                 .chain(NAVIGATION_SHORTCUTS.iter())
@@ -824,5 +795,64 @@ mod tests {
                 out.drop_without_applying_deltas();
             }
         }
+    }
+
+    #[test]
+    fn shortcuts_modal_updates_tool_rows_and_keycaps_for_custom_toolbar() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        app.session
+            .execute(
+                "theme.set",
+                &serde_json::json!({
+                    "hidden_toolbar_tools": ["FountainPen", "BrushPen", "Pencil", "Highlighter", "LaserPointer"],
+                    "toolbar_tool_order": ["Select", "Eraser", "BallPen", "Text", "Shapes"],
+                }),
+            )
+            .expect("customize toolbar");
+
+        let entries = tool_shortcuts(&app.session.prefs);
+        let summary: Vec<(&str, &[&str])> = entries.iter().map(|e| (e.label, e.keys)).collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Select", &["V"][..]),
+                ("Eraser", &["1"][..]),
+                ("Ball Pen", &["2"][..]),
+                ("Text Box", &["3"][..]),
+                ("Shapes", &["4"][..]),
+                ("Nib Size", &["[", "]"][..]),
+            ]
+        );
+
+        app.view.text_insert_mode = true;
+        assert_eq!(active_editor_tool(&app), Some(ToolbarTool::Text));
+        app.view.text_insert_mode = false;
+        app.view.shape_insert_mode = true;
+        assert_eq!(active_editor_tool(&app), Some(ToolbarTool::Shapes));
+
+        let ctx = egui::Context::default();
+        modal::open(&mut app, ActiveModal::KeyboardShortcuts);
+        let mut texts = Vec::new();
+        for i in 0..8 {
+            let out = run_app_step(
+                &ctx,
+                &mut app,
+                egui::vec2(1280.0, 800.0),
+                0.02 + i as f64 * 0.03,
+                Vec::new(),
+            );
+            texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(texts.iter().any(|t| t == "Eraser"));
+        assert!(texts.iter().any(|t| t == "Ball Pen"));
+        assert!(texts.iter().any(|t| t == "Text Box"));
+        assert!(texts.iter().any(|t| t == "Shapes"));
+        assert!(!texts.iter().any(|t| t == "Fountain Pen"));
+        assert!(!texts.iter().any(|t| t == "Brush Pen"));
+        assert!(!texts.iter().any(|t| t == "Laser Pointer"));
     }
 }
