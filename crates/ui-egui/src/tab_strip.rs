@@ -681,6 +681,8 @@ struct NotebookTabDraw<'a> {
     title: &'a str,
     cover: papercraft_doc::NotebookCover,
     custom_cover: Option<&'a papercraft_doc::EmbeddedCoverImage>,
+    doc: &'a papercraft_doc::Document,
+    prefs: &'a papercraft_doc::UserStudioConfig,
     meta: TabMetaInfo,
     toolbar_pos: ToolbarPosition,
 }
@@ -973,7 +975,10 @@ fn paint_tab_drag_feedback(
         }
     }
 
-    if let Some((title, cover, custom_cover)) = tab_display_info(app, ds.tab_index) {
+    if let Some(doc) = tab_display_doc(app, ds.tab_index) {
+        let title = doc.title.as_str();
+        let cover = doc.cover;
+        let custom_cover = doc.custom_cover.as_ref();
         let ghost_painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             base_id.with("drag_ghost"),
@@ -1005,9 +1010,12 @@ fn paint_tab_drag_feedback(
                 ),
                 TAB_COVER_SIZE,
             );
-            crate::cover_art::paint_notebook_cover_with_custom(
+            paint_tab_notebook_swatch(
+                ui.ctx(),
                 &ghost_painter,
                 cover_rect,
+                doc,
+                &app.session.prefs,
                 cover,
                 custom_cover,
                 crate::theme::header_hairline(t),
@@ -1038,9 +1046,12 @@ fn paint_tab_drag_feedback(
                 StrokeKind::Inside,
             );
             let cover_rect = Rect::from_center_size(ghost_rect.center(), VERT_COVER_SIZE);
-            crate::cover_art::paint_notebook_cover_with_custom(
+            paint_tab_notebook_swatch(
+                ui.ctx(),
                 &ghost_painter,
                 cover_rect,
+                doc,
+                &app.session.prefs,
                 cover,
                 custom_cover,
                 crate::theme::header_hairline(t),
@@ -1290,27 +1301,42 @@ fn draw_tab_info_popover(
     (info_action, popup_resp.is_some())
 }
 
-fn tab_display_info(
-    app: &PaperCraftApp,
-    tab_index: usize,
-) -> Option<(
-    &str,
-    papercraft_doc::NotebookCover,
-    Option<&papercraft_doc::EmbeddedCoverImage>,
-)> {
+#[allow(clippy::too_many_arguments)]
+fn paint_tab_notebook_swatch(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    cover_rect: Rect,
+    doc: &papercraft_doc::Document,
+    prefs: &papercraft_doc::UserStudioConfig,
+    cover: papercraft_doc::NotebookCover,
+    custom_cover: Option<&papercraft_doc::EmbeddedCoverImage>,
+    border: Color32,
+) {
+    if crate::pages_sidebar::should_preview_first_sheet(doc) {
+        let _ = crate::pages_sidebar::paint_first_page_sheet_base(
+            ctx, painter, cover_rect, doc, prefs, border, false,
+        );
+    } else {
+        crate::cover_art::paint_notebook_cover_with_custom(
+            painter,
+            cover_rect,
+            cover,
+            custom_cover,
+            border,
+        );
+    }
+}
+
+fn tab_display_doc(app: &PaperCraftApp, tab_index: usize) -> Option<&papercraft_doc::Document> {
     if tab_index == app.session.active_notebook
         && app.session.active_notebook < app.session.notebooks.len()
     {
-        Some((
-            app.session.doc.title.as_str(),
-            app.session.doc.cover,
-            app.session.doc.custom_cover.as_ref(),
-        ))
+        Some(&app.session.doc)
     } else {
         app.session
             .notebooks
             .get(tab_index)
-            .map(|doc| (doc.title.as_str(), doc.cover, doc.custom_cover.as_ref()))
+            .map(std::sync::Arc::as_ref)
     }
 }
 
@@ -1558,9 +1584,12 @@ fn draw_notebook_tab(
     );
 
     let content_painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    crate::cover_art::paint_notebook_cover_with_custom(
+    paint_tab_notebook_swatch(
+        ui.ctx(),
         &content_painter,
         cover_rect,
+        spec.doc,
+        spec.prefs,
         spec.cover,
         spec.custom_cover,
         crate::theme::header_hairline(t),
@@ -2020,9 +2049,12 @@ fn draw_strip(
             let rect = Rect::from_min_size(pos2(x, strip.top()), Vec2::new(tab_w, strip.height()));
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
-            let Some((title, cover, custom_cover)) = tab_display_info(app, tab.index) else {
+            let Some(doc) = tab_display_doc(app, tab.index) else {
                 continue;
             };
+            let title = doc.title.as_str();
+            let cover = doc.cover;
+            let custom_cover = doc.custom_cover.as_ref();
             let meta = tab_meta_info(app, tab.index);
             let is_drag_source = active_drag_pos == Some(pos_idx);
             let suppress_click = drag_state.is_some_and(|ds| ds.active || ds.cancelled);
@@ -2047,6 +2079,8 @@ fn draw_strip(
                     title,
                     cover,
                     custom_cover,
+                    doc,
+                    prefs: &app.session.prefs,
                     meta,
                     toolbar_pos,
                 },
@@ -2205,9 +2239,12 @@ fn draw_vertical_strip(
                 Rect::from_min_size(pos2(strip.left(), y), Vec2::new(strip.width(), vert_tab_h));
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
-            let Some((title, cover, custom_cover)) = tab_display_info(app, tab.index) else {
+            let Some(doc) = tab_display_doc(app, tab.index) else {
                 continue;
             };
+            let title = doc.title.as_str();
+            let cover = doc.cover;
+            let custom_cover = doc.custom_cover.as_ref();
             let meta = tab_meta_info(app, tab.index);
             let is_drag_source = active_drag_pos == Some(pos_idx);
             let suppress_click = drag_state.is_some_and(|ds| ds.active || ds.cancelled);
@@ -2232,6 +2269,8 @@ fn draw_vertical_strip(
                     title,
                     cover,
                     custom_cover,
+                    doc,
+                    prefs: &app.session.prefs,
                     meta,
                     toolbar_pos,
                 },

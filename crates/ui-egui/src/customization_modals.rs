@@ -1821,6 +1821,315 @@ pub(crate) fn render_reorder_page_confirmation_footer(
     should_close
 }
 
+fn draw_pdf_insert_option_card(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    icon: Icon,
+    title: &str,
+    subtitle: &str,
+    selected: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let width = ui.available_width().max(120.0);
+    let inner_pad = 11.0_f32;
+    let badge_sz = 32.0_f32;
+    let radio_sz = 16.0_f32;
+    let gap = 10.0_f32;
+    let text_w = (width - inner_pad * 2.0 - badge_sz - radio_sz - gap * 2.0).max(80.0);
+
+    let title_galley = ui.painter().layout_no_wrap(
+        title.to_string(),
+        egui::FontId::proportional(13.0),
+        t.text,
+    );
+    let sub_galley = ui.painter().layout(
+        subtitle.to_string(),
+        egui::FontId::proportional(11.5),
+        t.text_muted,
+        text_w,
+    );
+    let content_h = (title_galley.size().y + 2.0 + sub_galley.size().y).max(badge_sz);
+    let height = content_h + inner_pad * 2.0;
+
+    let id = ui.make_persistent_id(("papercraft_pdf_insert_option", id_salt));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let hover_t = crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered());
+    let sel_t = crate::motion::hover_factor(ui.ctx(), id.with("sel"), selected);
+
+    let rest_fill = crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.28), hover_t);
+    let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, sel_t);
+    let rest_border =
+        crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.65), hover_t);
+    let border = crate::motion::lerp_color(rest_border, t.accent, sel_t);
+    let stroke_w = crate::motion::lerp_f32(1.0, 1.5, sel_t);
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        fill,
+        Stroke::new(stroke_w, border),
+        StrokeKind::Inside,
+    );
+
+    let badge_rect = Rect::from_min_size(
+        pos2(rect.left() + inner_pad, rect.center().y - badge_sz * 0.5),
+        Vec2::splat(badge_sz),
+    );
+    let badge_fill = crate::motion::lerp_color(
+        t.panel_bg,
+        t.accent.gamma_multiply(if t.is_dark { 0.24 } else { 0.14 }),
+        sel_t,
+    );
+    ui.painter()
+        .rect_filled(badge_rect, CornerRadius::same(8), badge_fill);
+    let icon_color = crate::motion::lerp_color(t.icon_fg_muted, t.accent_icon_fg(), sel_t);
+    paint_icon(ui.painter(), badge_rect.shrink(7.0), icon, icon_color);
+
+    let text_x = badge_rect.right() + gap;
+    let text_top = rect.center().y - (title_galley.size().y + 2.0 + sub_galley.size().y) * 0.5;
+    let title_color = crate::motion::lerp_color(t.text, t.accent, sel_t * 0.35);
+    ui.painter()
+        .galley_with_override_text_color(pos2(text_x, text_top), title_galley.clone(), title_color);
+    ui.painter().galley_with_override_text_color(
+        pos2(text_x, text_top + title_galley.size().y + 2.0),
+        sub_galley,
+        t.text_muted,
+    );
+
+    let radio_center = pos2(rect.right() - inner_pad - radio_sz * 0.5, rect.center().y);
+    let radio_border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+    ui.painter().circle_stroke(
+        radio_center,
+        radio_sz * 0.5 - 1.0,
+        Stroke::new(crate::motion::lerp_f32(1.25, 1.75, sel_t), radio_border),
+    );
+    if sel_t > 0.01 {
+        ui.painter()
+            .circle_filled(radio_center, 4.0 * sel_t, t.accent);
+    }
+
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn pdf_insert_summary_labels(items: &[crate::QueuedPdfImportItem]) -> (String, Option<String>) {
+    if items.len() == 1 {
+        return (items[0].display_name.clone(), None);
+    }
+    let heading = format!("{} PDF files selected", items.len());
+    const MAX_PREVIEW: usize = 2;
+    let preview = items
+        .iter()
+        .take(MAX_PREVIEW)
+        .map(|it| it.display_name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let extra = items.len().saturating_sub(MAX_PREVIEW);
+    let detail = if extra > 0 {
+        format!("{preview} (+{extra} more)")
+    } else {
+        preview
+    };
+    (heading, Some(detail))
+}
+
+/// Renders the placement question modal shown after selecting PDF(s) to insert into a notebook.
+pub(crate) fn render_insert_pdf_position_body(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let valid_state = app.view.pending_pdf_insert.as_ref().is_some_and(|pending| {
+        pending.target_notebook_id == app.session.doc.id && !app.session.is_read_only()
+    });
+    if !valid_state {
+        ui.vertical(|ui| {
+            let message = if app.session.is_read_only() {
+                "Read-Only mode is active — unlock this notebook to insert PDF pages."
+            } else {
+                "The selected PDF files are no longer pending for this notebook."
+            };
+            ui.label(
+                RichText::new("Cannot insert PDF pages right now")
+                    .size(14.5)
+                    .strong()
+                    .color(t.text),
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(RichText::new(message).size(12.0).color(t.text_muted)).wrap(),
+            );
+        });
+        return false;
+    }
+
+    let (summary_heading, summary_detail, mut choice) = match app.view.pending_pdf_insert.as_ref()
+    {
+        Some(pending) => {
+            let (h, d) = pdf_insert_summary_labels(&pending.items);
+            (h, d, pending.placement)
+        }
+        None => return false,
+    };
+    let page_count = app.session.doc.page_count().max(1);
+    let active_idx = app
+        .session
+        .doc
+        .active_page_index()
+        .min(page_count.saturating_sub(1));
+    let has_cover = app.session.doc.has_cover_page();
+    let active_is_cover = has_cover && active_idx == 0;
+    let active_label = if active_is_cover {
+        "Cover".to_string()
+    } else {
+        format!("Page {}", active_idx + 1)
+    };
+    let page_noun = if page_count == 1 { "page" } else { "pages" };
+
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        egui::Frame::NONE
+            .fill(t.panel_bg)
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (badge, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(badge, CornerRadius::same(9), t.accent_soft);
+                    paint_icon(ui.painter(), badge.shrink(9.0), Icon::PdfFile, t.accent);
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(summary_heading)
+                                    .size(14.0)
+                                    .strong()
+                                    .color(t.text),
+                            )
+                            .truncate(),
+                        );
+                        if let Some(detail) = summary_detail {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(detail).size(11.5).color(t.text_muted),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "Active: {active_label}  •  {page_count} {page_noun} in notebook"
+                                ))
+                                .size(11.5)
+                                .color(t.text_muted),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("Where should the new pages be inserted?")
+                .size(12.5)
+                .strong()
+                .color(t.text),
+        );
+        ui.add_space(6.0);
+
+        let after_sub = if active_is_cover {
+            "Insert immediately after the Cover page (position 2).".to_string()
+        } else {
+            format!(
+                "Insert immediately after Page {} (position {}).",
+                active_idx + 1,
+                active_idx + 2
+            )
+        };
+        let end_sub = if has_cover && page_count == 1 {
+            "Append after the Cover page at the end of this notebook.".to_string()
+        } else {
+            format!("Append after Page {page_count} at the end of this notebook.")
+        };
+        let start_sub = if has_cover {
+            "Insert right after the Cover page (position 2).".to_string()
+        } else {
+            "Insert before Page 1 at the beginning of this notebook.".to_string()
+        };
+
+        let options = [
+            (
+                crate::PdfInsertPosition::AfterCurrent,
+                "after_current",
+                Icon::AddPage,
+                "After current page",
+                after_sub,
+            ),
+            (
+                crate::PdfInsertPosition::End,
+                "end",
+                Icon::MoveDown,
+                "At the end",
+                end_sub,
+            ),
+            (
+                crate::PdfInsertPosition::Start,
+                "start",
+                Icon::MoveUp,
+                "At the start",
+                start_sub,
+            ),
+        ];
+
+        for (idx, (pos, salt, icon, title, sub)) in options.into_iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(6.0);
+            }
+            if draw_pdf_insert_option_card(ui, salt, icon, title, &sub, choice == pos, t).clicked()
+            {
+                choice = pos;
+            }
+        }
+    });
+
+    if let Some(pending) = app.view.pending_pdf_insert.as_mut() {
+        pending.placement = choice;
+    }
+    false
+}
+
+/// Footer bar for [`modal::ActiveModal::InsertPdfPosition`] (`Cancel` + `Insert Pages`).
+pub(crate) fn render_insert_pdf_position_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let can_confirm = app.view.pending_pdf_insert.as_ref().is_some_and(|pending| {
+        !pending.items.is_empty()
+            && pending.target_notebook_id == app.session.doc.id
+            && !app.session.is_read_only()
+    });
+    let mut should_close = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_action_button(ui, "Insert Pages", can_confirm, t).clicked()
+                && let Some(pending) = app.view.pending_pdf_insert.take()
+            {
+                let position = pending.placement;
+                let _ = app.confirm_pending_pdf_insert(pending, position);
+                should_close = true;
+            }
+            if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                should_close = true;
+            }
+        });
+    });
+    should_close
+}
+
 pub(crate) struct TileMotionColors {
     pub(crate) fill: Color32,
     pub(crate) border_color: Color32,

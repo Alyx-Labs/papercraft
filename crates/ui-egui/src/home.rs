@@ -2575,17 +2575,20 @@ fn draw_notebook_list_row(
         if drag_vis.is_drag_source {
             content_ui.multiply_opacity(0.45);
         }
-        let cp = content_ui.painter();
         let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
         let cover_rect =
             crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
-        crate::cover_art::paint_notebook_cover_with_custom(
-            cp,
+        paint_notebook_card_visual(
+            &mut content_ui,
+            &doc,
+            &app.session.prefs,
+            idx,
+            "home_list_first_page",
             cover_rect,
-            doc.cover,
-            doc.custom_cover.as_ref(),
             t.border,
+            app.frame_counter,
         );
+        let cp = content_ui.painter();
 
         let sync_dot_size = INLINE_SYNC_DOT_SIZE;
         let sync_dot_slot = sync_dot_size + 6.0;
@@ -2947,12 +2950,15 @@ fn draw_trash_card(
             false,
             0.0,
         );
-        crate::cover_art::paint_notebook_cover_with_custom(
-            p,
+        paint_notebook_card_visual(
+            &mut body_ui,
+            &doc,
+            &app.session.prefs,
+            idx,
+            "home_trash_first_page",
             cover_rect,
-            doc.cover,
-            doc.custom_cover.as_ref(),
             t.border,
+            app.frame_counter,
         );
         body_ui.add_space(8.0);
         draw_card_title_and_meta(&mut body_ui, inner_w, &doc, 0.0, t.text_muted, t);
@@ -3277,27 +3283,16 @@ fn draw_notebook_card(
         );
         if showcase_ui.is_rect_visible(showcase_rect) {
             let border_col = crate::motion::lerp_color(t.border, t.accent, hover_t * 0.65);
-            crate::cover_art::paint_notebook_cover_with_custom(
-                showcase_ui.painter(),
+            let face_rect = paint_notebook_card_visual(
+                &mut showcase_ui,
+                &doc,
+                &app.session.prefs,
+                idx,
+                "home_first_page",
                 cover_rect,
-                doc.cover,
-                doc.custom_cover.as_ref(),
                 border_col,
+                app.frame_counter,
             );
-            let face_rect = crate::cover_art::cover_face_rect(cover_rect);
-            if doc.has_cover_page()
-                && doc
-                    .with_resolved_page(0, |p| p.has_annotations())
-                    .unwrap_or(false)
-            {
-                crate::pages_sidebar::paint_cover_page_annotations(
-                    &mut showcase_ui,
-                    face_rect,
-                    &doc,
-                    idx,
-                    app.frame_counter,
-                );
-            }
             let fav_t = crate::motion::hover_factor(
                 showcase_ui.ctx(),
                 open_id.with("fav_badge"),
@@ -3563,6 +3558,58 @@ fn rounded_rect_asym_outline_points(
         pts.push(first);
     }
     pts
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_notebook_card_visual(
+    ui: &mut egui::Ui,
+    doc: &papercraft_doc::Document,
+    prefs: &papercraft_doc::UserStudioConfig,
+    notebook_idx: usize,
+    first_page_scope: &'static str,
+    cover_rect: Rect,
+    border_col: Color32,
+    frame_counter: u64,
+) -> Rect {
+    if crate::pages_sidebar::should_preview_first_sheet(doc) {
+        return crate::pages_sidebar::paint_notebook_first_page_preview(
+            ui,
+            cover_rect,
+            doc,
+            prefs,
+            crate::pages_sidebar::FirstPagePreviewOpts {
+                notebook_idx,
+                scope: first_page_scope,
+                border_color: border_col,
+                frame_counter,
+                paint_stack: true,
+                show_foreground: cover_rect.width() >= 28.0,
+            },
+        );
+    }
+    crate::cover_art::paint_notebook_cover_with_custom(
+        ui.painter(),
+        cover_rect,
+        doc.cover,
+        doc.custom_cover.as_ref(),
+        border_col,
+    );
+    let face_rect = crate::cover_art::cover_face_rect(cover_rect);
+    if doc.has_cover_page()
+        && first_page_scope == "home_first_page"
+        && doc
+            .with_resolved_page(0, |p| p.has_annotations())
+            .unwrap_or(false)
+    {
+        crate::pages_sidebar::paint_cover_page_annotations(
+            ui,
+            face_rect,
+            doc,
+            notebook_idx,
+            frame_counter,
+        );
+    }
+    face_rect
 }
 
 fn paint_create_notebook_silhouette(
@@ -5529,8 +5576,128 @@ mod tests {
                 .find(|d| d.title == expected_title)
                 .unwrap_or_else(|| panic!("missing imported notebook {expected_title}"));
             assert_eq!(nb.folder_path, "Courses/Physics");
-            assert!(nb.has_cover_page());
+            assert!(!nb.has_cover_page());
+            assert_eq!(nb.cover, papercraft_doc::NotebookCover::NoCover);
+            assert!(nb.pages[0].pdf_backdrop.is_some());
         }
+    }
+
+    #[test]
+    fn coverless_pdf_and_notebook_cards_preview_first_sheet_instead_of_dashed_placeholder() {
+        let sample_pdf = b"%PDF-1.4\n\
+            1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+            2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n\
+            3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
+            4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
+            xref\n0 5\n\
+            0000000000 65535 f \n\
+            0000000009 00000 n \n\
+            0000000058 00000 n \n\
+            0000000122 00000 n \n\
+            0000000214 00000 n \n\
+            trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n306\n%%EOF\n"
+            .to_vec();
+
+        let mut app = PaperCraftApp::default();
+        app.session.prefs.theme = papercraft_doc::UiTheme::Dark;
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({ "title": "Ruled Sheet", "template": "RuledNarrow", "cover": "NoCover" }),
+            )
+            .unwrap();
+        app.session.commit_raw_stroke(
+            PenSettings::ball_pen(),
+            vec![
+                StrokeSample::from_xy_pressure(60.0, 80.0, 0.7),
+                StrokeSample::from_xy_pressure(240.0, 120.0, 0.8),
+            ],
+        );
+        app.session
+            .import_pdf_bytes(
+                &sample_pdf,
+                Some("Receipt.pdf"),
+                papercraft_engine::PdfImportMode::NewNotebook,
+                false,
+            )
+            .unwrap();
+        crate::return_to_home(&mut app);
+
+        let pdf_doc = app
+            .session
+            .notebooks
+            .iter()
+            .find(|d| d.title == "Receipt")
+            .unwrap();
+        assert!(crate::pages_sidebar::should_preview_first_sheet(pdf_doc));
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut metrics = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            drawer_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                time: Some(0.1),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                metrics = show_inner(&mut app, ui);
+            },
+        );
+        fn has_white_sheet_rect(shape: &egui::Shape, bounds: Rect) -> bool {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.fill == Color32::WHITE
+                        && r.rect.width() >= 20.0
+                        && r.rect.height() >= 20.0
+                        && bounds.intersects(r.rect) =>
+                {
+                    true
+                }
+                egui::Shape::Vec(items) => items.iter().any(|s| has_white_sheet_rect(s, bounds)),
+                _ => false,
+            }
+        }
+        let pdf_card_rect = metrics.card_rects.iter().copied().find(|r| {
+            out.shapes
+                .iter()
+                .any(|c| has_white_sheet_rect(&c.shape, *r))
+        });
+        out.drop_without_applying_deltas();
+        assert!(
+            pdf_card_rect.is_some(),
+            "coverless PDF notebook card should render a filled white first-sheet preview"
+        );
+
+        // Render List view and open tab strip swatch cleanly.
+        app.session.prefs.library_view_mode = LibraryViewMode::List;
+        let _ = run_home_frames(&mut app, viewport, 2);
+        let pdf_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.title == "Receipt")
+            .unwrap();
+        crate::open_notebook_in_editor(&mut app, pdf_idx);
+        let out_ed = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                time: Some(0.3),
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        out_ed.drop_without_applying_deltas();
     }
 
     #[test]

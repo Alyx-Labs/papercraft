@@ -401,6 +401,7 @@ pub(crate) struct SquircleFrame {
     corner_radius: u8,
     shadow: Option<egui::Shadow>,
     inner_margin: Margin,
+    stroke_pad: Option<i8>,
 }
 
 impl SquircleFrame {
@@ -412,6 +413,7 @@ impl SquircleFrame {
             corner_radius: 0,
             shadow: None,
             inner_margin: Margin::ZERO,
+            stroke_pad: None,
         }
     }
 
@@ -445,6 +447,14 @@ impl SquircleFrame {
         self
     }
 
+    /// Fixes the layout margin reserved for the inside stroke so animated stroke widths
+    /// never shift outer bounds or squeeze inner content.
+    #[must_use]
+    pub(crate) const fn stroke_pad(mut self, stroke_pad: i8) -> Self {
+        self.stroke_pad = Some(if stroke_pad > 0 { stroke_pad } else { 0 });
+        self
+    }
+
     /// Shows `add_contents` inside a layout-identical transparent frame and replaces a reserved
     /// background slot with the continuous-corner squircle shape.
     pub(crate) fn show<R>(
@@ -452,11 +462,14 @@ impl SquircleFrame {
         ui: &mut egui::Ui,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::InnerResponse<R> {
-        // Match `egui::Frame::total_margin()` which adds `stroke.width` around `inner_margin`.
-        let stroke_pad = if has_visible_stroke(self.stroke) {
-            self.stroke.width.round().clamp(0.0, f32::from(i8::MAX)) as i8
-        } else {
-            0
+        // Match `egui::Frame::total_margin()` which adds `stroke.width` around `inner_margin`
+        // unless `stroke_pad` pins the layout reservation.
+        let stroke_pad = match self.stroke_pad {
+            Some(pad) => pad,
+            None if has_visible_stroke(self.stroke) => {
+                self.stroke.width.round().clamp(0.0, f32::from(i8::MAX)) as i8
+            }
+            None => 0,
         };
         let layout_margin = Margin {
             left: self.inner_margin.left.saturating_add(stroke_pad),
@@ -669,5 +682,54 @@ mod tests {
             has_squircle_path,
             "expected closed squircle PathShape in paint output"
         );
+    }
+
+    #[test]
+    fn fixed_stroke_pad_keeps_outer_and_inner_geometry_invariant_across_stroke_widths() {
+        let ctx = egui::Context::default();
+        let mut outer_rects = Vec::new();
+        let mut inner_rects = Vec::new();
+
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.horizontal(|ui| {
+                for width in [1.0_f32, 1.5, 2.0] {
+                    let resp = SquircleFrame::new()
+                        .fill(Color32::from_rgb(30, 34, 42))
+                        .stroke(Stroke::new(width, Color32::from_rgb(70, 140, 220)))
+                        .corner_radius(12)
+                        .inner_margin(Margin::same(7))
+                        .stroke_pad(1)
+                        .show(ui, |ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(Vec2::new(80.0, 40.0), egui::Sense::hover());
+                            r
+                        });
+                    outer_rects.push(resp.response.rect);
+                    inner_rects.push(resp.inner);
+                }
+            });
+        });
+        out.drop_without_applying_deltas();
+
+        for idx in 1..outer_rects.len() {
+            assert!(
+                (outer_rects[idx].size() - outer_rects[0].size()).length() <= 0.01,
+                "outer size shifted at index {idx}: {:?} vs {:?}",
+                outer_rects[idx].size(),
+                outer_rects[0].size()
+            );
+            assert!(
+                (inner_rects[idx].size() - inner_rects[0].size()).length() <= 0.01,
+                "inner size shifted at index {idx}: {:?} vs {:?}",
+                inner_rects[idx].size(),
+                inner_rects[0].size()
+            );
+            assert!(
+                (inner_rects[idx].top() - inner_rects[0].top()).abs() <= 0.01,
+                "inner top shifted at index {idx}: {} vs {}",
+                inner_rects[idx].top(),
+                inner_rects[0].top()
+            );
+        }
     }
 }

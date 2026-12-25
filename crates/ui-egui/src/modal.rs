@@ -21,6 +21,7 @@ pub enum ActiveModal {
     NotebookSettings,
     ConfirmDeleteNotebook,
     ConfirmReorderPage,
+    InsertPdfPosition,
     AccountSync,
     AddAccount,
     FirstAccessNickname,
@@ -72,6 +73,7 @@ impl ActiveModal {
             Self::RenameNotebook => 24,
             Self::DeleteFolder => 9,
             Self::ConfirmReorderPage => 11,
+            Self::InsertPdfPosition => 27,
             Self::FolderColor => 12,
             Self::TagColor => 13,
             Self::AppUpdate => 16,
@@ -119,6 +121,13 @@ impl ActiveModal {
                 icon: Icon::Sort,
                 title: "Move Page Position?",
                 subtitle: "Confirm changing this page's order in your notebook.",
+                width: 440.0,
+                min_body_height: 0.0,
+            },
+            Self::InsertPdfPosition => DialogSpec {
+                icon: Icon::PdfFile,
+                title: "Insert PDF Pages",
+                subtitle: "Choose where to place the selected PDF pages in this notebook.",
                 width: 440.0,
                 min_body_height: 0.0,
             },
@@ -295,6 +304,9 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     }
     if target != ActiveModal::ConfirmReorderPage {
         app.view.pending_page_reorder = None;
+    }
+    if target != ActiveModal::InsertPdfPosition {
+        app.cancel_pending_pdf_insert();
     }
     if target != ActiveModal::InfinitePresetEditor {
         crate::infinite_preset_modal::restore_snapshot_if_pending(app);
@@ -508,6 +520,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
                 app.view.transfer_new_title = format!("{} (Extract)", app.session.doc.title);
             }
         }
+        ActiveModal::InsertPdfPosition => {}
     }
     let resolved_target = if target == ActiveModal::NewNotebook
         && app.session.should_show_first_notebook_data_notice()
@@ -550,6 +563,7 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.active_modal = None;
     app.view.pending_delete_notebook = None;
     app.view.pending_page_reorder = None;
+    app.cancel_pending_pdf_insert();
     app.view.folder_dialog_move_notebook = None;
     app.view.folder_dialog_focus_pending = false;
     app.view.folder_dialog_icon = None;
@@ -727,6 +741,14 @@ fn show_inner_with_motion(
             motion,
             customization_modals::render_reorder_page_confirmation_body,
             customization_modals::render_reorder_page_confirmation_footer,
+        ),
+        ActiveModal::InsertPdfPosition => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            customization_modals::render_insert_pdf_position_body,
+            customization_modals::render_insert_pdf_position_footer,
         ),
         ActiveModal::AccountSync => show_dialog(
             app,
@@ -2667,6 +2689,183 @@ mod tests {
         assert!(metrics.footer_rect.top() >= metrics.body_rect.bottom() + 20.0);
     }
 
+    #[test]
+    fn insert_pdf_position_modal_supports_after_end_start_and_cover_pinning() {
+        let minimal_pdf = || -> Vec<u8> {
+            let mut out = b"%PDF-1.4\n".to_vec();
+            let mut offsets = vec![0usize];
+            let push_obj = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, num: u32, body: &str| {
+                offsets.push(out.len());
+                out.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+            };
+            push_obj(&mut out, &mut offsets, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+            push_obj(
+                &mut out,
+                &mut offsets,
+                2,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            );
+            push_obj(
+                &mut out,
+                &mut offsets,
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            );
+            let xref_pos = out.len();
+            out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+            for off in offsets.iter().skip(1) {
+                out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            out.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                    offsets.len()
+                )
+                .as_bytes(),
+            );
+            out
+        };
+
+        let click_label = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           label: &str,
+                           time: &mut f64|
+         -> ModalMetrics {
+            let mut metrics = ModalMetrics {
+                modal_rect: egui::Rect::NOTHING,
+                close_btn_rect: egui::Rect::NOTHING,
+                body_rect: egui::Rect::NOTHING,
+                footer_rect: egui::Rect::NOTHING,
+                inner_margin: 0.0,
+            };
+            let mut target_pos = None;
+            for _ in 0..4 {
+                *time += 0.05;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        time: Some(*time),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        metrics = show_inner(app, ui, ActiveModal::InsertPdfPosition);
+                    },
+                );
+                if let Some((r, _)) = find_unclipped_text_rects(&out.shapes, label).first() {
+                    target_pos = Some(r.center());
+                }
+                out.drop_without_applying_deltas();
+            }
+            let pos = target_pos.unwrap_or_else(|| panic!("missing label `{label}` in modal"));
+            for pressed in [true, false] {
+                *time += 0.02;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        time: Some(*time),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        metrics = show_inner(app, ui, ActiveModal::InsertPdfPosition);
+                    },
+                );
+                out.drop_without_applying_deltas();
+            }
+            metrics
+        };
+
+        let make_item = |name: &str, bytes: Vec<u8>| crate::QueuedPdfImportItem {
+            picked: crate::PickedOpenFile::Bytes {
+                name: name.to_string(),
+                bytes,
+            },
+            target: crate::PdfImportTarget::InsertIntoActive,
+            placement: crate::NewNotebookPlacement::default(),
+            display_name: name.to_string(),
+        };
+
+        // 1. No-cover 3-page notebook, active page 2 (index 1): Start inserts at index 0.
+        let pdf_bytes = minimal_pdf();
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.session
+            .execute("notebook.rename", &serde_json::json!({ "cover": "NoCover" }))
+            .unwrap();
+        while app.session.doc.page_count() < 3 {
+            app.session
+                .execute("page.add", &serde_json::json!({}))
+                .unwrap();
+        }
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 1 }))
+            .unwrap();
+        assert!(!app.session.doc.has_cover_page());
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        assert!(app.stage_pdf_insert_prompt(vec![make_item("Start.pdf", pdf_bytes.clone())]));
+        assert_eq!(app.view.active_modal, Some(ActiveModal::InsertPdfPosition));
+        let metrics = click_label(&ctx, &mut app, "At the start", &mut time);
+        assert!((metrics.modal_rect.center().x - 640.0).abs() <= 2.0);
+        assert!((metrics.modal_rect.center().y - 400.0).abs() <= 2.0);
+        click_label(&ctx, &mut app, "Insert Pages", &mut time);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.doc.page_count(), 4);
+        assert_eq!(app.session.doc.current_page, 0);
+        assert!(app.session.doc.pages[0].pdf_backdrop.is_some());
+
+        // 2. End inserts after the last page (index 4).
+        assert!(app.stage_pdf_insert_prompt(vec![make_item("End.pdf", pdf_bytes.clone())]));
+        click_label(&ctx, &mut app, "At the end", &mut time);
+        click_label(&ctx, &mut app, "Insert Pages", &mut time);
+        assert_eq!(app.session.doc.page_count(), 5);
+        assert_eq!(app.session.doc.current_page, 4);
+        assert!(app.session.doc.pages[4].pdf_backdrop.is_some());
+
+        // 3. Cancel leaves notebook unchanged.
+        assert!(app.stage_pdf_insert_prompt(vec![make_item("Skip.pdf", pdf_bytes.clone())]));
+        click_label(&ctx, &mut app, "Cancel", &mut time);
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.view.pending_pdf_insert.is_none());
+        assert_eq!(app.session.doc.page_count(), 5);
+
+        // 4. With a Cover page, "At the start" inserts at index 1 right after Cover.
+        app.session
+            .execute(
+                "notebook.rename",
+                &serde_json::json!({ "cover": "SlateGraphite" }),
+            )
+            .unwrap();
+        assert!(app.session.doc.has_cover_page());
+        let with_cover_count = app.session.doc.page_count();
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 2 }))
+            .unwrap();
+        assert!(app.stage_pdf_insert_prompt(vec![make_item("AfterCover.pdf", pdf_bytes)]));
+        click_label(&ctx, &mut app, "At the start", &mut time);
+        click_label(&ctx, &mut app, "Insert Pages", &mut time);
+        assert_eq!(app.session.doc.page_count(), with_cover_count + 1);
+        assert!(app.session.doc.pages[0].is_cover);
+        assert!(app.session.doc.pages[1].pdf_backdrop.is_some());
+        assert_eq!(app.session.doc.current_page, 1);
+    }
+
     fn find_unaligned_warnings(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
         find_unclipped_text_rects(shapes, "Unaligned")
             .into_iter()
@@ -2857,6 +3056,7 @@ mod tests {
             ActiveModal::NotebookSettings,
             ActiveModal::ConfirmDeleteNotebook,
             ActiveModal::ConfirmReorderPage,
+            ActiveModal::InsertPdfPosition,
             ActiveModal::AccountSync,
             ActiveModal::AddAccount,
             ActiveModal::FirstAccessNickname,

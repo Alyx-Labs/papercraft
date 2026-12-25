@@ -391,6 +391,23 @@ pub enum PdfImportTarget {
     InsertIntoActive,
 }
 
+/// Position chosen in the Insert PDF modal before committing pages into the active notebook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum PdfInsertPosition {
+    #[default]
+    AfterCurrent,
+    End,
+    Start,
+}
+
+/// Selected PDF file(s) waiting for placement confirmation in [`modal::ActiveModal::InsertPdfPosition`].
+#[derive(Clone, Debug)]
+pub(crate) struct PendingPdfInsertPrompt {
+    pub(crate) target_notebook_id: String,
+    pub(crate) placement: PdfInsertPosition,
+    pub(crate) items: Vec<QueuedPdfImportItem>,
+}
+
 /// Library placement metadata captured from the active Library view when creating or importing a notebook.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NewNotebookPlacement {
@@ -666,6 +683,7 @@ pub struct ViewState {
     pub selected_page_indices: Vec<usize>,
     pub pages_drag_source: Option<usize>,
     pub pending_page_reorder: Option<PendingPageReorder>,
+    pub(crate) pending_pdf_insert: Option<PendingPdfInsertPrompt>,
     pub transfer_pages_list: Vec<usize>,
     pub transfer_move_mode: bool,
     pub transfer_create_new_notebook: bool,
@@ -921,6 +939,7 @@ impl Default for ViewState {
             selected_page_indices: Vec::new(),
             pages_drag_source: None,
             pending_page_reorder: None,
+            pending_pdf_insert: None,
             transfer_pages_list: Vec::new(),
             transfer_move_mode: false,
             transfer_create_new_notebook: false,
@@ -1652,10 +1671,17 @@ struct AsyncOpenBatchContext {
     stay_in_home: bool,
     remaining_announced: usize,
     require_explicit_finish: bool,
+    awaiting_position: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PdfInsertCursor {
+    insert_at: Option<usize>,
+    after_page: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
-struct QueuedPdfImportItem {
+pub(crate) struct QueuedPdfImportItem {
     picked: PickedOpenFile,
     target: PdfImportTarget,
     placement: NewNotebookPlacement,
@@ -1672,7 +1698,7 @@ struct PdfBatchProgress {
     imported_count: usize,
     total_inserted_pages: usize,
     first_inserted_page: Option<usize>,
-    insert_after_page: Option<usize>,
+    insert_cursor: PdfInsertCursor,
     errors: Vec<String>,
     stopped_at_notebook_limit: bool,
 }
@@ -2341,7 +2367,7 @@ impl PaperCraftApp {
     fn prepare_pdf_item_sync(
         picked: &PickedOpenFile,
         target: PdfImportTarget,
-        after_page: Option<usize>,
+        cursor: PdfInsertCursor,
     ) -> Result<papercraft_engine::PreparedPdfImport, String> {
         let mode = match target {
             PdfImportTarget::NewNotebook => papercraft_engine::PdfImportMode::NewNotebook,
@@ -2372,7 +2398,8 @@ impl PaperCraftApp {
         }
         .map_err(|err| err.to_string())?;
         if target == PdfImportTarget::InsertIntoActive {
-            prepared.after_page = after_page;
+            prepared.insert_at = cursor.insert_at;
+            prepared.after_page = cursor.after_page;
         }
         Ok(prepared)
     }
@@ -2383,20 +2410,31 @@ impl PaperCraftApp {
         add_total: usize,
         stay_in_home: bool,
     ) {
+        let cursor = if target == PdfImportTarget::InsertIntoActive {
+            PdfInsertCursor {
+                insert_at: None,
+                after_page: Some(self.session.doc.active_page_index()),
+            }
+        } else {
+            PdfInsertCursor::default()
+        };
+        self.ensure_pdf_batch_progress_with_cursor(target, add_total, stay_in_home, cursor);
+    }
+
+    fn ensure_pdf_batch_progress_with_cursor(
+        &mut self,
+        target: PdfImportTarget,
+        add_total: usize,
+        stay_in_home: bool,
+        insert_cursor: PdfInsertCursor,
+    ) {
         if let Some(ref mut batch) = self.pdf_batch_progress {
             batch.total_count = batch.total_count.saturating_add(add_total);
             batch.stay_in_home |= stay_in_home;
             return;
         }
-        let (target_notebook_id, insert_after_page) = if target == PdfImportTarget::InsertIntoActive
-        {
-            (
-                Some(self.session.doc.id.clone()),
-                Some(self.session.doc.active_page_index()),
-            )
-        } else {
-            (None, None)
-        };
+        let target_notebook_id =
+            (target == PdfImportTarget::InsertIntoActive).then(|| self.session.doc.id.clone());
         self.pdf_batch_progress = Some(PdfBatchProgress {
             target,
             stay_in_home,
@@ -2406,7 +2444,7 @@ impl PaperCraftApp {
             imported_count: 0,
             total_inserted_pages: 0,
             first_inserted_page: None,
-            insert_after_page,
+            insert_cursor,
             errors: Vec::new(),
             stopped_at_notebook_limit: false,
         });
@@ -2628,8 +2666,12 @@ impl PaperCraftApp {
                                 batch.first_inserted_page = Some(start);
                             }
                             if inserted > 0 {
-                                batch.insert_after_page =
-                                    Some(start.saturating_add(inserted).saturating_sub(1));
+                                batch.insert_cursor = PdfInsertCursor {
+                                    insert_at: None,
+                                    after_page: Some(
+                                        start.saturating_add(inserted).saturating_sub(1),
+                                    ),
+                                };
                             }
                         }
                     }
@@ -2681,7 +2723,7 @@ impl PaperCraftApp {
     fn start_async_pdf_import(
         &mut self,
         item: QueuedPdfImportItem,
-        after_page: Option<usize>,
+        cursor: PdfInsertCursor,
         ctx: egui::Context,
     ) -> bool {
         let target = item.target;
@@ -2713,7 +2755,8 @@ impl PaperCraftApp {
                 }
                 .map(|mut prepared| {
                     if target == PdfImportTarget::InsertIntoActive {
-                        prepared.after_page = after_page;
+                        prepared.insert_at = cursor.insert_at;
+                        prepared.after_page = cursor.after_page;
                     }
                     prepared
                 })
@@ -2782,12 +2825,12 @@ impl PaperCraftApp {
             let Some(item) = self.pdf_import_queue.pop_front() else {
                 break;
             };
-            let after_page = if item.target == PdfImportTarget::InsertIntoActive {
+            let insert_cursor = if item.target == PdfImportTarget::InsertIntoActive {
                 self.pdf_batch_progress
                     .as_ref()
-                    .and_then(|b| b.insert_after_page)
+                    .map_or_else(PdfInsertCursor::default, |b| b.insert_cursor)
             } else {
-                None
+                PdfInsertCursor::default()
             };
 
             #[cfg(not(target_arch = "wasm32"))]
@@ -2796,7 +2839,7 @@ impl PaperCraftApp {
                     PickedOpenFile::Path(_) => true,
                     PickedOpenFile::Bytes { bytes, .. } => bytes.len() > 256 * 1024,
                 };
-                if should_async && self.start_async_pdf_import(item.clone(), after_page, ctx) {
+                if should_async && self.start_async_pdf_import(item.clone(), insert_cursor, ctx) {
                     return;
                 }
             }
@@ -2806,7 +2849,7 @@ impl PaperCraftApp {
                 .as_ref()
                 .is_some_and(|b| b.stay_in_home);
             let persist_now = self.last_ctx.is_none();
-            let res = Self::prepare_pdf_item_sync(&item.picked, item.target, after_page);
+            let res = Self::prepare_pdf_item_sync(&item.picked, item.target, insert_cursor);
             let _ = self.apply_prepared_pdf_result_with_home_option(
                 res,
                 &item.display_name,
@@ -3612,6 +3655,115 @@ impl PaperCraftApp {
         }
     }
 
+    fn pdf_insert_cursor_for_position(&self, position: PdfInsertPosition) -> PdfInsertCursor {
+        match position {
+            PdfInsertPosition::AfterCurrent => PdfInsertCursor {
+                insert_at: None,
+                after_page: Some(self.session.doc.active_page_index()),
+            },
+            PdfInsertPosition::End => PdfInsertCursor {
+                insert_at: Some(self.session.doc.page_count()),
+                after_page: None,
+            },
+            PdfInsertPosition::Start => PdfInsertCursor {
+                insert_at: Some(usize::from(self.session.doc.has_cover_page())),
+                after_page: None,
+            },
+        }
+    }
+
+    pub(crate) fn stage_pdf_insert_prompt(&mut self, items: Vec<QueuedPdfImportItem>) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        if self.session.is_read_only() {
+            let msg =
+                "Read-Only mode is active — unlock the notebook to insert files.".to_string();
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+            return false;
+        }
+        canvas::commit_pending_text(self);
+        let notebook_id = self.session.doc.id.clone();
+        if let Some(ref mut pending) = self.view.pending_pdf_insert
+            && pending.target_notebook_id == notebook_id
+        {
+            pending.items.extend(items);
+        } else {
+            self.view.pending_pdf_insert = Some(PendingPdfInsertPrompt {
+                target_notebook_id: notebook_id,
+                placement: PdfInsertPosition::AfterCurrent,
+                items,
+            });
+        }
+        if self.view.active_modal != Some(modal::ActiveModal::InsertPdfPosition) {
+            modal::open(self, modal::ActiveModal::InsertPdfPosition);
+        }
+        true
+    }
+
+    pub(crate) fn confirm_pending_pdf_insert(
+        &mut self,
+        pending: PendingPdfInsertPrompt,
+        position: PdfInsertPosition,
+    ) -> bool {
+        if pending.items.is_empty() {
+            return false;
+        }
+        if pending.target_notebook_id != self.session.doc.id {
+            let msg = "Switched notebooks before PDF insertion finished.".to_string();
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+            return false;
+        }
+        if self.session.is_read_only() {
+            let msg =
+                "Read-Only mode is active — unlock the notebook to insert files.".to_string();
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+            return false;
+        }
+        canvas::commit_pending_text(self);
+        let rev_before = self.session.revision;
+        let insert_cursor = self.pdf_insert_cursor_for_position(position);
+        let mut extra_announced = 0usize;
+        if let Some(ref mut open_batch) = self.async_open_batch
+            && open_batch.awaiting_position
+        {
+            open_batch.awaiting_position = false;
+            extra_announced = open_batch.remaining_announced;
+        }
+        let add_total = pending.items.len().saturating_add(extra_announced);
+        self.ensure_pdf_batch_progress_with_cursor(
+            PdfImportTarget::InsertIntoActive,
+            add_total,
+            false,
+            insert_cursor,
+        );
+        for item in pending.items {
+            self.pdf_import_queue.push_back(item);
+        }
+        self.pump_pdf_import_queue();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pdf_import_job.is_some() {
+            return true;
+        }
+        self.session.revision > rev_before
+    }
+
+    pub(crate) fn cancel_pending_pdf_insert(&mut self) {
+        if self.view.pending_pdf_insert.take().is_some() {
+            if self
+                .async_open_batch
+                .as_ref()
+                .is_some_and(|b| b.awaiting_position)
+            {
+                self.async_open_batch = None;
+            }
+            self.session.last_export_status = Some("PDF insertion cancelled.".to_string());
+        }
+    }
+
     fn import_pdf_batch_from_picked(
         &mut self,
         picked_list: Vec<PickedOpenFile>,
@@ -3622,7 +3774,33 @@ impl PaperCraftApp {
             return false;
         }
         if target == PdfImportTarget::InsertIntoActive {
+            let items: Vec<QueuedPdfImportItem> = picked_list
+                .into_iter()
+                .map(|picked| {
+                    let display_name = Self::picked_pdf_display_name(&picked);
+                    QueuedPdfImportItem {
+                        picked,
+                        target,
+                        placement: placement.clone(),
+                        display_name,
+                    }
+                })
+                .collect();
+            if self.pdf_batch_progress.is_none() {
+                return self.stage_pdf_insert_prompt(items);
+            }
             canvas::commit_pending_text(self);
+            let rev_before = self.session.revision;
+            self.ensure_pdf_batch_progress(target, items.len(), false);
+            for item in items {
+                self.pdf_import_queue.push_back(item);
+            }
+            self.pump_pdf_import_queue();
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.pdf_import_job.is_some() {
+                return true;
+            }
+            return self.session.revision > rev_before;
         }
         let rev_before = self.session.revision;
         let batch_len = picked_list.len();
@@ -3994,20 +4172,26 @@ impl PaperCraftApp {
                 let target = open_batch.target;
                 let placement = open_batch.placement.clone();
                 let had_announced = open_batch.remaining_announced > 0;
+                let awaiting_position = open_batch.awaiting_position;
                 open_batch.remaining_announced = open_batch.remaining_announced.saturating_sub(1);
                 if open_batch.require_explicit_finish || open_batch.remaining_announced > 0 {
                     self.async_open_batch = Some(open_batch);
                 }
                 let display_name = Self::picked_pdf_display_name(&picked);
-                if !had_announced {
-                    self.ensure_pdf_batch_progress(target, 1, false);
-                }
-                self.pdf_import_queue.push_back(QueuedPdfImportItem {
+                let item = QueuedPdfImportItem {
                     picked,
                     target,
                     placement,
                     display_name,
-                });
+                };
+                if awaiting_position {
+                    let _ = self.stage_pdf_insert_prompt(vec![item]);
+                    return;
+                }
+                if !had_announced {
+                    self.ensure_pdf_batch_progress(target, 1, false);
+                }
+                self.pdf_import_queue.push_back(item);
                 self.pump_pdf_import_queue();
                 return;
             }
@@ -4143,10 +4327,14 @@ impl PaperCraftApp {
         let stay_in_home = target == PdfImportTarget::NewNotebook
             && self.view.screen == AppScreen::Home
             && count > 1;
+        let defer_for_modal =
+            target == PdfImportTarget::InsertIntoActive && self.pdf_batch_progress.is_none();
         if target == PdfImportTarget::InsertIntoActive {
             canvas::commit_pending_text(self);
         }
-        self.ensure_pdf_batch_progress(target, count, stay_in_home);
+        if !defer_for_modal {
+            self.ensure_pdf_batch_progress(target, count, stay_in_home);
+        }
         if let Some(ref mut existing) = self.async_open_batch {
             existing.remaining_announced = existing.remaining_announced.saturating_add(count);
             existing.require_explicit_finish |= require_explicit_finish;
@@ -4158,19 +4346,26 @@ impl PaperCraftApp {
                 stay_in_home,
                 remaining_announced: count,
                 require_explicit_finish,
+                awaiting_position: defer_for_modal,
             });
         }
-        self.refresh_pdf_in_flight_status(None);
+        if !defer_for_modal {
+            self.refresh_pdf_in_flight_status(None);
+        }
     }
 
     fn finish_async_open_batch(&mut self) {
-        if let Some(open_batch) = self.async_open_batch.take()
-            && open_batch.remaining_announced > 0
-            && let Some(ref mut progress) = self.pdf_batch_progress
-        {
-            progress.total_count = progress
-                .total_count
-                .saturating_sub(open_batch.remaining_announced);
+        if let Some(open_batch) = self.async_open_batch.take() {
+            if open_batch.awaiting_position {
+                return;
+            }
+            if open_batch.remaining_announced > 0
+                && let Some(ref mut progress) = self.pdf_batch_progress
+            {
+                progress.total_count = progress
+                    .total_count
+                    .saturating_sub(open_batch.remaining_announced);
+            }
         }
         self.pump_pdf_import_queue();
     }
@@ -4232,18 +4427,21 @@ impl PaperCraftApp {
         self.view.pdf_import_placement = None;
         if let Some(mut open_batch) = self.async_open_batch.take() {
             let had_announced = open_batch.remaining_announced > 0;
+            let awaiting_position = open_batch.awaiting_position;
             open_batch.remaining_announced = open_batch.remaining_announced.saturating_sub(1);
             if open_batch.require_explicit_finish || open_batch.remaining_announced > 0 {
                 self.async_open_batch = Some(open_batch);
             }
-            if let Some(ref mut progress) = self.pdf_batch_progress {
+            if awaiting_position {
+                self.view.pdf_import_error = Some(msg.clone());
+            } else if let Some(ref mut progress) = self.pdf_batch_progress {
                 if !had_announced {
                     progress.total_count = progress.total_count.saturating_add(1);
                 }
                 progress.processed_count = progress.processed_count.saturating_add(1);
                 progress.errors.push(msg.clone());
             }
-            if self.async_open_batch.is_none() {
+            if self.async_open_batch.is_none() && !awaiting_position {
                 self.finalize_pdf_batch_if_idle();
             }
         } else if had_sticker_import {
@@ -10823,9 +11021,13 @@ mod tests {
         assert!(app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
         assert_eq!(app.view.screen, AppScreen::Editor);
         assert_eq!(app.session.doc.title, "Syllabus");
-        assert_eq!(app.session.doc.page_count(), 3);
-        assert!(app.session.doc.has_cover_page());
-        assert!(app.session.doc.pages[1].pdf_backdrop.is_some());
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
+        assert!(app.session.doc.pages[0].pdf_backdrop.is_some());
         assert_eq!(app.view.pdf_import_error, None);
 
         // Dark theme + auto-contrast must keep ink context un-inverted on white PDF sheets.
@@ -10864,14 +11066,34 @@ mod tests {
         assert_eq!(app.view.screen, AppScreen::Home);
         run_frame(&ctx, &mut app, 0.25);
 
-        // Insert PDF pages into an existing notebook via InsertIntoActive target.
+        // Insert PDF pages into an existing notebook via InsertIntoActive target (prompts modal first).
         open_notebook_in_editor(&mut app, 0);
         assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
+        assert_eq!(
+            app.view.active_modal,
+            Some(modal::ActiveModal::InsertPdfPosition)
+        );
+        assert_eq!(app.session.doc.page_count(), 2);
+        run_frame(&ctx, &mut app, 0.35);
+        let pending = app
+            .view
+            .pending_pdf_insert
+            .take()
+            .expect("pending pdf insert prompt");
+        assert!(app.confirm_pending_pdf_insert(pending, PdfInsertPosition::AfterCurrent));
+        modal::close(&mut app);
         assert_eq!(app.session.doc.page_count(), 4);
 
-        // Invalid PDF populates dismissible UI error without crashing.
+        // Invalid PDF populates dismissible UI error without crashing once confirmed.
         return_invalid.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
+        assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
+        let invalid_pending = app
+            .view
+            .pending_pdf_insert
+            .take()
+            .expect("pending invalid pdf insert prompt");
+        assert!(!app.confirm_pending_pdf_insert(invalid_pending, PdfInsertPosition::End));
+        modal::close(&mut app);
         assert!(app.view.pdf_import_error.is_some());
         run_frame(&ctx, &mut app, 0.45);
     }
@@ -10932,8 +11154,12 @@ mod tests {
         assert_eq!(app.view.pdf_import_in_flight, None);
         assert_eq!(app.view.pdf_import_error, None);
         assert_eq!(app.view.screen, AppScreen::Editor);
-        assert_eq!(app.session.doc.page_count(), 3);
-        assert!(app.session.doc.has_cover_page());
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
 
         // Pump a few frames so background PDF renderer finishes page 0 and thumbnails cleanly.
         for _ in 0..8 {
@@ -14698,6 +14924,19 @@ mod tests {
                 PickedOpenFile::Path(path_b.clone()),
             ];
             assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
+            assert_eq!(
+                app.view.active_modal,
+                Some(modal::ActiveModal::InsertPdfPosition)
+            );
+            assert_eq!(app.session.doc.page_count(), initial_pages);
+            let pending = app
+                .view
+                .pending_pdf_insert
+                .take()
+                .expect("pending multi-pdf insert prompt");
+            assert_eq!(pending.items.len(), 2);
+            assert!(app.confirm_pending_pdf_insert(pending, PdfInsertPosition::AfterCurrent));
+            modal::close(&mut app);
 
             let start = std::time::Instant::now();
             let mut t = 0.10;

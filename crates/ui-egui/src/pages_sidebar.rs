@@ -323,7 +323,7 @@ pub(crate) fn show_contents(
         } else {
             scroll_h
         };
-        let scroll_id = ui.make_persistent_id(scroll_id_salt);
+        let scroll_id = ui.make_persistent_id(egui::IdSalt::new(scroll_id_salt));
         egui::scroll_area::State::default().store(ui.ctx(), scroll_id);
         estimated_active_scroll_offset(
             app,
@@ -1977,6 +1977,7 @@ fn draw_page_tile(
         .stroke(egui::Stroke::new(style.stroke_w, style.border_color))
         .corner_radius(12)
         .inner_margin(egui::Margin::same(7))
+        .stroke_pad(1)
         .show(ui, |ui| {
             if style.is_drag_source {
                 ui.multiply_opacity(0.42);
@@ -3331,6 +3332,154 @@ fn paint_thumbnail_foreground_cached(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+const PDF_THUMB_MAX_DIM: u32 = 160;
+#[cfg(not(target_arch = "wasm32"))]
+const PDF_THUMB_MAX_DIM: u32 = 240;
+
+/// Options controlling how a coverless notebook's first page preview is rendered.
+pub(crate) struct FirstPagePreviewOpts {
+    pub notebook_idx: usize,
+    pub scope: &'static str,
+    pub border_color: Color32,
+    pub frame_counter: u64,
+    pub paint_stack: bool,
+    pub show_foreground: bool,
+}
+
+/// Returns `true` when a notebook has no cover (`NoCover`, no custom cover image, and no Cover page)
+/// and should preview its first sheet instead of a dashed cover placeholder.
+#[must_use]
+pub(crate) fn should_preview_first_sheet(doc: &papercraft_doc::Document) -> bool {
+    doc.cover == papercraft_doc::NotebookCover::NoCover
+        && doc.custom_cover.is_none()
+        && !doc.has_cover_page()
+}
+
+/// Paints the base of a coverless notebook's first sheet (optional page stack, paper color/template,
+/// PDF or custom image backdrop, and outer border) and returns the inner front-sheet rectangle.
+pub(crate) fn paint_first_page_sheet_base(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    cover_rect: egui::Rect,
+    doc: &papercraft_doc::Document,
+    prefs: &papercraft_doc::UserStudioConfig,
+    border_color: Color32,
+    paint_stack: bool,
+) -> egui::Rect {
+    if !cover_rect.is_positive() {
+        return cover_rect;
+    }
+    let show_stack = paint_stack && doc.page_count() > 1 && cover_rect.width() >= 18.0;
+    let sheet_rect = if show_stack {
+        let face = crate::cover_art::cover_face_rect(cover_rect);
+        let stack_rect = egui::Rect::from_min_max(
+            egui::pos2(face.left() + face.width() * 0.2, cover_rect.top() + 2.0),
+            egui::pos2(cover_rect.right(), cover_rect.bottom() - 2.0),
+        );
+        let stack_fill = match prefs.theme {
+            papercraft_doc::UiTheme::Dark => Color32::from_rgb(0xE2, 0xE6, 0xEE),
+            papercraft_doc::UiTheme::Light => Color32::from_rgb(0xF1, 0xF5, 0xF9),
+        };
+        painter.rect_filled(stack_rect, egui::CornerRadius::same(3), stack_fill);
+        painter.rect_stroke(
+            stack_rect,
+            egui::CornerRadius::same(3),
+            egui::Stroke::new(1.0, border_color.gamma_multiply(0.85)),
+            egui::StrokeKind::Inside,
+        );
+        face
+    } else {
+        cover_rect
+    };
+    let radius = if sheet_rect.width() <= 24.0 { 2.0 } else { 4.0 };
+    let _ = doc.with_resolved_page(0, |page| {
+        let (auto_contrast, eff_paper_color) = crate::effective_page_ink_context(page, prefs);
+        let paper_colors = eff_paper_color.resolved_colors(prefs.theme, auto_contrast);
+        let has_backdrop = page.pdf_backdrop.is_some() || page.custom_image_backdrop.is_some();
+        let bg = crate::theme::to_color32(paper_colors.background);
+        if sheet_rect.width() <= 24.0 || has_backdrop {
+            painter.rect_filled(sheet_rect, radius, bg);
+            if has_backdrop {
+                crate::pdf_view::paint_page_pdf_backdrop_if_present(
+                    ctx,
+                    painter,
+                    sheet_rect,
+                    doc,
+                    page,
+                    PDF_THUMB_MAX_DIM,
+                );
+            }
+        } else {
+            paint_paper_preview_colors(
+                painter,
+                sheet_rect,
+                page.paper_template,
+                paper_colors,
+                border_color,
+            );
+        }
+    });
+    painter.rect_stroke(
+        sheet_rect,
+        radius,
+        egui::Stroke::new(1.0, border_color),
+        egui::StrokeKind::Inside,
+    );
+    sheet_rect
+}
+
+/// Paints a coverless notebook's first page (paper, PDF/image backdrop, images, and cached ink/text/shapes).
+pub(crate) fn paint_notebook_first_page_preview(
+    ui: &mut egui::Ui,
+    cover_rect: egui::Rect,
+    doc: &papercraft_doc::Document,
+    prefs: &papercraft_doc::UserStudioConfig,
+    opts: FirstPagePreviewOpts,
+) -> egui::Rect {
+    let sheet_rect = paint_first_page_sheet_base(
+        ui.ctx(),
+        ui.painter(),
+        cover_rect,
+        doc,
+        prefs,
+        opts.border_color,
+        opts.paint_stack,
+    );
+    if !opts.show_foreground || !sheet_rect.is_positive() {
+        return sheet_rect;
+    }
+    let radius = if sheet_rect.width() <= 24.0 { 2.0 } else { 4.0 };
+    let _ = doc.with_resolved_page(0, |page| {
+        if !page.has_annotations() {
+            return;
+        }
+        let (auto_contrast, _) = crate::effective_page_ink_context(page, prefs);
+        paint_thumbnail_images(ui, sheet_rect, page);
+        paint_thumbnail_foreground_cached(
+            ui,
+            sheet_rect,
+            ThumbForegroundTarget {
+                page,
+                notebook_idx: opts.notebook_idx,
+                page_idx: 0,
+                scope: opts.scope,
+                theme: prefs.theme,
+                auto_contrast,
+                defer_rebuild: false,
+                frame_counter: opts.frame_counter,
+            },
+        );
+    });
+    ui.painter().rect_stroke(
+        sheet_rect,
+        radius,
+        egui::Stroke::new(1.0, opts.border_color),
+        egui::StrokeKind::Inside,
+    );
+    sheet_rect
+}
+
 /// Paints annotations drawn on Page 1 (Cover) over a Library card's front cover face.
 pub(crate) fn paint_cover_page_annotations(
     ui: &mut egui::Ui,
@@ -3788,9 +3937,8 @@ fn draw_active_footer_action_row(
             t,
         )
         .on_hover_text(if editable {
-            format!(
-                "Insert PDF — select one or more PDF files and insert their pages after Page {page_num}"
-            )
+            "Insert PDF — select one or more PDF files and choose where to insert their pages"
+                .to_string()
         } else {
             "Disabled in Read-Only mode".to_string()
         });
@@ -4086,7 +4234,7 @@ fn draw_add_page_quick_menu(
     draw_card_hairline(ui, t);
     ui.add_space(4.0);
     if crate::library_folders::menu_item(ui, Icon::PdfFile, "Insert PDF Pages...", true, false, t)
-        .on_hover_text("Select one or more PDF files and insert their pages after the active page")
+        .on_hover_text("Select one or more PDF files and choose where to insert their pages")
         .clicked()
     {
         app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
@@ -7517,9 +7665,8 @@ mod tests {
         assert_eq!(app.view.pan, [123.5, -48.25]);
     }
 
-    #[test]
-    fn pdf_import_cover_page_can_be_removed_via_sidebar_or_no_cover_and_stays_removed_on_reopen() {
-        let sample_pdf = b"%PDF-1.4\n\
+    fn sample_two_page_sidebar_pdf() -> Vec<u8> {
+        b"%PDF-1.4\n\
             1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
             2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n\
             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
@@ -7531,8 +7678,11 @@ mod tests {
             0000000122 00000 n \n\
             0000000214 00000 n \n\
             trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n306\n%%EOF\n"
-            .to_vec();
+            .to_vec()
+    }
 
+    fn import_sample_pdf_app() -> (PaperCraftApp, usize) {
+        let sample_pdf = sample_two_page_sidebar_pdf();
         let hooks = crate::PlatformHooks {
             pick_open_file: Some(Box::new(move |kind| {
                 assert_eq!(kind, crate::FileDialogKind::Pdf);
@@ -7546,11 +7696,41 @@ mod tests {
         let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
         assert!(app.trigger_import_pdf_dialog(crate::PdfImportTarget::NewNotebook));
         let pdf_nb_idx = app.session.active_notebook;
+        (app, pdf_nb_idx)
+    }
+
+    #[test]
+    fn pdf_import_starts_without_cover_and_added_cover_can_be_removed_via_sidebar_or_no_cover() {
+        let (mut app, pdf_nb_idx) = import_sample_pdf_app();
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert!(!app.session.doc.is_cover);
+        assert!(app.session.doc.pages[0].pdf_backdrop.is_some());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
+
+        // Returning Home and reopening a coverless imported PDF must NOT add a Cover page.
+        crate::return_to_home(&mut app);
+        crate::open_notebook_in_editor(&mut app, pdf_nb_idx);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
+
+        // Adding a cover later through Notebook Settings prepends the Cover page cleanly.
+        crate::modal::open(&mut app, crate::modal::ActiveModal::NotebookSettings);
+        app.view.notebook_cover_draft = papercraft_doc::NotebookCover::SlateGraphite;
+        app.view.notebook_settings_clear_custom_cover = true;
+        crate::customization_modals::save_notebook_settings_from_draft(&mut app);
         assert_eq!(app.session.doc.page_count(), 3);
         assert!(app.session.doc.has_cover_page());
         assert!(app.session.doc.is_cover);
 
-        // 1. Delete Cover directly from the Pages sidebar footer Trash button while Cover is active.
+        // Delete the added Cover directly from the Pages sidebar footer Trash button while Cover is active.
         let ctx = egui::Context::default();
         let (cover_m, _) = run_sidebar_metrics(&ctx, &mut app, 0.05, vec![]);
         click_sidebar_point(&ctx, &mut app, cover_m.remove_btn_rect.center(), 0.10);
@@ -7584,13 +7764,18 @@ mod tests {
         assert_eq!(app.session.doc.page_count(), 2);
         assert!(!app.session.doc.has_cover_page());
         assert!(app.session.doc.pages[0].pdf_backdrop.is_some());
+    }
 
-        // 2. Right-clicking / opening the Cover tile context menu shows "Remove Cover" and removes it.
+    #[test]
+    fn pdf_import_cover_page_can_be_removed_via_cover_context_menu() {
+        let (mut app, _) = import_sample_pdf_app();
         app.session
             .execute("notebook.rename", &json!({ "cover": "SlateGraphite" }))
             .unwrap();
         assert_eq!(app.session.doc.page_count(), 3);
         assert!(app.session.doc.has_cover_page());
+
+        let ctx = egui::Context::default();
         let (m_with_cover, _) = run_sidebar_metrics(&ctx, &mut app, 0.25, vec![]);
         let _ = run_sidebar_metrics(
             &ctx,
@@ -7648,5 +7833,127 @@ mod tests {
             app.session.doc.cover,
             papercraft_doc::NotebookCover::NoCover
         );
+    }
+
+    #[test]
+    fn switching_active_or_batch_selected_page_keeps_grid_tile_sizes_constant() {
+        fn collect_tile_outer_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+                match shape {
+                    egui::Shape::Path(p) if p.closed && p.points.len() >= 36 => {
+                        let mut rect = egui::Rect::NOTHING;
+                        for &pt in &p.points {
+                            rect.extend_with(pt);
+                        }
+                        let half = p.stroke.width * 0.5;
+                        let outer = rect.expand(half);
+                        if (110.0..=165.0).contains(&outer.width())
+                            && (130.0..=240.0).contains(&outer.height())
+                        {
+                            out.push(outer);
+                        }
+                    }
+                    egui::Shape::Vec(items) => items.iter().for_each(|s| visit(s, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for c in shapes {
+                visit(&c.shape, &mut out);
+            }
+            out.sort_by(|a, b| {
+                a.top()
+                    .total_cmp(&b.top())
+                    .then_with(|| a.left().total_cmp(&b.left()))
+            });
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.pages_sidebar_open = true;
+        while app.session.doc.page_count() < 4 {
+            app.session.execute("page.add", &json!({})).unwrap();
+        }
+        assert_eq!(app.session.doc.page_count(), 4);
+        app.session
+            .execute("page.select", &json!({ "index": 0 }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..16 {
+            time += 0.04;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(time),
+                    predicted_dt: 0.04,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+        let baseline = collect_tile_outer_rects(&shapes);
+        assert_eq!(
+            baseline.len(),
+            4,
+            "expected 4 visible page tile frames, got {baseline:?}"
+        );
+        assert!(
+            (baseline[0].height() - baseline[1].height()).abs() <= 0.05
+                && (baseline[0].bottom() - baseline[1].bottom()).abs() <= 0.05,
+            "row 0 active and inactive tiles must match height/bottom: {baseline:?}"
+        );
+
+        // Animate switching active page 0 -> 1 -> 2 and toggling batch selection on page 3.
+        for (target_page, select_mode) in [(1, false), (2, false), (2, true)] {
+            app.session
+                .execute("page.select", &json!({ "index": target_page }))
+                .unwrap();
+            app.view.pages_select_mode = select_mode;
+            app.view.selected_page_indices = if select_mode { vec![3] } else { Vec::new() };
+            for frame in 1..=20 {
+                time += 0.016;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        time: Some(time),
+                        predicted_dt: 0.016,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        let _ = show_inner(&mut app, ui);
+                    },
+                );
+                let cur = collect_tile_outer_rects(&out.shapes);
+                out.drop_without_applying_deltas();
+                assert_eq!(cur.len(), 4, "frame {frame}: got {cur:?}");
+                for i in 0..4 {
+                    assert!(
+                        (cur[i].left() - baseline[i].left()).abs() <= 0.05
+                            && (cur[i].right() - baseline[i].right()).abs() <= 0.05
+                            && (cur[i].top() - baseline[i].top()).abs() <= 0.05
+                            && (cur[i].bottom() - baseline[i].bottom()).abs() <= 0.05,
+                        "page={target_page} select_mode={select_mode} frame {frame} tile {i}: shifted from {:?} to {:?}",
+                        baseline[i],
+                        cur[i]
+                    );
+                }
+            }
+        }
     }
 }

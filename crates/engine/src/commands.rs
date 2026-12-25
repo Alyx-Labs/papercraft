@@ -1520,6 +1520,8 @@ struct PdfImportParams {
     title: Option<String>,
     source_name: Option<String>,
     mode: Option<PdfImportMode>,
+    #[serde(default)]
+    insert_at: Option<usize>,
     after_page: Option<usize>,
     replace_active: Option<bool>,
     #[serde(default)]
@@ -5724,6 +5726,7 @@ pub struct PreparedPdfImport {
     pub title: Option<String>,
     pub source_name: Option<String>,
     pub mode: PdfImportMode,
+    pub insert_at: Option<usize>,
     pub after_page: Option<usize>,
     pub folder_path: Option<String>,
     pub favorite: Option<bool>,
@@ -5774,6 +5777,7 @@ pub fn prepare_pdf_import_from_bytes(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
         mode,
+        insert_at: None,
         after_page: None,
         folder_path: None,
         favorite: None,
@@ -5829,6 +5833,7 @@ fn prepare_pdf_import_from_params(
             title: p.title,
             source_name,
             mode,
+            insert_at: p.insert_at,
             after_page: p.after_page,
             folder_path: p.folder_path,
             favorite: p.favorite,
@@ -5902,7 +5907,7 @@ fn commit_pdf_as_notebook(
 
     let mut doc = Document::new(first.page_width, first.page_height);
     doc.title = title;
-    doc.cover = NotebookCover::SlateGraphite;
+    doc.cover = NotebookCover::NoCover;
     doc.paper_template = PaperTemplate::Blank;
     doc.paper_color = PaperColor::PureWhite;
     if let Some(ref raw_folder) = req.folder_path {
@@ -5918,17 +5923,7 @@ fn commit_pdf_as_notebook(
         name: pdf_name.clone(),
         bytes: req.bytes,
     }];
-    let mut cover_page = NotebookPage::new(
-        first.page_width,
-        first.page_height,
-        PaperTemplate::Blank,
-        PaperColor::PureWhite,
-    );
-    cover_page.is_cover = true;
-    let mut pages = Vec::with_capacity(req.summary.pages.len().saturating_add(1));
-    pages.push(cover_page);
-    pages.extend(build_pdf_backdrop_pages(0, &req.summary));
-    doc.pages = pages;
+    doc.pages = build_pdf_backdrop_pages(0, &req.summary);
     doc.current_page = 0;
     doc.load_active_from_pages();
 
@@ -5981,13 +5976,16 @@ fn commit_pdf_into_active(
             idx
         }
     };
-    let insert_at = req
-        .after_page
-        .map_or_else(
-            || next.current_page.saturating_add(1),
-            |idx| idx.saturating_add(1),
-        )
-        .min(next.pages.len());
+    let insert_at = if let Some(explicit) = req.insert_at {
+        explicit.min(next.pages.len())
+    } else {
+        req.after_page
+            .map_or_else(
+                || next.current_page.saturating_add(1),
+                |idx| idx.saturating_add(1),
+            )
+            .min(next.pages.len())
+    };
     let new_pages = build_pdf_backdrop_pages(pdf_index, &req.summary);
     let inserted_pages = new_pages.len();
     next.pages.splice(insert_at..insert_at, new_pages);

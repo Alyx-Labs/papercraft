@@ -1581,9 +1581,10 @@ mod pdf_command_tests {
             )
             .expect("import pdf");
         assert_eq!(res["mode"], "new_notebook");
-        assert_eq!(res["pageCount"], 3);
-        assert!(s.doc.has_cover_page());
-        assert!(s.doc.is_cover);
+        assert_eq!(res["pageCount"], 2);
+        assert!(!s.doc.has_cover_page());
+        assert!(!s.doc.is_cover);
+        assert_eq!(s.doc.cover, papercraft_doc::NotebookCover::NoCover);
         assert!(s.doc.created_at_ms > 0);
         assert!(s.doc.updated_at_ms > 0);
         assert!(s.doc.meta_updated_at_ms > 0);
@@ -1591,12 +1592,11 @@ mod pdf_command_tests {
         assert_eq!(s.doc.width, 600);
         assert_eq!(s.doc.height, 800);
         assert_eq!(s.doc.pdf_documents.len(), 1);
-        assert!(s.doc.pdf_backdrop.is_none());
+        assert!(s.doc.pdf_backdrop.is_some());
 
-        // Switch to page 2 (first PDF page, portrait) then page 3 (landscape PDF page).
+        // Switch to page 2 (landscape PDF page).
         s.execute("page.select", &json!({ "index": 1 })).unwrap();
         assert!(s.doc.pdf_backdrop.is_some());
-        s.execute("page.select", &json!({ "index": 2 })).unwrap();
         assert_eq!(s.doc.width, 800);
         assert_eq!(s.doc.height, 400);
 
@@ -1774,8 +1774,9 @@ mod pdf_command_tests {
                 &json!({ "path": temp_path.to_string_lossy(), "mode": "new_notebook", "replace_active": true }),
             )
             .expect("pdf.import command > 32 MiB should succeed");
-        assert_eq!(cmd_res["pageCount"], 2);
-        assert!(s.doc.has_cover_page());
+        assert_eq!(cmd_res["pageCount"], 1);
+        assert!(!s.doc.has_cover_page());
+        assert_eq!(s.doc.cover, papercraft_doc::NotebookCover::NoCover);
         assert_eq!(s.doc.pdf_documents.len(), 1);
         assert_eq!(s.doc.pdf_documents[0].bytes.len(), pdf_34_a.len());
 
@@ -1791,9 +1792,9 @@ mod pdf_command_tests {
             .expect("combined embedded PDFs > 64 MiB should import cleanly");
         assert_eq!(res_b["insertedPages"], 1);
         assert_eq!(s.doc.pdf_documents.len(), 2);
-        assert_eq!(s.doc.page_count(), 3);
+        assert_eq!(s.doc.page_count(), 2);
 
-        // Importing a 550-page PDF must succeed (Cover + 550 PDF pages) and allow adding/duplicating more pages.
+        // Importing a 550-page PDF must succeed (no automatic cover) and allow adding/duplicating more pages.
         let pdf_550 = sample_n_page_pdf(550);
         let res_550 = s
             .import_pdf_bytes(
@@ -1803,18 +1804,19 @@ mod pdf_command_tests {
                 false,
             )
             .expect("550-page PDF should import without 500-page limit");
-        assert_eq!(res_550["pageCount"], 551);
-        assert_eq!(s.doc.page_count(), 551);
+        assert_eq!(res_550["pageCount"], 550);
+        assert_eq!(s.doc.page_count(), 550);
         s.execute("page.add", &Value::Null).unwrap();
-        assert_eq!(s.doc.page_count(), 552);
+        assert_eq!(s.doc.page_count(), 551);
         s.execute("page.duplicate", &Value::Null).unwrap();
-        assert_eq!(s.doc.page_count(), 553);
+        assert_eq!(s.doc.page_count(), 552);
 
-        // Binary .ncraft round-trip preserves all 553 pages.
+        // Binary .ncraft round-trip preserves all 552 pages without adding a cover.
         let saved = papercraft_format::save_document_bytes(&s.doc).unwrap();
         let reloaded = papercraft_format::load_document_bytes(&saved).unwrap();
-        assert_eq!(reloaded.page_count(), 553);
-        assert!(reloaded.has_cover_page());
+        assert_eq!(reloaded.page_count(), 552);
+        assert!(!reloaded.has_cover_page());
+        assert_eq!(reloaded.cover, papercraft_doc::NotebookCover::NoCover);
         assert_eq!(reloaded.pdf_documents.len(), 1);
     }
 

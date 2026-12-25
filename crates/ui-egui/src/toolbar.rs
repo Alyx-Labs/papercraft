@@ -8054,6 +8054,10 @@ fn show_color_dock_in_rect(
         .order(egui::Order::Middle)
         .fixed_pos(render_pos)
         .constrain_to(area_constrain_rect)
+        // `render_pos` is already clamped to this frame's exact layout bounds; disable egui's
+        // stale-size clamping so shrinking the dock in a corner never kicks it inward and snaps
+        // back. `constrain_rect` still clips painting and hit-testing.
+        .constrain(false)
         .interactable(dock_open)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
@@ -20552,6 +20556,272 @@ mod tests {
                 (app.view.color_dock.last_rect.width() - collapsed.width()).abs() < 0.5,
                 "{pos:?}: dock must collapse back after leaving"
             );
+        }
+    }
+
+    #[test]
+    fn floating_dock_in_corners_does_not_jitter_or_reopen_when_closing() {
+        fn swatch_centers_x(shapes: &[egui::epaint::ClippedShape], dock: egui::Rect) -> Vec<f32> {
+            fn visit(shape: &egui::Shape, dock: egui::Rect, out: &mut Vec<f32>) {
+                if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                    if dock.contains(center) && (6.0..=9.0).contains(&radius) {
+                        out.push(center.x);
+                    }
+                    return;
+                }
+                if let egui::Shape::Vec(items) = shape {
+                    items.iter().for_each(|s| visit(s, dock, out));
+                }
+            }
+            let mut out = Vec::new();
+            for c in shapes {
+                visit(&c.shape, dock, &mut out);
+            }
+            out
+        }
+
+        let viewport = Vec2::new(1280.0, 800.0);
+        let corners = [
+            (
+                "top_left",
+                ToolbarPosition::Top,
+                egui::pos2(0.0, 0.0),
+                false,
+                true,
+            ),
+            (
+                "top_right",
+                ToolbarPosition::Top,
+                egui::pos2(1280.0, 0.0),
+                true,
+                true,
+            ),
+            (
+                "bottom_left",
+                ToolbarPosition::Top,
+                egui::pos2(0.0, 800.0),
+                false,
+                true,
+            ),
+            (
+                "bottom_right",
+                ToolbarPosition::Top,
+                egui::pos2(1280.0, 800.0),
+                true,
+                false,
+            ),
+            (
+                "bottom_bar_right",
+                ToolbarPosition::Bottom,
+                egui::pos2(1280.0, 800.0),
+                true,
+                false,
+            ),
+        ];
+
+        for (label, toolbar_pos, target_pos, expect_on_left, via_pointer) in corners {
+            for dt in [0.016_f32, 0.033_f32] {
+                let mut app = PaperCraftApp::default();
+                let t = Tokens::for_prefs(&app.session.prefs);
+                crate::open_notebook_in_editor(&mut app, 0);
+                app.view.motion.screen =
+                    crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+                app.view.pages_sidebar_open = false;
+                app.view.inspector_open = false;
+                crate::apply_toolbar_position(&mut app, toolbar_pos);
+                app.view.color_dock.custom_pos = Some(target_pos);
+                let ctx = egui::Context::default();
+                let mut time = 0.0_f64;
+                for _ in 0..10 {
+                    time += 0.05;
+                    let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+                }
+                assert_eq!(
+                    app.view.color_dock.presets_on_left, expect_on_left,
+                    "{label} dt={dt}: unexpected presets side"
+                );
+                let collapsed = app.view.color_dock.last_rect;
+                let rest_anchor_x = if expect_on_left {
+                    collapsed.right()
+                } else {
+                    collapsed.left()
+                };
+                let rest_y = collapsed.top();
+                let rest_shapes =
+                    step_editor_frame(&ctx, &mut app, viewport, time + 0.05, 0.05, Vec::new()).0;
+                time += 0.05;
+                let rest_swatch_x = swatch_centers_x(&rest_shapes, collapsed)[0];
+
+                // Pin presets open so the dock sits fully expanded in the corner.
+                if via_pointer {
+                    let toggle = dock_preset_toggle_btn_pos(collapsed, expect_on_left);
+                    time += 0.016;
+                    let _ = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.016,
+                        vec![
+                            egui::Event::PointerMoved(toggle),
+                            egui::Event::PointerButton {
+                                pos: toggle,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                    time += 0.016;
+                    let _ = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.016,
+                        vec![egui::Event::PointerButton {
+                            pos: toggle,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                } else {
+                    app.session
+                        .execute("theme.set", &json!({ "dock_presets_pinned": true }))
+                        .expect("pin presets");
+                }
+                for _ in 0..20 {
+                    time += 0.02;
+                    let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.02, Vec::new());
+                }
+                let expanded = app.view.color_dock.last_rect;
+                assert!(
+                    expanded.width() >= 104.0,
+                    "{label} dt={dt}: presets failed to expand, got {expanded:?}"
+                );
+
+                // Unpin near the toggle's outer edge (keeping the pointer there when clickable),
+                // then step the closing animation.
+                let unpin_pos = dock_preset_toggle_btn_pos(expanded, expect_on_left)
+                    + egui::vec2(if expect_on_left { 10.0 } else { -10.0 }, 0.0);
+                if via_pointer {
+                    time += f64::from(dt);
+                    let _ = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        dt,
+                        vec![
+                            egui::Event::PointerMoved(unpin_pos),
+                            egui::Event::PointerButton {
+                                pos: unpin_pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                    time += f64::from(dt);
+                    let _ = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        dt,
+                        vec![egui::Event::PointerButton {
+                            pos: unpin_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                } else {
+                    app.session
+                        .execute("theme.set", &json!({ "dock_presets_pinned": false }))
+                        .expect("unpin presets");
+                }
+                assert!(
+                    !app.session.prefs.dock_presets_pinned,
+                    "{label} dt={dt}: toggle did not unpin"
+                );
+                for frame in 1..=30 {
+                    time += f64::from(dt);
+                    let events = if via_pointer {
+                        vec![egui::Event::PointerMoved(unpin_pos)]
+                    } else {
+                        Vec::new()
+                    };
+                    let shapes =
+                        step_editor_frame(&ctx, &mut app, viewport, time, dt, events).0;
+                    let dock = app.view.color_dock.last_rect;
+                    let anchor_x = if expect_on_left {
+                        dock.right()
+                    } else {
+                        dock.left()
+                    };
+                    assert!(
+                        (anchor_x - rest_anchor_x).abs() < 0.01,
+                        "{label} dt={dt} frame {frame}: anchored edge jittered from {rest_anchor_x} to {anchor_x} (dock={dock:?})"
+                    );
+                    assert!(
+                        (dock.top() - rest_y).abs() < 0.01,
+                        "{label} dt={dt} frame {frame}: top edge jittered from {rest_y} to {} (dock={dock:?})",
+                        dock.top()
+                    );
+                    assert!(
+                        !app.view.color_dock.presets_hover_open,
+                        "{label} dt={dt} frame {frame}: presets reopened via hover while closing"
+                    );
+                    let painted = find_rounded_frame_in_shapes(
+                        &shapes,
+                        t.panel_bg,
+                        COLOR_DOCK_CORNER_RADIUS,
+                        Vec2::new(40.0, 200.0),
+                        Vec2::new(200.0, 700.0),
+                    )
+                    .expect("painted dock frame");
+                    assert!(
+                        (painted.left() - dock.left()).abs() < 0.01
+                            && (painted.right() - dock.right()).abs() < 0.01,
+                        "{label} dt={dt} frame {frame}: painted frame {painted:?} != dock {dock:?}"
+                    );
+                    for x in swatch_centers_x(&shapes, dock) {
+                        if (x - rest_swatch_x).abs() < 20.0 {
+                            assert!(
+                                (x - rest_swatch_x).abs() < 0.01,
+                                "{label} dt={dt} frame {frame}: color column jittered from {rest_swatch_x} to {x}"
+                            );
+                        }
+                    }
+                    assert!(
+                        dock.left() >= 4.0 && dock.right() <= viewport.x - 4.0,
+                        "{label} dt={dt} frame {frame}: dock escaped viewport horizontal margin: {dock:?}"
+                    );
+                }
+                assert!(
+                    (app.view.color_dock.last_rect.width() - collapsed.width()).abs() < 0.5,
+                    "{label} dt={dt}: dock failed to stay collapsed: {:?}",
+                    app.view.color_dock.last_rect
+                );
+
+                // Also verify closing the dock itself (switching to Eraser) in the corner does not shift.
+                app.session.active_tool = ToolKind::Eraser;
+                for frame in 1..=20 {
+                    time += f64::from(dt);
+                    let _ = step_editor_frame(&ctx, &mut app, viewport, time, dt, Vec::new());
+                    let dock = app.view.color_dock.last_rect;
+                    if dock.is_positive() {
+                        assert!(
+                            (dock.left() - collapsed.left()).abs() < 0.01
+                                && (dock.right() - collapsed.right()).abs() < 0.01
+                                && (dock.top() - collapsed.top()).abs() < 0.01,
+                            "{label} dt={dt} close frame {frame}: dock shifted from {collapsed:?} to {dock:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 
