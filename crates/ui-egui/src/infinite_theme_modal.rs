@@ -5,7 +5,8 @@ use egui::Color32;
 use crate::icons::Icon;
 use crate::modal::{ActiveModal, ModalMetrics};
 use crate::welcome_modal::{
-    FeatureItem, IllustratedModalSpec, IllustratedModalTheme, show_illustrated_modal,
+    FeatureItem, IllustratedModalAction, IllustratedModalSpec, IllustratedModalTheme,
+    show_illustrated_modal,
 };
 use crate::{PaperCraftApp, SettingsTab};
 
@@ -81,9 +82,15 @@ pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     }
 }
 
+/// Marks the Infinite theme notice as seen and closes the modal without changing theme prefs.
+pub(crate) fn dismiss_only(app: &mut PaperCraftApp) {
+    dismiss_notice(app);
+    crate::modal::close(app);
+}
+
 /// Applies the Magenta Pop starter preset when Infinite is not yet enabled or whenever the
-/// active release notice is being dismissed, marks the notice seen, opens Appearance settings,
-/// and closes the modal.
+/// active release notice is being dismissed via the CTA button, marks the notice seen, opens
+/// Appearance settings, and closes the modal.
 pub(crate) fn activate_and_close(app: &mut PaperCraftApp) {
     let should_apply_onboarding = !app.session.prefs.infinite_theme.enabled
         || app.session.should_show_infinite_theme_notice();
@@ -124,10 +131,19 @@ pub(crate) fn show(
     let spec = build_spec(cta_label);
     let (metrics, action) =
         show_illustrated_modal(app, ui, &spec, eased, backdrop_eased, interactive);
-    if interactive && action.is_some() {
-        activate_and_close(app);
-        crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
-        ui.ctx().request_repaint();
+    if interactive {
+        match action {
+            Some(IllustratedModalAction::Cta) => {
+                activate_and_close(app);
+                crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                ui.ctx().request_repaint();
+            }
+            Some(IllustratedModalAction::Close) => {
+                dismiss_only(app);
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
     }
     metrics
 }
@@ -369,6 +385,17 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.prefs.infinite_theme.enabled);
 
+        // Re-open and click Close X -> dismisses notice without enabling Infinite or changing theme.
+        crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
+        let _ =
+            settle_and_assert_layout(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
+        let close_center =
+            close_button_center(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
+        click_pos(&ctx, &mut app, viewport, &mut time, close_center);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(!app.session.prefs.infinite_theme.enabled);
+
         // Re-open and click CTA -> applies Magenta Pop preset, keeps Appearance open, closes modal.
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
@@ -544,8 +571,9 @@ mod tests {
     }
 
     fn verify_infinite_theme_reactivation_and_normal_updates(dir: &std::path::Path) {
-        // Users who already completed revision 1 (or legacy seen flag) see the modal again once,
-        // and either Close X or CTA applies Magenta Pop even with a custom theme already set.
+        // Users who already completed revision 1 (or legacy seen flag) see the modal again once.
+        // Clicking CTA applies Magenta Pop and opens Appearance; clicking Close X only dismisses
+        // the notice and preserves the user's existing theme.
         for (seen_version, seen_revision, use_cta) in [("0.7.3", 0, false), ("0.15.0", 1, true)] {
             let mut prior = papercraft_sync::load_global_state(dir);
             prior.infinite_theme_notice_seen = true;
@@ -562,6 +590,7 @@ mod tests {
                     "theme.set",
                     &serde_json::json!({
                         "theme": "Dark",
+                        "infinite_enabled": true,
                         "infinite_color_hex": "#112233"
                     }),
                 )
@@ -621,7 +650,24 @@ mod tests {
                     .infinite_theme_notice_seen_revision(),
                 papercraft_sync::INFINITE_THEME_NOTICE_REVISION
             );
-            assert_magenta_pop_applied(&reactivated_app);
+            if use_cta {
+                assert_magenta_pop_applied(&reactivated_app);
+                assert!(reactivated_app.view.inspector_open);
+                assert_eq!(reactivated_app.view.settings_tab, SettingsTab::Appearance);
+            } else {
+                assert_eq!(reactivated_app.session.prefs.theme, UiTheme::Dark);
+                assert!(reactivated_app.session.prefs.infinite_theme.enabled);
+                assert_eq!(
+                    reactivated_app
+                        .session
+                        .prefs
+                        .infinite_theme
+                        .custom_color
+                        .map(papercraft_color::Color::to_hex),
+                    Some("#112233".to_string())
+                );
+                assert!(!reactivated_app.view.inspector_open);
+            }
         }
 
         // Once the active revision has been dismissed, subsequent launches stay quiet unless bumped.
@@ -648,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn infinite_theme_modal_appears_once_per_user_and_switches_to_light_on_activate() {
+    fn infinite_theme_modal_appears_once_per_user_and_close_preserves_theme() {
         let dir = std::env::temp_dir().join(format!(
             "papercraft_infinite_release_ui_{}_{}",
             std::process::id(),
@@ -698,10 +744,9 @@ mod tests {
         click_pos(&ctx, &mut app, viewport, &mut time, close_center);
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.should_show_infinite_theme_notice());
-        assert_magenta_pop_applied(&app);
-        assert!(app.view.inspector_open);
-        assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
-        assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(!app.session.prefs.infinite_theme.enabled);
+        assert!(!app.view.inspector_open);
         drop(app);
 
         // 2. Reopening does not show InfiniteTheme again when opening a notebook.
