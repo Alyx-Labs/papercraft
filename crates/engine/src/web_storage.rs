@@ -1148,6 +1148,9 @@ pub(crate) fn merge_manifests_monotonically(
         if incoming.synced_toolbar.is_some() {
             out.synced_toolbar = incoming.synced_toolbar;
         }
+        if let Some(scale) = incoming.synced_ui_scale {
+            out.synced_ui_scale = Some(papercraft_doc::UserStudioConfig::sanitize_ui_scale(scale));
+        }
     } else {
         if out.prefs_hash.is_empty() {
             out.prefs_hash = incoming.prefs_hash.clone();
@@ -1157,6 +1160,11 @@ pub(crate) fn merge_manifests_monotonically(
         }
         if out.synced_toolbar.is_none() {
             out.synced_toolbar = incoming.synced_toolbar;
+        }
+        if out.synced_ui_scale.is_none() {
+            out.synced_ui_scale = incoming
+                .synced_ui_scale
+                .map(papercraft_doc::UserStudioConfig::sanitize_ui_scale);
         }
     }
     out.prefs_dirty = local.prefs_dirty || incoming.prefs_dirty;
@@ -2592,6 +2600,7 @@ impl Session {
         let prev_server_configured = self.sync.global.server_configured;
         let prev_sync_theme = self.sync.global.sync_theme;
         let prev_sync_toolbar = self.sync.global.sync_toolbar_position;
+        let prev_sync_ui_scale = self.sync.global.sync_ui_scale;
 
         if incoming.server_configured
             && (!self.sync.global.server_configured || !self.is_viewing_cloud())
@@ -2650,6 +2659,7 @@ impl Session {
             || self.sync.global.server_configured != prev_server_configured
             || self.sync.global.sync_theme != prev_sync_theme
             || self.sync.global.sync_toolbar_position != prev_sync_toolbar
+            || self.sync.global.sync_ui_scale != prev_sync_ui_scale
         {
             result.changed_ui = true;
         }

@@ -1518,6 +1518,23 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         {
             next_scale = Some(*val);
         }
+
+        ui.add_space(10.0);
+        let mut sync_ui_scale = app.session.is_sync_ui_scale_enabled();
+        let sync_ui_scale_resp = toggle_switch_row(
+            ui,
+            "settings_sync_ui_scale_switch",
+            "Sync app scale across devices",
+            "Share your interface zoom level across signed-in devices. Leave off to keep a different scale on this device, such as larger controls on phones.",
+            &mut sync_ui_scale,
+            t,
+        );
+        if sync_ui_scale_resp.changed() {
+            let _ = app.session.execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_ui_scale": sync_ui_scale }),
+            );
+        }
     });
 
     if let Some(scale) = next_scale {
@@ -4757,12 +4774,13 @@ mod tests {
         app.view.settings_tab = SettingsTab::Appearance;
         assert!(!app.session.is_sync_theme_enabled());
         assert!(!app.session.is_sync_toolbar_position_enabled());
+        assert!(!app.session.is_sync_ui_scale_enabled());
 
         let mut time_s = 1.0_f64;
         let tall_input = || egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
-                Vec2::new(1280.0, 1300.0),
+                Vec2::new(1280.0, 1450.0),
             )),
             ..Default::default()
         };
@@ -4798,6 +4816,8 @@ mod tests {
         let toolbar_sync_pos = find_text_center(&shapes, "Sync toolbar position across devices")
             .expect("Sync toolbar position switch inside Toolbar Position card");
         let scale_heading_pos = find_text_center(&shapes, "App Scale").expect("App Scale heading");
+        let scale_sync_pos = find_text_center(&shapes, "Sync app scale across devices")
+            .expect("Sync app scale switch inside App Scale card");
 
         assert!(
             theme_sync_pos.y < toolbar_heading_pos.y,
@@ -4807,10 +4827,15 @@ mod tests {
             toolbar_sync_pos.y > toolbar_heading_pos.y && toolbar_sync_pos.y < scale_heading_pos.y,
             "Sync toolbar switch must sit inside Toolbar Position card above App Scale"
         );
+        assert!(
+            scale_sync_pos.y > scale_heading_pos.y,
+            "Sync app scale switch must sit inside App Scale card"
+        );
 
         let shapes_theme_on = click_tall(&ctx, &mut app, theme_sync_pos, &mut time_s);
         assert!(app.session.is_sync_theme_enabled());
         assert!(!app.session.is_sync_toolbar_position_enabled());
+        assert!(!app.session.is_sync_ui_scale_enabled());
 
         let toolbar_sync_pos2 =
             find_text_center(&shapes_theme_on, "Sync toolbar position across devices")
@@ -4818,12 +4843,28 @@ mod tests {
         let shapes_both_on = click_tall(&ctx, &mut app, toolbar_sync_pos2, &mut time_s);
         assert!(app.session.is_sync_theme_enabled());
         assert!(app.session.is_sync_toolbar_position_enabled());
+        assert!(!app.session.is_sync_ui_scale_enabled());
 
-        let theme_sync_pos2 = find_text_center(&shapes_both_on, "Sync theme across devices")
+        let scale_sync_pos2 = find_text_center(&shapes_both_on, "Sync app scale across devices")
+            .expect("Sync app scale switch still visible");
+        let shapes_all_on = click_tall(&ctx, &mut app, scale_sync_pos2, &mut time_s);
+        assert!(app.session.is_sync_theme_enabled());
+        assert!(app.session.is_sync_toolbar_position_enabled());
+        assert!(app.session.is_sync_ui_scale_enabled());
+
+        let theme_sync_pos2 = find_text_center(&shapes_all_on, "Sync theme across devices")
             .expect("Sync theme switch still visible");
-        let _ = click_tall(&ctx, &mut app, theme_sync_pos2, &mut time_s);
+        let shapes_theme_off = click_tall(&ctx, &mut app, theme_sync_pos2, &mut time_s);
         assert!(!app.session.is_sync_theme_enabled());
         assert!(app.session.is_sync_toolbar_position_enabled());
+        assert!(app.session.is_sync_ui_scale_enabled());
+
+        let scale_sync_pos3 = find_text_center(&shapes_theme_off, "Sync app scale across devices")
+            .expect("Sync app scale switch still visible");
+        let _ = click_tall(&ctx, &mut app, scale_sync_pos3, &mut time_s);
+        assert!(!app.session.is_sync_theme_enabled());
+        assert!(app.session.is_sync_toolbar_position_enabled());
+        assert!(!app.session.is_sync_ui_scale_enabled());
     }
 
     #[test]

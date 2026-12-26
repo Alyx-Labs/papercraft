@@ -350,6 +350,59 @@ mod tests {
     }
 
     #[test]
+    fn legacy_preference_sync_flags_and_manifest_ui_scale_sanitize_and_merge() {
+        let mut legacy: GlobalSyncState = serde_json::from_str(
+            r#"{
+                "server_url": "http://127.0.0.1:8787",
+                "device_name": "Desk",
+                "sync_theme": true,
+                "sync_theme_updated_at_ms": 10
+            }"#,
+        )
+        .unwrap();
+        assert!(!legacy.sync_ui_scale);
+        assert_eq!(legacy.sync_ui_scale_updated_at_ms, 0);
+
+        legacy.sync_ui_scale_updated_at_ms = -50;
+        legacy.sanitize_preference_sync_flags();
+        assert_eq!(legacy.sync_ui_scale_updated_at_ms, 0);
+
+        let mut peer = GlobalSyncState::with_defaults("Laptop".to_string());
+        peer.sync_ui_scale = true;
+        peer.sync_ui_scale_updated_at_ms = 42;
+        legacy.merge_preference_sync_flags_from(&peer);
+        assert!(legacy.sync_ui_scale);
+        assert_eq!(legacy.sync_ui_scale_updated_at_ms, 42);
+
+        let mut stale = GlobalSyncState::with_defaults("OldTab".to_string());
+        stale.sync_ui_scale = false;
+        stale.sync_ui_scale_updated_at_ms = 12;
+        legacy.merge_preference_sync_flags_from(&stale);
+        assert!(legacy.sync_ui_scale);
+        assert_eq!(legacy.sync_ui_scale_updated_at_ms, 42);
+
+        let legacy_manifest: SyncManifest = serde_json::from_str(
+            r#"{
+                "schema_version": 2,
+                "last_server_cursor": 0,
+                "prefs_version": 1
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_manifest.synced_ui_scale, None);
+
+        let mut hostile_manifest = SyncManifest {
+            synced_ui_scale: Some(f32::NAN),
+            ..Default::default()
+        };
+        hostile_manifest.migrate_if_needed();
+        assert_eq!(
+            hostile_manifest.synced_ui_scale,
+            Some(papercraft_doc::UserStudioConfig::DEFAULT_UI_SCALE)
+        );
+    }
+
+    #[test]
     fn checked_loaders_distinguish_missing_corrupt_and_newer_schema() {
         let dir = temp_dir("checked_loaders");
         std::fs::create_dir_all(&dir.0).unwrap();

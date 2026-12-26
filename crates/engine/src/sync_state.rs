@@ -145,7 +145,8 @@ pub(crate) struct SessionSyncState {
     pub(crate) in_flight_slot_gens: HashMap<String, u64>,
     pub(crate) slot_placeholder_blank: Vec<bool>,
     pub(crate) prefs_dirty_pending: bool,
-    pub(crate) in_flight_pushed_prefs: Option<(String, SyncedAppearancePrefs, SyncedToolbarPrefs)>,
+    pub(crate) in_flight_pushed_prefs:
+        Option<(String, SyncedAppearancePrefs, SyncedToolbarPrefs, f32)>,
     pub(crate) connection: SyncConnectionState,
     pub(crate) last_error: Option<String>,
     pub(crate) last_conflict_notice: Option<String>,
@@ -725,18 +726,26 @@ impl Session {
         self.sync.global.sync_toolbar_position
     }
 
-    /// Updates per-device sync switches for Appearance theme and Toolbar Position. Enabling a
-    /// switch immediately marks preferences dirty so this device's current preference pushes to
-    /// other synced devices.
+    /// Returns `true` when this device shares interface zoom (App Scale) across signed-in devices.
+    #[must_use]
+    pub fn is_sync_ui_scale_enabled(&self) -> bool {
+        self.sync.global.sync_ui_scale
+    }
+
+    /// Updates per-device sync switches for Appearance theme, Toolbar Position, and App Scale.
+    /// Enabling a switch immediately marks preferences dirty so this device's current preference
+    /// pushes to other synced devices.
     pub fn set_preference_sync_options(
         &mut self,
         sync_theme: Option<bool>,
         sync_toolbar_position: Option<bool>,
+        sync_ui_scale: Option<bool>,
     ) {
         let now = now_unix_ms();
         let mut changed = false;
         let mut enabled_theme = false;
         let mut enabled_toolbar = false;
+        let mut enabled_ui_scale = false;
 
         if let Some(val) = sync_theme
             && self.sync.global.sync_theme != val
@@ -764,6 +773,21 @@ impl Session {
                 enabled_toolbar = true;
             }
         }
+        if let Some(val) = sync_ui_scale
+            && self.sync.global.sync_ui_scale != val
+        {
+            self.sync.global.sync_ui_scale = val;
+            self.sync.global.sync_ui_scale_updated_at_ms = now.max(
+                self.sync
+                    .global
+                    .sync_ui_scale_updated_at_ms
+                    .saturating_add(1),
+            );
+            changed = true;
+            if val {
+                enabled_ui_scale = true;
+            }
+        }
         if !changed {
             return;
         }
@@ -774,7 +798,7 @@ impl Session {
         }
 
         self.sync_persist_global_state();
-        if enabled_theme || enabled_toolbar {
+        if enabled_theme || enabled_toolbar || enabled_ui_scale {
             self.sync_mark_prefs_dirty();
         }
         self.save_current_web_bundle();
@@ -2995,7 +3019,9 @@ impl Session {
             let content_hash = canonical_prefs_hash(&syncable);
             let pushed_app = SyncedAppearancePrefs::from_prefs(&syncable);
             let pushed_tb = SyncedToolbarPrefs::from_prefs(&syncable);
-            self.sync.in_flight_pushed_prefs = Some((content_hash.clone(), pushed_app, pushed_tb));
+            let pushed_ui_scale = UserStudioConfig::sanitize_ui_scale(syncable.ui_scale);
+            self.sync.in_flight_pushed_prefs =
+                Some((content_hash.clone(), pushed_app, pushed_tb, pushed_ui_scale));
             Some(LocalPrefsPush {
                 base_version: self.sync.manifest.prefs_version,
                 content_hash,
@@ -3165,12 +3191,14 @@ impl Session {
         updated_prefs: Option<&papercraft_sync_protocol::RemotePrefsRecord>,
     ) -> bool {
         if let Some((ver, sent_hash)) = ack_prefs {
-            if let Some((ref inflight_hash, ref pushed_app, ref pushed_tb)) =
+            if let Some((ref inflight_hash, ref pushed_app, ref pushed_tb, pushed_scale)) =
                 self.sync.in_flight_pushed_prefs
                 && inflight_hash == sent_hash
             {
                 self.sync.manifest.synced_appearance = Some(pushed_app.clone());
                 self.sync.manifest.synced_toolbar = Some(*pushed_tb);
+                self.sync.manifest.synced_ui_scale =
+                    Some(UserStudioConfig::sanitize_ui_scale(pushed_scale));
             } else {
                 let syncable = self.build_syncable_prefs();
                 if canonical_prefs_hash(&syncable) == *sent_hash {
@@ -3706,12 +3734,24 @@ impl Session {
 
     fn backfill_legacy_synced_prefs_if_needed(&mut self) {
         if self.sync.manifest.prefs_version > 0
-            && self.sync.manifest.synced_appearance.is_none()
-            && self.sync.manifest.synced_toolbar.is_none()
+            && (self.sync.manifest.synced_appearance.is_none()
+                || self.sync.manifest.synced_toolbar.is_none()
+                || self.sync.manifest.synced_ui_scale.is_none())
             && (!self.sync.manifest.prefs_dirty
                 || canonical_prefs_hash(&self.prefs) == self.sync.manifest.prefs_hash)
         {
-            self.sync.manifest.record_remote_prefs(&self.prefs);
+            if self.sync.manifest.synced_appearance.is_none() {
+                self.sync.manifest.synced_appearance =
+                    Some(SyncedAppearancePrefs::from_prefs(&self.prefs));
+            }
+            if self.sync.manifest.synced_toolbar.is_none() {
+                self.sync.manifest.synced_toolbar =
+                    Some(SyncedToolbarPrefs::from_prefs(&self.prefs));
+            }
+            if self.sync.manifest.synced_ui_scale.is_none() {
+                self.sync.manifest.synced_ui_scale =
+                    Some(UserStudioConfig::sanitize_ui_scale(self.prefs.ui_scale));
+            }
         }
     }
 
@@ -3746,6 +3786,12 @@ impl Session {
                 out.toolbar_position_customized = defaults.toolbar_position_customized;
             }
         }
+        if !self.sync.global.sync_ui_scale {
+            out.ui_scale = manifest.synced_ui_scale.map_or(
+                UserStudioConfig::DEFAULT_UI_SCALE,
+                UserStudioConfig::sanitize_ui_scale,
+            );
+        }
         out.sanitized()
     }
 
@@ -3760,6 +3806,9 @@ impl Session {
         if !self.sync.global.sync_toolbar_position {
             incoming.toolbar_position = self.prefs.toolbar_position;
             incoming.toolbar_position_customized = self.prefs.toolbar_position_customized;
+        }
+        if !self.sync.global.sync_ui_scale {
+            incoming.ui_scale = UserStudioConfig::sanitize_ui_scale(self.prefs.ui_scale);
         }
     }
 
@@ -8158,6 +8207,23 @@ mod tests {
         }
     }
 
+    fn assert_appearance_toolbar_scale(
+        prefs: &papercraft_doc::UserStudioConfig,
+        theme: UiTheme,
+        toolbar: papercraft_doc::ToolbarPosition,
+        ui_scale: f32,
+    ) {
+        assert_eq!(prefs.theme, theme);
+        assert_eq!(prefs.toolbar_position, toolbar);
+        assert!((prefs.ui_scale - ui_scale).abs() < 1e-4);
+    }
+
+    fn assert_default_sync_switches_off(session: &Session) {
+        assert!(!session.is_sync_theme_enabled());
+        assert!(!session.is_sync_toolbar_position_enabled());
+        assert!(!session.is_sync_ui_scale_enabled());
+    }
+
     #[test]
     fn preference_sync_switches_default_off_and_push_only_when_enabled() {
         let acct = fake_account("u-pref-sync", "prefsync@example.com", "prefsync");
@@ -8169,11 +8235,10 @@ mod tests {
             acct.clone(),
             make_pull_prefs_response(acct.user.clone(), 1, v1_prefs, 1),
         );
-        assert!(!dev_a.is_sync_theme_enabled());
-        assert!(!dev_a.is_sync_toolbar_position_enabled());
+        assert_default_sync_switches_off(&dev_a);
         assert_eq!(dev_a.cloud_pending_changes_count(), 0);
 
-        // With switches OFF, local theme/infinite/auto-contrast/toolbar edits do NOT dirty sync.
+        // With switches OFF, local theme/infinite/auto-contrast/toolbar/ui_scale edits do NOT dirty sync.
         dev_a
             .execute(
                 "theme.set",
@@ -8184,169 +8249,87 @@ mod tests {
                     "infinite_saturation": 165.0,
                     "auto_contrast_with_theme": true,
                     "toolbar_position": "Bottom",
+                    "ui_scale": 1.25,
                 }),
             )
             .unwrap();
-        assert_eq!(dev_a.prefs.theme, UiTheme::Light);
+        assert_appearance_toolbar_scale(
+            &dev_a.prefs,
+            UiTheme::Light,
+            papercraft_doc::ToolbarPosition::Bottom,
+            1.25,
+        );
         assert!(dev_a.prefs.infinite_theme.enabled);
         assert!(dev_a.prefs.auto_contrast_with_theme);
-        assert_eq!(
-            dev_a.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Bottom
-        );
         assert_eq!(dev_a.cloud_pending_changes_count(), 0);
         assert!(dev_a.prepare_sync_batch().unwrap().prefs_push.is_none());
 
-        // Modifying an unrelated synced pref (ui_scale) pushes only ui_scale without leaking local theme/toolbar.
+        // Modifying an unrelated synced pref (toolbar_auto_hide) pushes only that setting without leaking local theme/toolbar/ui_scale.
         dev_a
-            .execute("theme.set", &json!({ "ui_scale": 1.25 }))
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
             .unwrap();
-        let push_scale = dev_a
+        let push_auto_hide = dev_a
             .prepare_sync_batch()
             .unwrap()
             .prefs_push
-            .expect("ui_scale push");
-        assert_eq!(push_scale.prefs.theme, UiTheme::Dark);
-        assert!(!push_scale.prefs.infinite_theme.enabled);
-        assert!(!push_scale.prefs.auto_contrast_with_theme);
-        assert_eq!(
-            push_scale.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Top
+            .expect("toolbar_auto_hide push");
+        assert_appearance_toolbar_scale(
+            &push_auto_hide.prefs,
+            UiTheme::Dark,
+            papercraft_doc::ToolbarPosition::Top,
+            1.0,
         );
-        assert!((push_scale.prefs.ui_scale - 1.25).abs() < 1e-4);
+        assert!(!push_auto_hide.prefs.infinite_theme.enabled);
+        assert!(!push_auto_hide.prefs.auto_contrast_with_theme);
+        assert!(push_auto_hide.prefs.toolbar_auto_hide);
         dev_a
             .apply_sync_outcome(make_ack_prefs_outcome(
                 acct.user,
                 2,
-                push_scale.content_hash,
+                push_auto_hide.content_hash,
                 2,
             ))
             .unwrap();
         assert_eq!(dev_a.cloud_pending_changes_count(), 0);
 
-        // Activating BOTH switches on Device A pushes its chosen theme, infinite tint, auto-contrast, and Bottom toolbar.
+        // Activating all three switches on Device A pushes its chosen theme, infinite tint, auto-contrast, Bottom toolbar, and 1.25 scale.
         let res = dev_a
             .execute(
                 "sync.setPreferenceSync",
-                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+                &json!({
+                    "sync_theme": true,
+                    "sync_toolbar_position": true,
+                    "sync_ui_scale": true,
+                }),
             )
             .unwrap();
         assert_eq!(res["syncTheme"], true);
         assert_eq!(res["syncToolbarPosition"], true);
+        assert_eq!(res["syncUiScale"], true);
         let push_on = dev_a
             .prepare_sync_batch()
             .unwrap()
             .prefs_push
             .expect("enabling sync must push Device A prefs");
         assert_eq!(push_on.base_version, 2);
-        assert_eq!(push_on.prefs.theme, UiTheme::Light);
+        assert_appearance_toolbar_scale(
+            &push_on.prefs,
+            UiTheme::Light,
+            papercraft_doc::ToolbarPosition::Bottom,
+            1.25,
+        );
         assert!(push_on.prefs.infinite_theme.enabled);
         assert!((push_on.prefs.infinite_theme.hue_degrees - 140.0).abs() < 1e-4);
         assert!(push_on.prefs.auto_contrast_with_theme);
-        assert_eq!(
-            push_on.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Bottom
-        );
         assert!(push_on.prefs.toolbar_position_customized);
     }
 
-    #[test]
-    fn preference_sync_switches_filter_incoming_and_preserve_server_baseline() {
-        let acct = fake_account("u-pref-sync-2", "prefsync2@example.com", "prefsync2");
-        let server_v3_prefs = papercraft_doc::UserStudioConfig {
-            theme: UiTheme::Light,
-            infinite_theme: papercraft_doc::InfiniteThemeConfig {
-                enabled: true,
-                hue_degrees: 140.0,
-                saturation_percent: 165.0,
-                ..Default::default()
-            },
-            auto_contrast_with_theme: true,
-            ui_scale: 1.25,
-            toolbar_position: papercraft_doc::ToolbarPosition::Bottom,
-            toolbar_position_customized: true,
-            ..Default::default()
-        };
-
-        // Device A already pushed v3 with both switches ON.
-        let mut dev_a = Session::open_web_cache(None);
-        dev_a
-            .execute(
-                "sync.setPreferenceSync",
-                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
-            )
-            .unwrap();
-        dev_a.enter_online_server_session(
-            acct.clone(),
-            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs.clone(), 3),
-        );
-
-        // Device B (Phone, switches OFF) pulls v3 -> keeps its local Dark + Left, gets ui_scale 1.25.
-        let mut dev_b = Session::open_web_cache(None);
-        dev_b.enter_online_server_session(
-            acct.clone(),
-            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs.clone(), 3),
-        );
-        dev_b
-            .execute(
-                "theme.set",
-                &json!({ "theme": "Dark", "toolbar_position": "Left" }),
-            )
-            .unwrap();
-        assert_eq!(dev_b.prefs.theme, UiTheme::Dark);
-        assert_eq!(
-            dev_b.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Left
-        );
-        assert!((dev_b.prefs.ui_scale - 1.25).abs() < 1e-4);
-        assert_eq!(dev_b.cloud_pending_changes_count(), 0);
-
-        // Device B updates another synced setting (snap_to_grid=false): push MUST preserve server v3 Light + Bottom!
-        dev_b
-            .execute("canvas.setSnapSettings", &json!({ "snap_to_grid": false }))
-            .unwrap();
-        let dev_b_push = dev_b
-            .prepare_sync_batch()
-            .unwrap()
-            .prefs_push
-            .expect("snap setting push");
-        assert_eq!(dev_b_push.prefs.theme, UiTheme::Light);
-        assert!(dev_b_push.prefs.infinite_theme.enabled);
-        assert!(dev_b_push.prefs.auto_contrast_with_theme);
-        assert_eq!(
-            dev_b_push.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Bottom
-        );
-        assert!(!dev_b_push.prefs.snap_to_grid);
-        dev_b
-            .apply_sync_outcome(make_ack_prefs_outcome(
-                acct.user.clone(),
-                3,
-                dev_b_push.content_hash,
-                3,
-            ))
-            .unwrap();
-
-        // Device C (Laptop, switches ON) logs in -> adopts server's Light, Infinite tint, auto-contrast, and Bottom!
-        let mut dev_c = Session::open_web_cache(None);
-        dev_c
-            .execute(
-                "sync.setPreferenceSync",
-                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
-            )
-            .unwrap();
-        dev_c.enter_online_server_session(
-            acct.clone(),
-            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs, 3),
-        );
-        assert_eq!(dev_c.prefs.theme, UiTheme::Light);
-        assert!(dev_c.prefs.infinite_theme.enabled);
-        assert!(dev_c.prefs.auto_contrast_with_theme);
-        assert_eq!(
-            dev_c.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Bottom
-        );
-
+    fn verify_infinite_preset_and_partial_disable_sync(
+        dev_a: &mut Session,
+        dev_b: &mut Session,
+        dev_c: &mut Session,
+        user: papercraft_sync_protocol::UserProfile,
+    ) {
         // Saving and deleting Infinite theme color presets follows sync_theme just like custom_color.
         dev_c
             .execute(
@@ -8370,7 +8353,7 @@ mod tests {
         );
         dev_c
             .apply_sync_outcome(make_ack_prefs_outcome(
-                acct.user.clone(),
+                user.clone(),
                 4,
                 dev_c_preset_push.content_hash,
                 4,
@@ -8384,13 +8367,13 @@ mod tests {
                 &json!({ "name": "Local Only", "color_hex": "#0F766E" }),
             )
             .unwrap();
-        let dev_b_local_push = dev_b.prepare_sync_batch().unwrap().prefs_push;
         assert!(
-            dev_b_local_push.is_none(),
+            dev_b.prepare_sync_batch().unwrap().prefs_push.is_none(),
             "preset save must not dirty sync when sync_theme is disabled"
         );
 
-        // Device C turns OFF toolbar sync, moves its own toolbar to Right, and switches theme to Dark.
+        // Device C turns OFF toolbar sync, moves its own toolbar to Right, switches theme to Dark,
+        // and sets ui_scale to 1.4.
         dev_c
             .execute(
                 "sync.setPreferenceSync",
@@ -8400,45 +8383,158 @@ mod tests {
         dev_c
             .execute(
                 "theme.set",
-                &json!({ "theme": "Dark", "toolbar_position": "Right" }),
+                &json!({ "theme": "Dark", "toolbar_position": "Right", "ui_scale": 1.4 }),
             )
             .unwrap();
         let dev_c_push = dev_c
             .prepare_sync_batch()
             .unwrap()
             .prefs_push
-            .expect("theme change pushes");
-        assert_eq!(dev_c_push.prefs.theme, UiTheme::Dark);
-        assert_eq!(
-            dev_c_push.prefs.toolbar_position,
+            .expect("theme and ui_scale change pushes");
+        assert_appearance_toolbar_scale(
+            &dev_c_push.prefs,
+            UiTheme::Dark,
             papercraft_doc::ToolbarPosition::Bottom,
-            "disabled toolbar sync must keep server's Bottom instead of pushing local Right"
+            1.4,
         );
 
-        // Device A pulls v4 from Device C: Device A updates theme to Dark while keeping Bottom,
-        // whereas Device B (both switches OFF) still stays Dark + Left without losing its Left toolbar.
+        // Device A pulls v4 from Device C: Device A updates theme to Dark and ui_scale to 1.4 while
+        // keeping Bottom, whereas Device B (all switches OFF) still stays Dark + Left + 1.5 scale.
         let v4_prefs = dev_c_push.prefs;
         dev_a
             .apply_sync_outcome(make_remote_prefs_outcome(
-                acct.user.clone(),
+                user.clone(),
                 4,
                 v4_prefs.clone(),
                 4,
             ))
             .unwrap();
-        assert_eq!(dev_a.prefs.theme, UiTheme::Dark);
-        assert_eq!(
-            dev_a.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Bottom
+        assert_appearance_toolbar_scale(
+            &dev_a.prefs,
+            UiTheme::Dark,
+            papercraft_doc::ToolbarPosition::Bottom,
+            1.4,
         );
 
         dev_b
-            .apply_sync_outcome(make_remote_prefs_outcome(acct.user, 4, v4_prefs, 4))
+            .apply_sync_outcome(make_remote_prefs_outcome(user, 4, v4_prefs, 4))
             .unwrap();
-        assert_eq!(
-            dev_b.prefs.toolbar_position,
-            papercraft_doc::ToolbarPosition::Left
+        assert_appearance_toolbar_scale(
+            &dev_b.prefs,
+            UiTheme::Dark,
+            papercraft_doc::ToolbarPosition::Left,
+            1.5,
         );
+    }
+
+    #[test]
+    fn preference_sync_switches_filter_incoming_and_preserve_server_baseline() {
+        let acct = fake_account("u-pref-sync-2", "prefsync2@example.com", "prefsync2");
+        let server_v3_prefs = papercraft_doc::UserStudioConfig {
+            theme: UiTheme::Light,
+            infinite_theme: papercraft_doc::InfiniteThemeConfig {
+                enabled: true,
+                hue_degrees: 140.0,
+                saturation_percent: 165.0,
+                ..Default::default()
+            },
+            auto_contrast_with_theme: true,
+            ui_scale: 1.25,
+            toolbar_position: papercraft_doc::ToolbarPosition::Bottom,
+            toolbar_position_customized: true,
+            ..Default::default()
+        };
+
+        // Device A already pushed v3 with all three switches ON.
+        let mut dev_a = Session::open_web_cache(None);
+        dev_a
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({
+                    "sync_theme": true,
+                    "sync_toolbar_position": true,
+                    "sync_ui_scale": true,
+                }),
+            )
+            .unwrap();
+        dev_a.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs.clone(), 3),
+        );
+
+        // Device B (Phone, switches OFF) pulls v3 -> keeps its local Dark + Left + 1.5 scale.
+        let mut dev_b = Session::open_web_cache(None);
+        dev_b.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs.clone(), 3),
+        );
+        dev_b
+            .execute(
+                "theme.set",
+                &json!({ "theme": "Dark", "toolbar_position": "Left", "ui_scale": 1.5 }),
+            )
+            .unwrap();
+        assert_appearance_toolbar_scale(
+            &dev_b.prefs,
+            UiTheme::Dark,
+            papercraft_doc::ToolbarPosition::Left,
+            1.5,
+        );
+        assert_eq!(dev_b.cloud_pending_changes_count(), 0);
+
+        // Device B updates another synced setting (snap_to_grid=false): push MUST preserve server v3 Light + Bottom + 1.25 scale!
+        dev_b
+            .execute("canvas.setSnapSettings", &json!({ "snap_to_grid": false }))
+            .unwrap();
+        let dev_b_push = dev_b
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("snap setting push");
+        assert_appearance_toolbar_scale(
+            &dev_b_push.prefs,
+            UiTheme::Light,
+            papercraft_doc::ToolbarPosition::Bottom,
+            1.25,
+        );
+        assert!(dev_b_push.prefs.infinite_theme.enabled);
+        assert!(dev_b_push.prefs.auto_contrast_with_theme);
+        assert!(!dev_b_push.prefs.snap_to_grid);
+        dev_b
+            .apply_sync_outcome(make_ack_prefs_outcome(
+                acct.user.clone(),
+                3,
+                dev_b_push.content_hash,
+                3,
+            ))
+            .unwrap();
+
+        // Device C (Laptop, switches ON) logs in -> adopts server's Light, Infinite tint, auto-contrast, Bottom, and 1.25 scale!
+        let mut dev_c = Session::open_web_cache(None);
+        dev_c
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({
+                    "sync_theme": true,
+                    "sync_toolbar_position": true,
+                    "sync_ui_scale": true,
+                }),
+            )
+            .unwrap();
+        dev_c.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs, 3),
+        );
+        assert_appearance_toolbar_scale(
+            &dev_c.prefs,
+            UiTheme::Light,
+            papercraft_doc::ToolbarPosition::Bottom,
+            1.25,
+        );
+        assert!(dev_c.prefs.infinite_theme.enabled);
+        assert!(dev_c.prefs.auto_contrast_with_theme);
+
+        verify_infinite_preset_and_partial_disable_sync(&mut dev_a, &mut dev_b, &mut dev_c, acct.user);
     }
 
     #[test]
@@ -8478,7 +8574,7 @@ mod tests {
         session
             .execute(
                 "theme.set",
-                &json!({ "theme": "Light", "toolbar_position": "Bottom" }),
+                &json!({ "theme": "Light", "toolbar_position": "Bottom", "ui_scale": 1.25 }),
             )
             .unwrap();
         let hash = papercraft_sync_protocol::canonical_prefs_hash(&session.prefs);
@@ -8487,21 +8583,33 @@ mod tests {
         session.sync.manifest.prefs_dirty = false;
         session.sync.manifest.synced_appearance = None;
         session.sync.manifest.synced_toolbar = None;
+        session.sync.manifest.synced_ui_scale = None;
         session.sync.prefs_dirty_pending = false;
         session.flush_for_exit();
         drop(session);
 
-        let reopened = Session::open_desktop_library(dir.0.clone());
+        let mut reopened = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened.is_sync_theme_enabled());
         assert!(!reopened.is_sync_toolbar_position_enabled());
+        assert!(!reopened.is_sync_ui_scale_enabled());
         assert_eq!(reopened.prefs.theme, UiTheme::Light);
         assert_eq!(
             reopened.prefs.toolbar_position,
             papercraft_doc::ToolbarPosition::Bottom
         );
+        assert!((reopened.prefs.ui_scale - 1.25).abs() < 1e-4);
         assert_eq!(reopened.cloud_pending_changes_count(), 0);
         assert!(reopened.sync.manifest.synced_appearance.is_some());
         assert!(reopened.sync.manifest.synced_toolbar.is_some());
+        assert_eq!(reopened.sync.manifest.synced_ui_scale, Some(1.25));
+
+        // Partial legacy upgrade (appearance/toolbar already present, synced_ui_scale missing).
+        reopened.sync.manifest.synced_ui_scale = None;
+        reopened.flush_for_exit();
+        drop(reopened);
+
+        let partial = Session::open_desktop_library(dir.0.clone());
+        assert_eq!(partial.sync.manifest.synced_ui_scale, Some(1.25));
     }
 
     #[test]
@@ -8511,7 +8619,11 @@ mod tests {
 
         tab1.execute(
             "sync.setPreferenceSync",
-            &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+            &json!({
+                "sync_theme": true,
+                "sync_toolbar_position": true,
+                "sync_ui_scale": true,
+            }),
         )
         .unwrap();
         let delta1 = tab1.take_web_storage_delta(true);
@@ -8526,14 +8638,19 @@ mod tests {
         assert!(res.changed_ui);
         assert!(tab2.is_sync_theme_enabled());
         assert!(tab2.is_sync_toolbar_position_enabled());
+        assert!(tab2.is_sync_ui_scale_enabled());
 
-        // Turn theme sync back OFF on tab2 and verify monotonic IDB commit keeps tab2's newer OFF.
-        tab2.execute("sync.setPreferenceSync", &json!({ "sync_theme": false }))
-            .unwrap();
+        // Turn theme and UI scale sync back OFF on tab2 and verify monotonic IDB commit keeps tab2's newer OFF.
+        tab2.execute(
+            "sync.setPreferenceSync",
+            &json!({ "sync_theme": false, "sync_ui_scale": false }),
+        )
+        .unwrap();
         let merged =
             crate::web_storage::merge_global_states_for_commit(&tab2.sync.global, &global1);
         assert!(!merged.sync_theme);
         assert!(merged.sync_toolbar_position);
+        assert!(!merged.sync_ui_scale);
     }
 
     #[test]

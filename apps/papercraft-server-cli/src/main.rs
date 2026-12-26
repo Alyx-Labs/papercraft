@@ -2596,14 +2596,20 @@ mod tests {
         phone
             .execute(
                 "theme.set",
-                &json!({ "theme": "Dark", "toolbar_position": "Left" }),
+                &json!({ "theme": "Dark", "toolbar_position": "Left", "ui_scale": 1.5 }),
             )
             .unwrap();
 
-        // PC1 enables both switches -> pushes Light + Bottom to the server.
+        // PC1 enables all three switches -> pushes Light + Bottom + 1.25 scale to the server.
+        pc1.execute("theme.set", &json!({ "ui_scale": 1.25 }))
+            .unwrap();
         pc1.execute(
             "sync.setPreferenceSync",
-            &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+            &json!({
+                "sync_theme": true,
+                "sync_toolbar_position": true,
+                "sync_ui_scale": true,
+            }),
         )
         .unwrap();
         let batch_pc1 = pc1.prepare_sync_batch().unwrap();
@@ -2630,13 +2636,18 @@ mod tests {
         assert_eq!(phone.cloud_pending_changes_count(), 0);
         assert_eq!(phone.prefs.theme, UiTheme::Dark);
         assert_eq!(phone.prefs.toolbar_position, ToolbarPosition::Left);
+        assert!((phone.prefs.ui_scale - 1.5).abs() < 1e-4);
 
-        // Laptop enables both switches and logs in -> gets Light + Bottom + Phone's snap_to_grid=false!
+        // Laptop enables all three switches and logs in -> gets Light + Bottom + 1.25 scale + Phone's snap_to_grid=false!
         let mut laptop = Session::open_desktop_library(laptop_dir.0.clone());
         laptop
             .execute(
                 "sync.setPreferenceSync",
-                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+                &json!({
+                    "sync_theme": true,
+                    "sync_toolbar_position": true,
+                    "sync_ui_scale": true,
+                }),
             )
             .unwrap();
         let mut auth_laptop = client
@@ -2655,11 +2666,15 @@ mod tests {
         laptop.enter_online_server_session(auth_laptop, pull_laptop);
         assert_eq!(laptop.prefs.theme, UiTheme::Light);
         assert_eq!(laptop.prefs.toolbar_position, ToolbarPosition::Bottom);
+        assert!((laptop.prefs.ui_scale - 1.25).abs() < 1e-4);
         assert!(!laptop.prefs.snap_to_grid);
 
-        // Laptop changes to Right toolbar and pushes; PC1 (sync ON) adopts Right, while Phone (sync OFF) keeps Left.
+        // Laptop changes to Right toolbar and 1.4 scale and pushes; PC1 (sync ON) adopts both, while Phone (sync OFF) keeps Left and 1.5.
         laptop
-            .execute("theme.set", &json!({ "toolbar_position": "Right" }))
+            .execute(
+                "theme.set",
+                &json!({ "toolbar_position": "Right", "ui_scale": 1.4 }),
+            )
             .unwrap();
         let batch_laptop = laptop.prepare_sync_batch().unwrap();
         let mut auth_lap2 = laptop.active_account_session().unwrap().clone();
@@ -2670,18 +2685,21 @@ mod tests {
             ToolbarPosition::Right,
             "freshly pushed toolbar position must not roll back on apply_sync_outcome"
         );
+        assert!((laptop.prefs.ui_scale - 1.4).abs() < 1e-4);
 
         let batch_pc1_pull = pc1.prepare_sync_batch().unwrap();
         let mut auth_pc1_2 = pc1.active_account_session().unwrap().clone();
         let out_pc1_2 = run_sync_cycle(&client, &mut auth_pc1_2, &batch_pc1_pull).unwrap();
         pc1.apply_sync_outcome(out_pc1_2).unwrap();
         assert_eq!(pc1.prefs.toolbar_position, ToolbarPosition::Right);
+        assert!((pc1.prefs.ui_scale - 1.4).abs() < 1e-4);
 
         let batch_phone_pull = phone.prepare_sync_batch().unwrap();
         let mut auth_phone3 = phone.active_account_session().unwrap().clone();
         let out_phone_2 = run_sync_cycle(&client, &mut auth_phone3, &batch_phone_pull).unwrap();
         phone.apply_sync_outcome(out_phone_2).unwrap();
         assert_eq!(phone.prefs.toolbar_position, ToolbarPosition::Left);
+        assert!((phone.prefs.ui_scale - 1.5).abs() < 1e-4);
     }
 
     #[test]

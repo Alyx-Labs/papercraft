@@ -327,6 +327,10 @@ pub struct GlobalSyncState {
     #[serde(default)]
     pub sync_toolbar_position_updated_at_ms: i64,
     #[serde(default)]
+    pub sync_ui_scale: bool,
+    #[serde(default)]
+    pub sync_ui_scale_updated_at_ms: i64,
+    #[serde(default)]
     pub client_id: String,
 }
 
@@ -357,6 +361,8 @@ impl GlobalSyncState {
             sync_theme_updated_at_ms: 0,
             sync_toolbar_position: false,
             sync_toolbar_position_updated_at_ms: 0,
+            sync_ui_scale: false,
+            sync_ui_scale_updated_at_ms: 0,
             client_id: uuid::Uuid::new_v4().to_string(),
         }
     }
@@ -604,6 +610,7 @@ impl GlobalSyncState {
     pub fn sanitize_preference_sync_flags(&mut self) {
         self.sync_theme_updated_at_ms = self.sync_theme_updated_at_ms.max(0);
         self.sync_toolbar_position_updated_at_ms = self.sync_toolbar_position_updated_at_ms.max(0);
+        self.sync_ui_scale_updated_at_ms = self.sync_ui_scale_updated_at_ms.max(0);
     }
 
     /// Merges per-device preference sync switches from `other` (e.g. another browser tab on the
@@ -616,6 +623,10 @@ impl GlobalSyncState {
         if other.sync_toolbar_position_updated_at_ms > self.sync_toolbar_position_updated_at_ms {
             self.sync_toolbar_position = other.sync_toolbar_position;
             self.sync_toolbar_position_updated_at_ms = other.sync_toolbar_position_updated_at_ms;
+        }
+        if other.sync_ui_scale_updated_at_ms > self.sync_ui_scale_updated_at_ms {
+            self.sync_ui_scale = other.sync_ui_scale;
+            self.sync_ui_scale_updated_at_ms = other.sync_ui_scale_updated_at_ms;
         }
     }
 }
@@ -940,6 +951,8 @@ pub struct SyncManifest {
     pub synced_appearance: Option<SyncedAppearancePrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synced_toolbar: Option<SyncedToolbarPrefs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_ui_scale: Option<f32>,
     #[serde(default)]
     pub notebooks: Vec<NotebookSyncMeta>,
     #[serde(default)]
@@ -967,6 +980,7 @@ impl Default for SyncManifest {
             prefs_dirty: false,
             synced_appearance: None,
             synced_toolbar: None,
+            synced_ui_scale: None,
             notebooks: Vec::new(),
             folders: Vec::new(),
             tombstones: Vec::new(),
@@ -979,12 +993,13 @@ impl Default for SyncManifest {
 }
 
 impl SyncManifest {
-    /// Records the latest server-side appearance and toolbar position baseline so a device that
-    /// opted out of syncing those settings can still push other preferences without clobbering
-    /// the server's values.
+    /// Records the latest server-side appearance, toolbar position, and app scale baseline so a
+    /// device that opted out of syncing those settings can still push other preferences without
+    /// clobbering the server's values.
     pub fn record_remote_prefs(&mut self, prefs: &UserStudioConfig) {
         self.synced_appearance = Some(SyncedAppearancePrefs::from_prefs(prefs));
         self.synced_toolbar = Some(SyncedToolbarPrefs::from_prefs(prefs));
+        self.synced_ui_scale = Some(UserStudioConfig::sanitize_ui_scale(prefs.ui_scale));
     }
 
     /// Upgrades older persisted manifests so cloud accounts trigger one full-pull
@@ -997,6 +1012,9 @@ impl SyncManifest {
                 &mut app.theme,
                 &mut app.infinite_theme,
             );
+        }
+        if let Some(ref mut scale) = self.synced_ui_scale {
+            *scale = UserStudioConfig::sanitize_ui_scale(*scale);
         }
         if self.schema_version >= SYNC_MANIFEST_SCHEMA_VERSION {
             return false;

@@ -674,7 +674,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "sync.setPreferenceSync",
         label: "Set Per-Device Preference Sync Options",
-        description: "Choose whether this device syncs Appearance theme settings and Toolbar Position across signed-in devices",
+        description: "Choose whether this device syncs Appearance theme settings, Toolbar Position, and App Scale across signed-in devices",
     },
     CommandSpec {
         id: "sync.signOut",
@@ -8469,14 +8469,14 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
     }
     let touches_appearance = p.touches_appearance();
     let touches_toolbar = p.toolbar_position.is_some();
-    p.ui_scale.is_some()
-        || p.toolbar_auto_hide.is_some()
+    p.toolbar_auto_hide.is_some()
         || p.dock_presets_pinned.is_some()
         || p.hidden_toolbar_tools.is_some()
         || p.enabled_optional_toolbar_tools.is_some()
         || p.toolbar_tool_order.is_some()
         || (session.is_sync_theme_enabled() && touches_appearance)
         || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
+        || (session.is_sync_ui_scale_enabled() && p.ui_scale.is_some())
 }
 
 fn apply_infinite_theme_updates(
@@ -9280,6 +9280,8 @@ struct SetPreferenceSyncParams {
     sync_theme: Option<bool>,
     #[serde(alias = "syncToolbarPosition")]
     sync_toolbar_position: Option<bool>,
+    #[serde(alias = "syncUiScale")]
+    sync_ui_scale: Option<bool>,
 }
 
 fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
@@ -9304,6 +9306,7 @@ fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
         "lastError": summary.last_error,
         "syncTheme": session.is_sync_theme_enabled(),
         "syncToolbarPosition": session.is_sync_toolbar_position_enabled(),
+        "syncUiScale": session.is_sync_ui_scale_enabled(),
     }))
 }
 
@@ -9325,16 +9328,17 @@ fn cmd_sync_set_preference_sync(
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: SetPreferenceSyncParams = parse_params(id, params)?;
-    if p.sync_theme.is_none() && p.sync_toolbar_position.is_none() {
+    if p.sync_theme.is_none() && p.sync_toolbar_position.is_none() && p.sync_ui_scale.is_none() {
         return Err(invalid(
             id,
-            "requires at least one of `sync_theme` or `sync_toolbar_position`",
+            "requires at least one of `sync_theme`, `sync_toolbar_position`, or `sync_ui_scale`",
         ));
     }
-    session.set_preference_sync_options(p.sync_theme, p.sync_toolbar_position);
+    session.set_preference_sync_options(p.sync_theme, p.sync_toolbar_position, p.sync_ui_scale);
     Ok(json!({
         "syncTheme": session.is_sync_theme_enabled(),
         "syncToolbarPosition": session.is_sync_toolbar_position_enabled(),
+        "syncUiScale": session.is_sync_ui_scale_enabled(),
     }))
 }
 
