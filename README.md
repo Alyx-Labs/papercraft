@@ -522,3 +522,13 @@ The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **PaperCraft Server** na
 Vendored icons, embedded fonts, and other third-party libraries and assets retain their respective licenses, summarized in [`NOTICE`](NOTICE), detailed in [`ATTRIBUTION.md`](ATTRIBUTION.md), and inventoried with upstream Cargo/Android license notices in [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md).
 
 PaperCraft's pure-Rust workspace is made possible by open-source libraries including **RaTeX**, **KaTeX** (layout heritage and `OFL-1.1` fonts), and **mhchem** (chemistry notation) for offline math rendering; **egui** / **eframe** and **winit** for cross-platform UI; **hayro**, **resvg**, **fontdue**, and **image** for PDF, SVG, font, and raster rendering; **Lucide**, **Roboto**, and **Bricolage Grotesque** for iconography and typography; and **redb**, **axum**, **tokio**, **argon2**, and **rustls** for local-first storage and optional self-hosted sync.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=alyx-labs%2Fpapercraft&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=alyx-labs/papercraft&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=alyx-labs/papercraft&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=alyx-labs/papercraft&type=date&legend=top-left" />
+ </picture>
+</a>
