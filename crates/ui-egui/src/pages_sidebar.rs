@@ -4505,37 +4505,53 @@ fn draw_add_page_quick_menu(
     let screen_h = crate::safe_viewport_rect(app, ui.ctx()).height();
     let max_scroll_h = (screen_h - 240.0).clamp(200.0, 440.0);
 
-    egui::ScrollArea::vertical()
+    let quick_scroll_id = ui.make_persistent_id("add_page_quick_menu_scroll");
+    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), quick_scroll_id);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt("add_page_quick_menu_scroll")
-        .max_height(max_scroll_h)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 2.0;
-            draw_quick_menu_section_label(ui, "ADD PAGE WITH TEMPLATE", t);
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max_scroll_h);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        draw_quick_menu_section_label(ui, "ADD PAGE WITH TEMPLATE", t);
+        ui.add_space(2.0);
+        for &tpl in papercraft_doc::PaperTemplate::ALL {
+            if draw_quick_template_row(ui, tpl, active_paper_colors, active_tpl == Some(tpl), t)
+                .clicked()
+            {
+                add_template = Some(tpl);
+            }
+        }
+        if !custom_templates.is_empty() {
+            ui.add_space(4.0);
+            draw_card_hairline(ui, t);
+            ui.add_space(4.0);
+            draw_quick_menu_section_label(ui, "CUSTOM TEMPLATES", t);
             ui.add_space(2.0);
-            for &tpl in papercraft_doc::PaperTemplate::ALL {
-                if draw_quick_template_row(ui, tpl, active_paper_colors, active_tpl == Some(tpl), t)
-                    .clicked()
-                {
-                    add_template = Some(tpl);
+            for (tpl_id, tpl_name) in &custom_templates {
+                let selected = active_page
+                    .and_then(|p| p.custom_template_id.as_deref())
+                    .is_some_and(|id| id == tpl_id);
+                if draw_quick_custom_template_row(ui, tpl_name, selected, t).clicked() {
+                    add_custom_id = Some(tpl_id.clone());
                 }
             }
-            if !custom_templates.is_empty() {
-                ui.add_space(4.0);
-                draw_card_hairline(ui, t);
-                ui.add_space(4.0);
-                draw_quick_menu_section_label(ui, "CUSTOM TEMPLATES", t);
-                ui.add_space(2.0);
-                for (tpl_id, tpl_name) in &custom_templates {
-                    let selected = active_page
-                        .and_then(|p| p.custom_template_id.as_deref())
-                        .is_some_and(|id| id == tpl_id);
-                    if draw_quick_custom_template_row(ui, tpl_name, selected, t).clicked() {
-                        add_custom_id = Some(tpl_id.clone());
-                    }
-                }
-            }
-        });
+        }
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() + 4.0;
+        let rail_top = scroll_out.inner_rect.top() + 2.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+        let rail_rect = egui::Rect::from_min_max(
+            egui::pos2(rail_right - 12.0, rail_top),
+            egui::pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_slim(ui, app, &scroll_out, rail_rect, 1.5, true, t);
+    }
 
     ui.add_space(4.0);
     draw_card_hairline(ui, t);

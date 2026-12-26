@@ -604,94 +604,118 @@ fn draw_compact_layout(
 
     let mut add_page_clicked = false;
 
-    egui::ScrollArea::vertical()
+    let compact_scroll_id = scroll_ui.make_persistent_id((mode.id_salt(), "compact_scroll"));
+    let pending_y = crate::scrollbar::take_pending_offset(scroll_ui.ctx(), compact_scroll_id);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt((mode.id_salt(), "compact_scroll"))
-        .auto_shrink([false, false])
-        .show(&mut scroll_ui, |ui| {
-            egui::Frame::NONE
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width((scroll_outer.width() - 24.0).max(160.0));
-                    ui.spacing_mut().item_spacing.y = 8.0;
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(&mut scroll_ui, |ui| {
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width((scroll_outer.width() - 24.0).max(160.0));
+                ui.spacing_mut().item_spacing.y = 8.0;
 
-                    draw_title_input_block(app, mode, ui, t);
+                draw_title_input_block(app, mode, ui, t);
 
-                    let section = BrowseSection::from_step(current_step(app, mode));
-                    let switch_opts = [
-                        SwitchOption::new(
-                            Some(Icon::Notebook),
-                            Some("Cover"),
-                            "Browse notebook covers",
-                            true,
-                        ),
-                        SwitchOption::new(
-                            Some(Icon::Paper),
-                            Some("Paper"),
-                            "Browse paper templates",
-                            true,
-                        ),
-                    ];
-                    let (picked, _) = segmented_switch(
-                        ui,
-                        (mode.id_salt(), "compact_section"),
-                        &switch_opts,
-                        Some(section.as_step()),
-                        SwitchLayout::EqualWidth,
-                        t,
-                    );
-                    if let Some(idx) = picked {
-                        set_step(app, mode, idx);
-                    }
+                let section = BrowseSection::from_step(current_step(app, mode));
+                let switch_opts = [
+                    SwitchOption::new(
+                        Some(Icon::Notebook),
+                        Some("Cover"),
+                        "Browse notebook covers",
+                        true,
+                    ),
+                    SwitchOption::new(
+                        Some(Icon::Paper),
+                        Some("Paper"),
+                        "Browse paper templates",
+                        true,
+                    ),
+                ];
+                let (picked, _) = segmented_switch(
+                    ui,
+                    (mode.id_salt(), "compact_section"),
+                    &switch_opts,
+                    Some(section.as_step()),
+                    SwitchLayout::EqualWidth,
+                    t,
+                );
+                if let Some(idx) = picked {
+                    set_step(app, mode, idx);
+                }
 
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        draw_page_size_combo(app, mode, ui, 118.0, t);
-                        draw_paper_color_combo(app, mode, ui, 116.0, t);
-                        draw_orientation_toggle(app, mode, ui, t);
-                    });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    draw_page_size_combo(app, mode, ui, 118.0, t);
+                    draw_paper_color_combo(app, mode, ui, 116.0, t);
+                    draw_orientation_toggle(app, mode, ui, t);
+                });
 
-                    crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
-                        draw_custom_dimensions_collapse(app, mode, ui, false, t);
-                        if mode == NotebookModalMode::Settings {
-                            draw_settings_scope_banner(app, ui, t);
-                            if BrowseSection::from_step(current_step(app, mode))
-                                == BrowseSection::Paper
-                            {
-                                draw_settings_custom_backdrop_banner(app, ui, t);
-                            }
-                        }
-
-                        match BrowseSection::from_step(current_step(app, mode)) {
-                            BrowseSection::Cover => draw_cover_gallery(app, mode, ui, t),
-                            BrowseSection::Paper => draw_paper_gallery(app, mode, ui, t),
-                        }
-                    });
-
-                    ui.add_space(4.0);
-                    draw_collapsible_category(
-                        ui,
-                        (mode.id_salt(), "compact_org"),
-                        "Folder, Favorite & Tags",
-                        false,
-                        t,
-                        |ui| {
-                            draw_organization_controls(app, mode, ui, t);
-                        },
-                    );
-
+                crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
+                    draw_custom_dimensions_collapse(app, mode, ui, false, t);
                     if mode == NotebookModalMode::Settings {
-                        ui.add_space(2.0);
-                        let read_only = app.session.is_read_only();
-                        if draw_add_page_button(ui, !read_only, t) {
-                            add_page_clicked = true;
+                        draw_settings_scope_banner(app, ui, t);
+                        if BrowseSection::from_step(current_step(app, mode)) == BrowseSection::Paper
+                        {
+                            draw_settings_custom_backdrop_banner(app, ui, t);
                         }
                     }
-                    if let Some(ref err) = app.view.template_import_error {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(err).size(11.0).color(t.danger_fg));
+
+                    match BrowseSection::from_step(current_step(app, mode)) {
+                        BrowseSection::Cover => draw_cover_gallery(app, mode, ui, t),
+                        BrowseSection::Paper => draw_paper_gallery(app, mode, ui, t),
                     }
                 });
-        });
+
+                ui.add_space(4.0);
+                draw_collapsible_category(
+                    ui,
+                    (mode.id_salt(), "compact_org"),
+                    "Folder, Favorite & Tags",
+                    false,
+                    t,
+                    |ui| {
+                        draw_organization_controls(app, mode, ui, t);
+                    },
+                );
+
+                if mode == NotebookModalMode::Settings {
+                    ui.add_space(2.0);
+                    let read_only = app.session.is_read_only();
+                    if draw_add_page_button(ui, !read_only, t) {
+                        add_page_clicked = true;
+                    }
+                }
+                if let Some(ref err) = app.view.template_import_error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(11.0).color(t.danger_fg));
+                }
+            });
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() - 2.0;
+        let rail_top = scroll_out.inner_rect.top() + 4.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 4.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 12.0, rail_top),
+            pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_in_gutter(
+            &mut scroll_ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            1.5,
+            11.0,
+            true,
+            t,
+        );
+    }
 
     draw_hline(
         root_ui.painter(),
@@ -795,61 +819,85 @@ fn draw_left_sidebar(
     let bottom_h_id = ui.make_persistent_id((mode.id_salt(), "left_sidebar_bottom_h"));
     let cached_bottom_h: Option<f32> = ui.ctx().data(|d| d.get_temp(bottom_h_id));
 
-    egui::ScrollArea::vertical()
+    let left_scroll_id = ui.make_persistent_id((mode.id_salt(), "left_sidebar_scroll"));
+    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), left_scroll_id);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt((mode.id_salt(), "left_sidebar_scroll"))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_min_height(inner_h);
-            egui::Frame::NONE
-                .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
-                .show(ui, |ui| {
-                    ui.set_width(content_w);
-                    ui.spacing_mut().item_spacing.y = 0.0;
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(ui, |ui| {
+        ui.set_min_height(inner_h);
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
+            .show(ui, |ui| {
+                ui.set_width(content_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
 
-                    let content_start_y = ui.cursor().top();
-                    draw_sidebar_header_and_cards(app, mode, ui, content_w, t);
-                    let top_used_h = (ui.cursor().top() - content_start_y).max(0.0);
+                let content_start_y = ui.cursor().top();
+                draw_sidebar_header_and_cards(app, mode, ui, content_w, t);
+                let top_used_h = (ui.cursor().top() - content_start_y).max(0.0);
 
-                    // Dock Folder / Favorite / Tags to the sidebar bottom with flex middle spacing
-                    // while collapsing gracefully to `min_mid_gap` + scroll when content overflows.
-                    let flex_gap = match cached_bottom_h {
-                        Some(bottom_h) => (avail_inner_h - top_used_h - bottom_h)
-                            .floor_ui()
-                            .max(min_mid_gap),
-                        None => min_mid_gap,
-                    };
-                    if flex_gap > 0.0 {
-                        ui.add_space(flex_gap);
+                // Dock Folder / Favorite / Tags to the sidebar bottom with flex middle spacing
+                // while collapsing gracefully to `min_mid_gap` + scroll when content overflows.
+                let flex_gap = match cached_bottom_h {
+                    Some(bottom_h) => (avail_inner_h - top_used_h - bottom_h)
+                        .floor_ui()
+                        .max(min_mid_gap),
+                    None => min_mid_gap,
+                };
+                if flex_gap > 0.0 {
+                    ui.add_space(flex_gap);
+                }
+
+                let bottom_start_y = ui.cursor().top();
+                let (sep_rect, _) = ui.allocate_exact_size(vec2(content_w, 1.0), Sense::hover());
+                ui.painter().hline(
+                    sep_rect.x_range(),
+                    sep_rect.center().y,
+                    Stroke::new(1.0, t.hairline()),
+                );
+                ui.add_space(10.0);
+
+                draw_organization_controls(app, mode, ui, t);
+
+                let actual_bottom_h = (ui.cursor().top() - bottom_start_y).max(0.0);
+                let changed = match cached_bottom_h {
+                    Some(prev) => (prev - actual_bottom_h).abs() > 0.5,
+                    None => true,
+                };
+                if changed {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(bottom_h_id, actual_bottom_h));
+                    if cached_bottom_h.is_none() && ui.is_visible() {
+                        ui.ctx().request_discard("left_sidebar_bottom_layout");
+                    } else {
+                        ui.ctx().request_repaint();
                     }
-
-                    let bottom_start_y = ui.cursor().top();
-                    let (sep_rect, _) =
-                        ui.allocate_exact_size(vec2(content_w, 1.0), Sense::hover());
-                    ui.painter().hline(
-                        sep_rect.x_range(),
-                        sep_rect.center().y,
-                        Stroke::new(1.0, t.hairline()),
-                    );
-                    ui.add_space(10.0);
-
-                    draw_organization_controls(app, mode, ui, t);
-
-                    let actual_bottom_h = (ui.cursor().top() - bottom_start_y).max(0.0);
-                    let changed = match cached_bottom_h {
-                        Some(prev) => (prev - actual_bottom_h).abs() > 0.5,
-                        None => true,
-                    };
-                    if changed {
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(bottom_h_id, actual_bottom_h));
-                        if cached_bottom_h.is_none() && ui.is_visible() {
-                            ui.ctx().request_discard("left_sidebar_bottom_layout");
-                        } else {
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                });
-        });
+                }
+            });
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() - 2.0;
+        let rail_top = scroll_out.inner_rect.top() + 4.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 4.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 12.0, rail_top),
+            pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_in_gutter(
+            ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            1.5,
+            12.0,
+            true,
+            t,
+        );
+    }
 }
 
 fn draw_title_input_block(
@@ -2173,31 +2221,56 @@ fn draw_right_gallery(
         BrowseSection::Paper => "paper_gallery_scroll",
     };
 
-    egui::ScrollArea::vertical()
+    let gallery_scroll_id = gallery_ui.make_persistent_id((mode.id_salt(), scroll_salt));
+    let pending_y = crate::scrollbar::take_pending_offset(gallery_ui.ctx(), gallery_scroll_id);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt((mode.id_salt(), scroll_salt))
-        .auto_shrink([false, false])
-        .show(&mut gallery_ui, |ui| {
-            egui::Frame::NONE
-                .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
-                .show(ui, |ui| {
-                    ui.set_width(content_w);
-                    ui.spacing_mut().item_spacing.y = 0.0;
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(&mut gallery_ui, |ui| {
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
+            .show(ui, |ui| {
+                ui.set_width(content_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
 
-                    crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
-                        if mode == NotebookModalMode::Settings {
-                            draw_settings_scope_banner(app, ui, t);
-                            if section == BrowseSection::Paper {
-                                draw_settings_custom_backdrop_banner(app, ui, t);
-                            }
+                crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
+                    if mode == NotebookModalMode::Settings {
+                        draw_settings_scope_banner(app, ui, t);
+                        if section == BrowseSection::Paper {
+                            draw_settings_custom_backdrop_banner(app, ui, t);
                         }
+                    }
 
-                        match section {
-                            BrowseSection::Cover => draw_cover_gallery(app, mode, ui, t),
-                            BrowseSection::Paper => draw_paper_gallery(app, mode, ui, t),
-                        }
-                    });
+                    match section {
+                        BrowseSection::Cover => draw_cover_gallery(app, mode, ui, t),
+                        BrowseSection::Paper => draw_paper_gallery(app, mode, ui, t),
+                    }
                 });
-        });
+            });
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() - 2.0;
+        let rail_top = scroll_out.inner_rect.top() + 4.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 4.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 14.0, rail_top),
+            pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_in_gutter(
+            &mut gallery_ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            2.0,
+            14.0,
+            true,
+            t,
+        );
+    }
 
     gallery_outer.shrink2(vec2(pad_x, pad_y))
 }

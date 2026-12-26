@@ -1004,96 +1004,120 @@ fn move_folder_menu_contents(
     ui.add_space(2.0);
     let existing: Vec<String> = tree.iter().map(|entry| entry.path.clone()).collect();
     let current_parent = folder_parent(&node.path);
-    egui::ScrollArea::vertical()
+    let move_folder_scroll_id =
+        ui.make_persistent_id(("papercraft_move_folder_scroll", node.path.to_lowercase()));
+    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), move_folder_scroll_id);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt(("papercraft_move_folder_scroll", node.path.to_lowercase()))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .max_height(220.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let at_top = current_parent.is_empty();
-            let top_target = if at_top {
-                Err("Already at the top level".to_string())
-            } else {
-                validate_folder_relocation(&node.path, node.name(), "", &existing)
-            };
-            let top_resp = menu_item(
-                ui,
-                Icon::Library,
-                "Library (top level)",
-                top_target.is_ok(),
-                false,
-                t,
-            );
-            let top_resp = match &top_target {
-                Ok(_) => top_resp.on_hover_text("Move this folder to the top level"),
-                Err(reason) => top_resp.on_hover_text(reason),
-            };
-            if let Ok(dest) = top_target
-                && top_resp.clicked()
-            {
-                actions.push(LibraryAction::MoveFolder {
-                    old_path: node.path.clone(),
-                    new_path: dest,
-                });
-                ui.close();
-            }
+        .auto_shrink([false, true]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(ui, |ui| {
+        let at_top = current_parent.is_empty();
+        let top_target = if at_top {
+            Err("Already at the top level".to_string())
+        } else {
+            validate_folder_relocation(&node.path, node.name(), "", &existing)
+        };
+        let top_resp = menu_item(
+            ui,
+            Icon::Library,
+            "Library (top level)",
+            top_target.is_ok(),
+            false,
+            t,
+        );
+        let top_resp = match &top_target {
+            Ok(_) => top_resp.on_hover_text("Move this folder to the top level"),
+            Err(reason) => top_resp.on_hover_text(reason),
+        };
+        if let Ok(dest) = top_target
+            && top_resp.clicked()
+        {
+            actions.push(LibraryAction::MoveFolder {
+                old_path: node.path.clone(),
+                new_path: dest,
+            });
+            ui.close();
+        }
 
-            let compact_indent = ui.available_width() < 240.0;
-            for candidate in tree {
-                if path_within(&candidate.path, &node.path) {
-                    continue;
-                }
-                let here = candidate.path.eq_ignore_ascii_case(current_parent);
-                let move_target = if here {
-                    None
-                } else {
-                    Some(validate_folder_relocation(
-                        &node.path,
-                        node.name(),
-                        &candidate.path,
-                        &existing,
-                    ))
-                };
-                let enabled = matches!(move_target, Some(Ok(_)));
-                let icon = if here { Icon::FolderOpen } else { Icon::Folder };
-                let label = if here {
-                    format!("{} (current)", candidate.name())
-                } else {
-                    candidate.name().to_string()
-                };
-                let icon_color = Some(folder_visual_colors(candidate.color, t).icon);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let indent_px = if compact_indent {
-                        candidate.depth.min(4) as f32 * 10.0
-                    } else {
-                        candidate.depth as f32 * INDENT
-                    };
-                    ui.add_space(indent_px);
-                    let resp = menu_item_tinted(ui, icon, icon_color, &label, enabled, false, t);
-                    match move_target {
-                        Some(Ok(dest)) => {
-                            if resp
-                                .on_hover_text(format!(
-                                    "Move to Library / {}",
-                                    display_folder_path(&dest)
-                                ))
-                                .clicked()
-                            {
-                                actions.push(LibraryAction::MoveFolder {
-                                    old_path: node.path.clone(),
-                                    new_path: dest,
-                                });
-                                ui.close();
-                            }
-                        }
-                        Some(Err(reason)) => {
-                            let _ = resp.on_hover_text(reason);
-                        }
-                        None => {}
-                    }
-                });
+        let compact_indent = ui.available_width() < 240.0;
+        for candidate in tree {
+            if path_within(&candidate.path, &node.path) {
+                continue;
             }
-        });
+            let here = candidate.path.eq_ignore_ascii_case(current_parent);
+            let move_target = if here {
+                None
+            } else {
+                Some(validate_folder_relocation(
+                    &node.path,
+                    node.name(),
+                    &candidate.path,
+                    &existing,
+                ))
+            };
+            let enabled = matches!(move_target, Some(Ok(_)));
+            let icon = if here { Icon::FolderOpen } else { Icon::Folder };
+            let label = if here {
+                format!("{} (current)", candidate.name())
+            } else {
+                candidate.name().to_string()
+            };
+            let icon_color = Some(folder_visual_colors(candidate.color, t).icon);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let indent_px = if compact_indent {
+                    candidate.depth.min(4) as f32 * 10.0
+                } else {
+                    candidate.depth as f32 * INDENT
+                };
+                ui.add_space(indent_px);
+                let resp = menu_item_tinted(ui, icon, icon_color, &label, enabled, false, t);
+                match move_target {
+                    Some(Ok(dest)) => {
+                        if resp
+                            .on_hover_text(format!(
+                                "Move to Library / {}",
+                                display_folder_path(&dest)
+                            ))
+                            .clicked()
+                        {
+                            actions.push(LibraryAction::MoveFolder {
+                                old_path: node.path.clone(),
+                                new_path: dest,
+                            });
+                            ui.close();
+                        }
+                    }
+                    Some(Err(reason)) => {
+                        let _ = resp.on_hover_text(reason);
+                    }
+                    None => {}
+                }
+            });
+        }
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() + 4.0;
+        let rail_top = scroll_out.inner_rect.top() + 2.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 12.0, rail_top),
+            pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_simple(
+            ui,
+            &scroll_out,
+            rail_rect,
+            1.5,
+            crate::scrollbar::ScrollBarVariant::Slim,
+            t,
+        );
+    }
 }
 
 /// Contents of a tag's action menu (`...` button and right-click).
@@ -1142,50 +1166,73 @@ pub(crate) fn move_to_folder_menu_contents(
             .color(t.text_muted),
     );
     ui.add_space(2.0);
-    egui::ScrollArea::vertical()
+    let move_scroll_id = ui.make_persistent_id(("papercraft_move_to_folder_scroll", index));
+    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), move_scroll_id);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt(("papercraft_move_to_folder_scroll", index))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .max_height(280.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let unfiled_here = current_folder.is_empty();
-            if menu_item(ui, Icon::Inbox, "Unfiled", !unfiled_here, false, t)
-                .on_hover_text("Take the notebook out of every folder")
-                .clicked()
-            {
-                actions.push(LibraryAction::MoveNotebook {
-                    index,
-                    folder: String::new(),
-                });
-                ui.close();
-            }
-            let compact_indent = ui.available_width() < 240.0;
-            for node in tree {
-                let here = node.path.eq_ignore_ascii_case(current_folder);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let indent_px = if compact_indent {
-                        node.depth.min(4) as f32 * 10.0
-                    } else {
-                        node.depth as f32 * INDENT
-                    };
-                    ui.add_space(indent_px);
-                    let icon = if here { Icon::FolderOpen } else { Icon::Folder };
-                    let label = if here {
-                        format!("{} (current)", node.name())
-                    } else {
-                        node.name().to_string()
-                    };
-                    let icon_color = Some(folder_visual_colors(node.color, t).icon);
-                    if menu_item_tinted(ui, icon, icon_color, &label, !here, false, t).clicked() {
-                        actions.push(LibraryAction::MoveNotebook {
-                            index,
-                            folder: node.path.clone(),
-                        });
-                        ui.close();
-                    }
-                });
-            }
-        });
+        .auto_shrink([false, true]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(ui, |ui| {
+        let unfiled_here = current_folder.is_empty();
+        if menu_item(ui, Icon::Inbox, "Unfiled", !unfiled_here, false, t)
+            .on_hover_text("Take the notebook out of every folder")
+            .clicked()
+        {
+            actions.push(LibraryAction::MoveNotebook {
+                index,
+                folder: String::new(),
+            });
+            ui.close();
+        }
+        let compact_indent = ui.available_width() < 240.0;
+        for node in tree {
+            let here = node.path.eq_ignore_ascii_case(current_folder);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let indent_px = if compact_indent {
+                    node.depth.min(4) as f32 * 10.0
+                } else {
+                    node.depth as f32 * INDENT
+                };
+                ui.add_space(indent_px);
+                let icon = if here { Icon::FolderOpen } else { Icon::Folder };
+                let label = if here {
+                    format!("{} (current)", node.name())
+                } else {
+                    node.name().to_string()
+                };
+                let icon_color = Some(folder_visual_colors(node.color, t).icon);
+                if menu_item_tinted(ui, icon, icon_color, &label, !here, false, t).clicked() {
+                    actions.push(LibraryAction::MoveNotebook {
+                        index,
+                        folder: node.path.clone(),
+                    });
+                    ui.close();
+                }
+            });
+        }
+    });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() + 4.0;
+        let rail_top = scroll_out.inner_rect.top() + 2.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 12.0, rail_top),
+            pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_simple(
+            ui,
+            &scroll_out,
+            rail_rect,
+            1.5,
+            crate::scrollbar::ScrollBarVariant::Slim,
+            t,
+        );
+    }
     menu_separator(ui, t);
     if menu_item(
         ui,
@@ -1963,9 +2010,16 @@ fn draw_library_nav_with_notice(
             .data(|d| d.get_temp::<f32>(notice_h_id))
             .unwrap_or(fallback)
     });
-    let scroll = egui::ScrollArea::vertical()
+    let scroll_id =
+        ui.make_persistent_id(("papercraft_library_nav_scroll", mode == NavMode::Popup));
+    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), scroll_id);
+    let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("papercraft_library_nav_scroll", mode == NavMode::Popup))
-        .scroll_source(crate::touch_drag::scroll_source(ui, app));
+        .scroll_source(crate::touch_drag::scroll_source(ui, app))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(y) = pending_y {
+        scroll = scroll.vertical_scroll_offset(y).animated(false);
+    }
     let scroll = match mode {
         NavMode::Sidebar => {
             let notice_reserve = if sidebar_notice.is_some() {
@@ -1981,7 +2035,7 @@ fn draw_library_nav_with_notice(
             440.0_f32.min((crate::safe_viewport_rect(app, ui.ctx()).height() - 80.0).max(160.0)),
         ),
     };
-    scroll.show(ui, |ui| {
+    let scroll_out = scroll.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = if mode == NavMode::Sidebar { 4.0 } else { 2.0 };
         draw_library_views(ui, &snapshot, mode, t, &mut actions);
         sidebar_hairline_divider(ui, 6.0, t);
@@ -2013,6 +2067,47 @@ fn draw_library_nav_with_notice(
                 });
         }
     });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+        match mode {
+            NavMode::Sidebar => {
+                let rail_right = scroll_out.inner_rect.right() + 12.0;
+                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                let rail_rect = Rect::from_min_max(
+                    pos2(rail_right - 18.0, rail_top),
+                    pos2(rail_right, rail_bottom),
+                );
+                crate::scrollbar::attach_vertical_to_scroll_area(
+                    ui,
+                    app,
+                    &scroll_out,
+                    rail_rect,
+                    2.5,
+                    interactive,
+                    t,
+                );
+            }
+            NavMode::Popup => {
+                let rail_right = scroll_out.inner_rect.right() + 4.0;
+                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                let rail_rect = Rect::from_min_max(
+                    pos2(rail_right - 12.0, rail_top),
+                    pos2(rail_right, rail_bottom),
+                );
+                crate::scrollbar::attach_vertical_slim(
+                    ui,
+                    app,
+                    &scroll_out,
+                    rail_rect,
+                    1.5,
+                    interactive,
+                    t,
+                );
+            }
+        }
+    }
     let navigated = actions
         .iter()
         .any(|action| matches!(action, LibraryAction::Navigate(_)));
@@ -5948,6 +6043,71 @@ mod tests {
         assert_eq!(
             validate_folder_relocation("A", "A", "C", &existing).unwrap(),
             "C/A"
+        );
+    }
+
+    #[test]
+    fn mobile_library_drawer_places_soft_theme_scrollbar_in_outer_gutter() {
+        let mut app = PaperCraftApp::default();
+        app.view.touch_ergonomics_active = true;
+        app.view.library_sidebar_drawer_open = true;
+        app.session.prefs.theme = papercraft_doc::UiTheme::Light;
+        app.session.prefs.infinite_theme = papercraft_doc::InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(papercraft_color::Color::from_hex("#B81A6B").unwrap()),
+            tint_intensity: 85.0,
+            ..papercraft_doc::InfiniteThemeConfig::default()
+        };
+        for idx in 0..24 {
+            app.session
+                .prefs
+                .library_folders
+                .push(format!("Folder {idx:02}"));
+        }
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let ctx = egui::Context::default();
+        let avail = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(390.0, 620.0));
+        let mut drawer_rect = None;
+        let mut last_shapes = Vec::new();
+        for i in 0..16 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(avail),
+                    time: Some(f64::from(i) * 0.05),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                    drawer_rect = show_sidebar_overlay(&mut app, ui, avail, &t);
+                },
+            );
+            last_shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+        let drawer = drawer_rect.expect("mobile library overlay drawer rect");
+        let expected_fill = t.scrollbar_thumb_rest().gamma_multiply(0.30);
+        let thumb = last_shapes
+            .iter()
+            .find_map(|cs| {
+                if let egui::Shape::Rect(r) = &cs.shape
+                    && r.fill == expected_fill
+                    && r.rect.height() >= 30.0
+                    && r.rect.width() <= 10.0
+                {
+                    Some(r.rect)
+                } else {
+                    None
+                }
+            })
+            .expect("expected soft theme-tinted scrollbar thumb in Library drawer gutter");
+
+        let content_right = drawer.right() - f32::from(SIDEBAR_FRAME_MARGIN.right);
+        assert!(
+            thumb.left() >= content_right && thumb.right() <= drawer.right(),
+            "Library drawer scrollbar {thumb:?} must sit inside right gutter [{content_right}, {}]",
+            drawer.right()
         );
     }
 }

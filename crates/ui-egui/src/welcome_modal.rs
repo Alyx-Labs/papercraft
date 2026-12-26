@@ -229,7 +229,8 @@ pub(crate) fn show_illustrated_modal(
     let mut body_rect = Rect::NOTHING;
     let mut footer_rect = Rect::NOTHING;
 
-    let shadow = crate::theme::Tokens::for_theme(app.session.prefs.theme).modal_shadow();
+    let t = crate::theme::Tokens::for_prefs(&app.session.prefs);
+    let shadow = t.modal_shadow();
     let settle_offset = egui::vec2(
         0.0,
         ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
@@ -260,25 +261,51 @@ pub(crate) fn show_illustrated_modal(
                     if needs_scroll {
                         let cta_footer_reserve = if dialog_width >= 620.0 { 96.0 } else { 76.0 };
                         let scroll_max_h = (max_total_h - cta_footer_reserve).max(40.0).floor_ui();
-                        egui::ScrollArea::vertical()
+                        let scroll_id =
+                            ui.make_persistent_id("papercraft_illustrated_modal_scroll");
+                        let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), scroll_id);
+                        let mut area = egui::ScrollArea::vertical()
                             .id_salt("papercraft_illustrated_modal_scroll")
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
                             .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                let (close_clicked, x_rect) =
-                                    draw_top_header(ui, spec, dialog_width, viewport.height());
-                                close_btn_rect = x_rect;
-                                if close_clicked {
-                                    action = Some(IllustratedModalAction::Close);
-                                }
-                                body_rect = draw_bottom_body_section(
-                                    ui,
-                                    spec,
-                                    dialog_width,
-                                    viewport.height(),
-                                    false,
-                                );
-                            });
+                            .auto_shrink([false, true]);
+                        if let Some(y) = pending_y {
+                            area = area.vertical_scroll_offset(y).animated(false);
+                        }
+                        let scroll_out = area.show(ui, |ui| {
+                            let (close_clicked, x_rect) =
+                                draw_top_header(ui, spec, dialog_width, viewport.height());
+                            close_btn_rect = x_rect;
+                            if close_clicked {
+                                action = Some(IllustratedModalAction::Close);
+                            }
+                            body_rect = draw_bottom_body_section(
+                                ui,
+                                spec,
+                                dialog_width,
+                                viewport.height(),
+                                false,
+                            );
+                        });
+                        if scroll_out.inner_rect.width() >= 24.0 {
+                            let rail_right = scroll_out.inner_rect.right() - 2.0;
+                            let rail_top = scroll_out.inner_rect.top() + 8.0;
+                            let rail_bottom = (scroll_out.inner_rect.bottom() - 4.0).max(rail_top);
+                            let rail_rect = egui::Rect::from_min_max(
+                                egui::pos2(rail_right - 12.0, rail_top),
+                                egui::pos2(rail_right, rail_bottom),
+                            );
+                            crate::scrollbar::attach_vertical_simple(
+                                ui,
+                                &scroll_out,
+                                rail_rect,
+                                1.5,
+                                crate::scrollbar::ScrollBarVariant::Slim,
+                                &t,
+                            );
+                        }
                         let (cta_clicked, f_rect) =
                             draw_bottom_cta_section(ui, spec, dialog_width, viewport.height());
                         footer_rect = f_rect;

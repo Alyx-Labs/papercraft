@@ -5672,6 +5672,15 @@ fn draw_preset_dock_column(
                             scroll_style.kinetic.decay_time = 0.08;
                             ui.spacing_mut().scroll = scroll_style;
 
+                            let preset_scroll_id =
+                                ui.make_persistent_id(("papercraft_dock_presets_scroll", kind));
+                            let pending_y = if snap_state.pending_offset.is_some() {
+                                crate::scrollbar::clear_pending_offset(ui.ctx(), preset_scroll_id);
+                                snap_state.pending_offset.take()
+                            } else {
+                                crate::scrollbar::take_pending_offset(ui.ctx(), preset_scroll_id)
+                            };
+
                             let mut scroll_area = egui::ScrollArea::vertical()
                                 .id_salt(("papercraft_dock_presets_scroll", kind))
                                 .min_scrolled_height(0.0)
@@ -5680,9 +5689,9 @@ fn draw_preset_dock_column(
                                 .content_margin(egui::Margin::ZERO)
                                 .scroll_source(egui::scroll_area::ScrollSource::ALL)
                                 .scroll_bar_visibility(
-                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
                                 );
-                            if let Some(offset_y) = snap_state.pending_offset.take() {
+                            if let Some(offset_y) = pending_y {
                                 scroll_area = scroll_area.vertical_scroll_offset(offset_y);
                             }
 
@@ -5717,6 +5726,24 @@ fn draw_preset_dock_column(
                                     }
                                 });
                             });
+                            if scroll_out.inner_rect.height() >= 24.0 {
+                                let rail_right = scroll_out.inner_rect.right();
+                                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                                let rail_bottom =
+                                    (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                                let rail_rect = egui::Rect::from_min_max(
+                                    egui::pos2(rail_right - 8.0, rail_top),
+                                    egui::pos2(rail_right, rail_bottom),
+                                );
+                                crate::scrollbar::attach_vertical_simple(
+                                    ui,
+                                    &scroll_out,
+                                    rail_rect,
+                                    0.5,
+                                    crate::scrollbar::ScrollBarVariant::Slim,
+                                    t,
+                                );
+                            }
 
                             scroll_dragging = step_preset_scroll_snap(
                                 ui,
@@ -8052,14 +8079,42 @@ fn show_top_context_tray_in_rect(
                             divider_color: t.hairline(),
                         };
                         if scroll_tray {
-                            ui.style_mut().spacing.scroll.floating = true;
-                            egui::ScrollArea::vertical()
+                            let tray_scroll_id =
+                                ui.make_persistent_id("papercraft_context_tray_scroll");
+                            let pending_y =
+                                crate::scrollbar::take_pending_offset(ui.ctx(), tray_scroll_id);
+                            let mut area = egui::ScrollArea::vertical()
                                 .id_salt("papercraft_context_tray_scroll")
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
                                 .max_height(max_inner_h)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    render_dock_rows(app, ui, flow, &rows, style, &t);
-                                });
+                                .auto_shrink([false, true]);
+                            if let Some(y) = pending_y {
+                                area = area.vertical_scroll_offset(y).animated(false);
+                            }
+                            let scroll_out = area.show(ui, |ui| {
+                                render_dock_rows(app, ui, flow, &rows, style, &t);
+                            });
+                            if scroll_out.inner_rect.width() >= 24.0 {
+                                let rail_right = scroll_out.inner_rect.right() + 7.0;
+                                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                                let rail_bottom =
+                                    (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                                let rail_rect = egui::Rect::from_min_max(
+                                    egui::pos2(rail_right - 12.0, rail_top),
+                                    egui::pos2(rail_right, rail_bottom),
+                                );
+                                crate::scrollbar::attach_vertical_slim(
+                                    ui,
+                                    app,
+                                    &scroll_out,
+                                    rail_rect,
+                                    1.5,
+                                    tray_open,
+                                    &t,
+                                );
+                            }
                         } else {
                             render_dock_rows(app, ui, flow, &rows, style, &t);
                         }
@@ -9233,12 +9288,40 @@ fn show_color_dock_in_rect(
                                 }
                             };
                             if layout.frame_h > max_frame_h {
-                                ui.style_mut().spacing.scroll.floating = true;
-                                egui::ScrollArea::vertical()
+                                let dock_scroll_id =
+                                    ui.make_persistent_id("papercraft_color_dock_scroll");
+                                let pending_y =
+                                    crate::scrollbar::take_pending_offset(ui.ctx(), dock_scroll_id);
+                                let mut area = egui::ScrollArea::vertical()
                                     .id_salt("papercraft_color_dock_scroll")
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
                                     .max_height(dock_body_max_h)
-                                    .auto_shrink([false, true])
-                                    .show(ui, draw_body);
+                                    .auto_shrink([false, true]);
+                                if let Some(y) = pending_y {
+                                    area = area.vertical_scroll_offset(y).animated(false);
+                                }
+                                let scroll_out = area.show(ui, draw_body);
+                                if scroll_out.inner_rect.width() >= 20.0 {
+                                    let rail_right = scroll_out.inner_rect.right() + 5.0;
+                                    let rail_top = scroll_out.inner_rect.top() + 2.0;
+                                    let rail_bottom =
+                                        (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                                    let rail_rect = egui::Rect::from_min_max(
+                                        egui::pos2(rail_right - 10.0, rail_top),
+                                        egui::pos2(rail_right, rail_bottom),
+                                    );
+                                    crate::scrollbar::attach_vertical_slim(
+                                        ui,
+                                        app,
+                                        &scroll_out,
+                                        rail_rect,
+                                        1.0,
+                                        app.view.active_modal.is_none(),
+                                        &t,
+                                    );
+                                }
                             } else {
                                 draw_body(ui);
                             }
@@ -9587,21 +9670,43 @@ fn draw_mobile_tool_dock(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
             scroll_style.kinetic.rubber_band = false;
             ui.spacing_mut().scroll = scroll_style;
 
-            egui::ScrollArea::horizontal()
+            let dock_h_scroll_id = ui.make_persistent_id("papercraft_mobile_tool_dock_scroll");
+            let pending_x = crate::scrollbar::take_pending_offset_x(ui.ctx(), dock_h_scroll_id);
+            let mut area = egui::ScrollArea::horizontal()
                 .id_salt("papercraft_mobile_tool_dock_scroll")
                 .max_height(TOOLBAR_ROW_HEIGHT)
                 .auto_shrink([false, true])
                 .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_height(TOOLBAR_ROW_HEIGHT);
-                        ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
-                        ui.add_space(edge_spacer);
-                        draw_tool_section(app, ui, t);
-                        ui.add_space(edge_spacer);
-                    });
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(x) = pending_x {
+                area = area.horizontal_scroll_offset(x).animated(false);
+            }
+            let scroll_out = area.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(TOOLBAR_ROW_HEIGHT);
+                    ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+                    ui.add_space(edge_spacer);
+                    draw_tool_section(app, ui, t);
+                    ui.add_space(edge_spacer);
                 });
+            });
+            if scroll_out.inner_rect.width() >= 36.0 {
+                let rail_bottom = scroll_out.inner_rect.bottom() + 2.0;
+                let rail_left = scroll_out.inner_rect.left() + 6.0;
+                let rail_right = (scroll_out.inner_rect.right() - 6.0).max(rail_left);
+                let rail_rect = egui::Rect::from_min_max(
+                    egui::pos2(rail_left, rail_bottom - 8.0),
+                    egui::pos2(rail_right, rail_bottom),
+                );
+                crate::scrollbar::attach_horizontal_on_header(
+                    ui,
+                    app,
+                    &scroll_out,
+                    rail_rect,
+                    1.0,
+                    t,
+                );
+            }
         });
     });
 }
@@ -9648,23 +9753,38 @@ fn draw_horizontal_toolbar_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         0.0
     };
     if is_compact_ime_single_bar_mode(app, ui.ctx()) {
-        ui.style_mut().spacing.scroll.floating = true;
-        egui::ScrollArea::horizontal()
+        let ime_scroll_id = ui.make_persistent_id("papercraft_htoolbar_compact_ime_scroll");
+        let pending_x = crate::scrollbar::take_pending_offset_x(ui.ctx(), ime_scroll_id);
+        let mut area = egui::ScrollArea::horizontal()
             .id_salt("papercraft_htoolbar_compact_ime_scroll")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(TOOLBAR_ROW_HEIGHT);
-                    ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
-                    draw_left_zone(app, ui, t);
-                    hairline_divider(ui, t);
-                    draw_center_zone(app, ui, t);
-                    hairline_divider(ui, t);
-                    draw_right_utility_controls(app, ui, t);
-                    hairline_divider(ui, t);
-                    draw_right_edge_zone(app, ui, t);
-                });
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, true]);
+        if let Some(x) = pending_x {
+            area = area.horizontal_scroll_offset(x).animated(false);
+        }
+        let scroll_out = area.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_height(TOOLBAR_ROW_HEIGHT);
+                ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+                draw_left_zone(app, ui, t);
+                hairline_divider(ui, t);
+                draw_center_zone(app, ui, t);
+                hairline_divider(ui, t);
+                draw_right_utility_controls(app, ui, t);
+                hairline_divider(ui, t);
+                draw_right_edge_zone(app, ui, t);
             });
+        });
+        if scroll_out.inner_rect.width() >= 36.0 {
+            let rail_bottom = scroll_out.inner_rect.bottom() + 2.0;
+            let rail_left = scroll_out.inner_rect.left() + 6.0;
+            let rail_right = (scroll_out.inner_rect.right() - 6.0).max(rail_left);
+            let rail_rect = egui::Rect::from_min_max(
+                egui::pos2(rail_left, rail_bottom - 8.0),
+                egui::pos2(rail_right, rail_bottom),
+            );
+            crate::scrollbar::attach_horizontal_on_header(ui, app, &scroll_out, rail_rect, 1.0, t);
+        }
         return;
     }
     if app.uses_mobile_split_horizontal_toolbar(ui.ctx()) {
@@ -9892,20 +10012,42 @@ fn draw_vertical_toolbar_single(
         let bottom_reserve = EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT;
         let body_h = (rail_rect.bottom() - ui.cursor().top() - bottom_reserve).max(0.0);
         if body_h > 0.0 {
-            ui.style_mut().spacing.scroll.floating = true;
-            egui::ScrollArea::vertical()
+            let vt_scroll_id = ui.make_persistent_id("papercraft_vtoolbar_single_scroll");
+            let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), vt_scroll_id);
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("papercraft_vtoolbar_single_scroll")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .max_height(body_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
-                    draw_vertical_single_center_controls(app, ui, t);
-                    ui.vertical_centered(|ui| {
-                        ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
-                        horizontal_hairline_divider(ui, 24.0, t);
-                    });
-                    draw_vertical_single_bottom_controls(app, ui, t);
+                .auto_shrink([false, false]);
+            if let Some(y) = pending_y {
+                area = area.vertical_scroll_offset(y).animated(false);
+            }
+            let scroll_out = area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
+                draw_vertical_single_center_controls(app, ui, t);
+                ui.vertical_centered(|ui| {
+                    ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
+                    horizontal_hairline_divider(ui, 24.0, t);
                 });
+                draw_vertical_single_bottom_controls(app, ui, t);
+            });
+            if scroll_out.inner_rect.width() >= 16.0 {
+                let rail_right = scroll_out.inner_rect.right();
+                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                let rail_rect = egui::Rect::from_min_max(
+                    egui::pos2(rail_right - 8.0, rail_top),
+                    egui::pos2(rail_right, rail_bottom),
+                );
+                crate::scrollbar::attach_vertical_simple(
+                    ui,
+                    &scroll_out,
+                    rail_rect,
+                    1.0,
+                    crate::scrollbar::ScrollBarVariant::HeaderSlim,
+                    t,
+                );
+            }
             ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
         }
         draw_vertical_single_edge_row(ui, edge, |ui| {
@@ -10017,14 +10159,36 @@ fn draw_vertical_toolbar_dual(
     let dual_body_h = vertical_dual_body_height(&app.session.prefs);
     if body_h < dual_body_h + 6.0 {
         if body_h > 0.0 {
-            ui.style_mut().spacing.scroll.floating = true;
-            egui::ScrollArea::vertical()
+            let v_scroll_id = ui.make_persistent_id("papercraft_vtoolbar_scroll");
+            let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), v_scroll_id);
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("papercraft_vtoolbar_scroll")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .max_height(body_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    draw_vertical_dual_body(app, ui, t);
-                });
+                .auto_shrink([false, false]);
+            if let Some(y) = pending_y {
+                area = area.vertical_scroll_offset(y).animated(false);
+            }
+            let scroll_out = area.show(ui, |ui| {
+                draw_vertical_dual_body(app, ui, t);
+            });
+            if scroll_out.inner_rect.width() >= 16.0 {
+                let rail_right = scroll_out.inner_rect.right();
+                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                let rail_rect = egui::Rect::from_min_max(
+                    egui::pos2(rail_right - 8.0, rail_top),
+                    egui::pos2(rail_right, rail_bottom),
+                );
+                crate::scrollbar::attach_vertical_simple(
+                    ui,
+                    &scroll_out,
+                    rail_rect,
+                    1.0,
+                    crate::scrollbar::ScrollBarVariant::HeaderSlim,
+                    t,
+                );
+            }
         }
     } else {
         ui.allocate_ui_with_layout(
@@ -12152,6 +12316,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                         "papercraft_elements_popover_outer_scroll",
                         outer_max_h,
                         outer_scroll,
+                        &t,
                         |ui| {
                             // Header with icon, title/subtitle, and close button.
                             ui.horizontal(|ui| {
@@ -12329,7 +12494,19 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                             let rename_sticker_id = app.view.sticker_rename_id.clone();
                             let rename_folder_target =
                                 app.view.sticker_folder_rename_target.clone();
-                            let inner_scroll = egui::ScrollArea::vertical().max_height(scroll_h);
+                            let sticker_scroll_id =
+                                ui.make_persistent_id("papercraft_elements_inner_scroll");
+                            let pending_y =
+                                crate::scrollbar::take_pending_offset(ui.ctx(), sticker_scroll_id);
+                            let mut inner_scroll = egui::ScrollArea::vertical()
+                                .id_salt("papercraft_elements_inner_scroll")
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .max_height(scroll_h);
+                            if let Some(y) = pending_y {
+                                inner_scroll = inner_scroll.vertical_scroll_offset(y).animated(false);
+                            }
                             let inner_scroll = if outer_scroll {
                                 inner_scroll.auto_shrink([false, true])
                             } else {
@@ -12337,7 +12514,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     .min_scrolled_height(scroll_h)
                                     .auto_shrink([false, false])
                             };
-                            inner_scroll.show(ui, |ui| match app.view.stickers_tab {
+                            let scroll_out = inner_scroll.show(ui, |ui| match app.view.stickers_tab {
                                 crate::StickersTab::Starter => {
                                     if filtered_built_ins.is_empty() {
                                         draw_sticker_empty_search_card(
@@ -12560,6 +12737,24 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     }
                                 }
                             });
+                            if scroll_out.inner_rect.width() >= 24.0 {
+                                let rail_right = scroll_out.inner_rect.right() + 8.0;
+                                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                                let rail_bottom =
+                                    (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                                let rail_rect = egui::Rect::from_min_max(
+                                    egui::pos2(rail_right - 12.0, rail_top),
+                                    egui::pos2(rail_right, rail_bottom),
+                                );
+                                crate::scrollbar::attach_vertical_simple(
+                                    ui,
+                                    &scroll_out,
+                                    rail_rect,
+                                    1.5,
+                                    crate::scrollbar::ScrollBarVariant::Slim,
+                                    &t,
+                                );
+                            }
                         },
                     );
                 });
@@ -12815,17 +13010,41 @@ fn show_popover_body(
     id: &str,
     max_h: f32,
     needs_scroll: bool,
+    t: &Tokens,
     content: impl FnOnce(&mut egui::Ui),
 ) {
     let body_scope_id = ui.make_persistent_id((id, "body_scope"));
     if needs_scroll {
-        egui::ScrollArea::vertical()
+        let scroll_id = ui.make_persistent_id(id);
+        let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), scroll_id);
+        let mut area = egui::ScrollArea::vertical()
             .id_salt(id)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .max_height(max_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), content);
-            });
+            .auto_shrink([false, true]);
+        if let Some(y) = pending_y {
+            area = area.vertical_scroll_offset(y).animated(false);
+        }
+        let scroll_out = area.show(ui, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), content);
+        });
+        if scroll_out.inner_rect.width() >= 24.0 {
+            let rail_right = scroll_out.inner_rect.right() + 7.0;
+            let rail_top = scroll_out.inner_rect.top() + 2.0;
+            let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+            let rail_rect = egui::Rect::from_min_max(
+                egui::pos2(rail_right - 12.0, rail_top),
+                egui::pos2(rail_right, rail_bottom),
+            );
+            crate::scrollbar::attach_vertical_simple(
+                ui,
+                &scroll_out,
+                rail_rect,
+                1.5,
+                crate::scrollbar::ScrollBarVariant::Slim,
+                t,
+            );
+        }
     } else {
         ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), content);
     }
@@ -13199,6 +13418,7 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                         "papercraft_smoothing_popover_scroll",
                         max_inner_h,
                         needs_scroll,
+                        &t,
                         |ui| {
                             ui.horizontal(|ui| {
                                 let (ir, _) =
@@ -13388,6 +13608,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                         "papercraft_snap_popover_scroll",
                         max_inner_h,
                         needs_scroll,
+                        &t,
                         |ui| {
                             ui.horizontal(|ui| {
                                 let (ir, _) =
@@ -13753,6 +13974,7 @@ pub(crate) fn show_overflow_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                         "papercraft_toolbar_overflow_scroll",
                         max_inner_h,
                         needs_scroll,
+                        &t,
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             let mut drew_acc_divider = false;

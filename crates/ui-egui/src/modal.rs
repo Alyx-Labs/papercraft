@@ -1225,6 +1225,7 @@ fn show_dialog(
                     tag,
                     current_step,
                     inner_w,
+                    margin_xf,
                     spec.min_body_height,
                     max_body_height,
                     motion,
@@ -1400,6 +1401,7 @@ fn show_adaptive_body(
     tag: u8,
     step_idx: usize,
     inner_w: f32,
+    margin_xf: f32,
     base_min_body_height: f32,
     max_body_height: f32,
     motion: ModalMotion,
@@ -1469,47 +1471,73 @@ fn show_adaptive_body(
     let mut closed = false;
     let mut measured_natural_h = 0.0_f32;
     let outer_rect = if needs_scroll {
-        ui.spacing_mut().scroll.floating = false;
-        let scroll_resp = ui
+        let scroll_id = ui.make_persistent_id(("papercraft_modal_scroll", tag, step_idx));
+        let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), scroll_id);
+        let scroll_out = ui
             .allocate_ui_with_layout(
                 egui::vec2(inner_w, max_body_height),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_min_width(inner_w);
                     ui.set_max_width(inner_w);
-                    egui::ScrollArea::vertical()
+                    let mut area = egui::ScrollArea::vertical()
                         .id_salt(("papercraft_modal_scroll", tag, step_idx))
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .min_scrolled_height(effective_min_h)
                         .max_height(max_body_height)
-                        .auto_shrink([false, effective_min_h <= 0.0])
-                        .show(ui, |ui| {
-                            let inner_w_avail = ui.available_width().min(inner_w).floor_ui();
-                            ui.set_max_width(inner_w_avail);
-                            // Keep enough vertical headroom inside the scrolling body so nested
-                            // auto-shrinking ScrollAreas use their full natural height rather than
-                            // collapsing to `min_scrolled_size`.
-                            let content_max_h =
-                                last_natural_h.max(max_body_height + 240.0).round_ui();
-                            let (body_closed, nat_h, _rect) = show_body_content(
-                                app,
-                                ui,
-                                BodyBox {
-                                    scope_id: body_scope_id,
-                                    width: inner_w_avail,
-                                    min_height: effective_min_h,
-                                    max_height: content_max_h,
-                                },
-                                motion,
-                                t,
-                                body,
-                            );
-                            closed = body_closed;
-                            measured_natural_h = nat_h;
-                        })
+                        .auto_shrink([false, effective_min_h <= 0.0]);
+                    if let Some(y) = pending_y {
+                        area = area.vertical_scroll_offset(y).animated(false);
+                    }
+                    area.show(ui, |ui| {
+                        // Keep body width locked to `inner_w` so scrolling never shifts the
+                        // dialog body off the header and footer grid.
+                        ui.set_max_width(inner_w);
+                        // Keep enough vertical headroom inside the scrolling body so nested
+                        // auto-shrinking ScrollAreas use their full natural height rather than
+                        // collapsing to `min_scrolled_size`.
+                        let content_max_h = last_natural_h.max(max_body_height + 240.0).round_ui();
+                        let (body_closed, nat_h, _rect) = show_body_content(
+                            app,
+                            ui,
+                            BodyBox {
+                                scope_id: body_scope_id,
+                                width: inner_w,
+                                min_height: effective_min_h,
+                                max_height: content_max_h,
+                            },
+                            motion,
+                            t,
+                            body,
+                        );
+                        closed = body_closed;
+                        measured_natural_h = nat_h;
+                    })
                 },
             )
             .inner;
-        scroll_resp.inner_rect
+        if scroll_out.inner_rect.width() >= 24.0 {
+            let gutter_pad = (margin_xf - 2.0).max(2.0);
+            let rail_right = scroll_out.inner_rect.right() + gutter_pad;
+            let rail_top = scroll_out.inner_rect.top() + 2.0;
+            let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+            let rail_rect = egui::Rect::from_min_max(
+                egui::pos2(rail_right - 12.0, rail_top),
+                egui::pos2(rail_right, rail_bottom),
+            );
+            let max_hit = (margin_xf - 1.0).clamp(8.0, 16.0);
+            crate::scrollbar::attach_vertical_in_gutter(
+                ui,
+                app,
+                &scroll_out,
+                rail_rect,
+                2.0,
+                max_hit,
+                motion.interactive,
+                t,
+            );
+        }
+        scroll_out.inner_rect
     } else {
         let (body_closed, nat_h, rect) = show_body_content(
             app,
@@ -3609,6 +3637,88 @@ mod tests {
         assert!(
             (create_h - choose_h).abs() <= 1.0,
             "SaveSticker shrank from {choose_h} to {create_h} on CreateCollection"
+        );
+    }
+
+    #[test]
+    fn mobile_customize_toolbar_scroll_keeps_grid_aligned_and_uses_gutter_theme_scrollbar() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.touch_ergonomics_active = true;
+        app.session.prefs.theme = papercraft_doc::UiTheme::Light;
+        app.session.prefs.infinite_theme = papercraft_doc::InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(papercraft_color::Color::from_hex("#B81A6B").unwrap()),
+            tint_intensity: 85.0,
+            ..papercraft_doc::InfiniteThemeConfig::default()
+        };
+        open(&mut app, ActiveModal::CustomizeToolbar);
+
+        let vp = egui::vec2(390.0, 680.0);
+        let mut metrics = ModalMetrics {
+            modal_rect: egui::Rect::NOTHING,
+            close_btn_rect: egui::Rect::NOTHING,
+            body_rect: egui::Rect::NOTHING,
+            footer_rect: egui::Rect::NOTHING,
+            inner_margin: 0.0,
+        };
+        let mut last_shapes = Vec::new();
+        let mut floating_after = false;
+        for i in 0..8 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vp)),
+                time: Some(f64::from(i) * 0.05),
+                predicted_dt: 0.05,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                metrics = show_inner(&mut app, ui, ActiveModal::CustomizeToolbar);
+                floating_after = ui.spacing().scroll.floating;
+            });
+            last_shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+
+        assert!(
+            floating_after,
+            "modal scroll must never force non-floating layout-shifting scrollbars"
+        );
+        // Header X, scrolling body, and footer must share the exact same right grid edge.
+        assert!(
+            (metrics.body_rect.right() - metrics.footer_rect.right()).abs() <= 1.0,
+            "scrolling body {:?} drifted from footer {:?}",
+            metrics.body_rect,
+            metrics.footer_rect
+        );
+        assert!(
+            (metrics.body_rect.right() - metrics.close_btn_rect.right()).abs() <= 1.0,
+            "scrolling body {:?} drifted from header close button {:?}",
+            metrics.body_rect,
+            metrics.close_btn_rect
+        );
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let expected_fill = t.scrollbar_thumb_rest().gamma_multiply(0.30);
+        let gutter_thumb = last_shapes.iter().find_map(|cs| {
+            if let egui::Shape::Rect(r) = &cs.shape
+                && r.fill == expected_fill
+                && r.rect.height() >= 30.0
+                && r.rect.width() <= 10.0
+            {
+                Some(r.rect)
+            } else {
+                None
+            }
+        });
+        let thumb =
+            gutter_thumb.expect("expected soft theme-tinted scrollbar thumb in modal gutter");
+        assert!(
+            thumb.left() >= metrics.body_rect.right()
+                && thumb.right() <= metrics.modal_rect.right(),
+            "scrollbar thumb {thumb:?} must sit inside modal right gutter between {:?} and {:?}",
+            metrics.body_rect.right(),
+            metrics.modal_rect.right()
         );
     }
 }

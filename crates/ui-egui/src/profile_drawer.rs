@@ -73,9 +73,16 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         ui.spacing_mut().item_spacing.y = 0.0;
     }
 
+    let profile_scroll_id =
+        ui.make_persistent_id(egui::IdSalt::new("papercraft_inspector_profile_scroll"));
+    let pending_scroll_y = crate::scrollbar::take_pending_offset(ui.ctx(), profile_scroll_id);
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt("papercraft_inspector_profile_scroll")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false]);
+    if let Some(y) = pending_scroll_y {
+        scroll = scroll.vertical_scroll_offset(y).animated(false);
+    }
     if pin_startup_footer {
         let max_h = (avail_h - cached_footer_h - footer_top_gap).max(140.0);
         scroll = scroll.max_height(max_h);
@@ -83,7 +90,7 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         scroll = scroll.max_height(avail_h.max(48.0));
     }
     let ime_open = app.view.safe_insets.ime_bottom > 0.5;
-    scroll.show(ui, |ui| {
+    let scroll_out = scroll.show(ui, |ui| {
         ui.set_width(ui.available_width());
         if compact_vertical {
             draw_profile_drawer_header(app, ui, &summary, show_subtitle, t);
@@ -148,6 +155,25 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         }
         ui.add_space(if ime_open { 48.0 } else { 12.0 });
     });
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() + 12.0;
+        let rail_top = scroll_out.inner_rect.top() + 2.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+        let rail_rect = egui::Rect::from_min_max(
+            egui::pos2(rail_right - 18.0, rail_top),
+            egui::pos2(rail_right, rail_bottom),
+        );
+        let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+        crate::scrollbar::attach_vertical_to_scroll_area(
+            ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            2.5,
+            interactive,
+            t,
+        );
+    }
 
     if pin_startup_footer {
         ui.add_space(footer_top_gap);

@@ -18513,6 +18513,8 @@ fn render_canvas_scrollbars(
                 pen_in_contact,
                 contrast_halo: true,
                 edge_inset: 4.0,
+                max_hit_thickness: None,
+                variant: crate::scrollbar::ScrollBarVariant::Standard,
             },
             t,
         );
@@ -18564,6 +18566,8 @@ fn render_canvas_scrollbars(
                 pen_in_contact,
                 contrast_halo: true,
                 edge_inset: 4.0,
+                max_hit_thickness: None,
+                variant: crate::scrollbar::ScrollBarVariant::Standard,
             },
             t,
         );

@@ -333,6 +333,45 @@ impl Tokens {
         }
     }
 
+    /// Soft, theme-harmonized scrollbar thumb color at rest (blends muted UI ink toward accent).
+    #[inline]
+    #[must_use]
+    pub fn scrollbar_thumb_rest(&self) -> Color32 {
+        let accent_mix = if self.is_dark { 0.42 } else { 0.45 };
+        lerp_c32(self.text_muted, self.accent, accent_mix)
+    }
+
+    /// Gently heightened theme-harmonized scrollbar thumb color while scroll offset is moving.
+    #[inline]
+    #[must_use]
+    pub fn scrollbar_thumb_scroll(&self) -> Color32 {
+        let accent_mix = if self.is_dark { 0.58 } else { 0.62 };
+        lerp_c32(self.text_muted, self.accent, accent_mix)
+    }
+
+    /// Clear theme-harmonized scrollbar thumb color on mouse or stylus hover.
+    #[inline]
+    #[must_use]
+    pub fn scrollbar_thumb_hover(&self) -> Color32 {
+        let accent_mix = if self.is_dark { 0.76 } else { 0.80 };
+        lerp_c32(self.text_muted, self.accent, accent_mix)
+    }
+
+    /// Accent-anchored scrollbar thumb color while pressing or dragging.
+    #[inline]
+    #[must_use]
+    pub fn scrollbar_thumb_active(&self) -> Color32 {
+        let hover_mix = if self.is_dark { 0.12 } else { 0.16 };
+        lerp_c32(self.accent, self.accent_hover, hover_mix)
+    }
+
+    /// Subtle theme-tinted rail color revealed gently behind scrollbars on hover or drag.
+    #[inline]
+    #[must_use]
+    pub fn scrollbar_track(&self) -> Color32 {
+        self.accent
+    }
+
     /// Applies Infinite Theme customization to UI chrome tokens while optionally enforcing
     /// perceptual WCAG contrast and applying an optional manual icon color override.
     #[must_use]
@@ -2635,5 +2674,99 @@ mod tests {
             .get(&egui::FontFamily::Name(super::UI_BOLD_FONT_FAMILY.into()))
             .expect("bold UI family");
         assert_eq!(bold.first().map(String::as_str), Some("roboto_bold"));
+    }
+
+    #[test]
+    fn scrollbar_tokens_harmonize_softly_across_themes_and_ignore_canvas_override() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let magenta = Color::from_hex("#B81A6B").unwrap();
+        let canvas_green = Color::from_hex("#0E7C4D").unwrap();
+        let mut cases = vec![
+            Tokens::light(),
+            Tokens::dark(),
+            Tokens::for_theme_with_infinite(
+                UiTheme::Light,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(magenta),
+                    tint_intensity: 85.0,
+                    ..InfiniteThemeConfig::default()
+                },
+            ),
+            Tokens::for_theme_with_infinite(
+                UiTheme::Dark,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(magenta),
+                    tint_intensity: 85.0,
+                    ..InfiniteThemeConfig::default()
+                },
+            ),
+        ];
+        for preset in papercraft_doc::starter_infinite_theme_presets() {
+            cases.push(Tokens::for_theme_with_infinite(
+                preset.base_theme,
+                preset.to_infinite_config(),
+            ));
+        }
+
+        for t in cases {
+            let rest = t.scrollbar_thumb_rest();
+            let scroll = t.scrollbar_thumb_scroll();
+            let hover = t.scrollbar_thumb_hover();
+            let active = t.scrollbar_thumb_active();
+            let track = t.scrollbar_track();
+
+            // Rest scrollbar must never fall back to stark body text color.
+            assert_ne!(
+                rest, t.text,
+                "scrollbar rest thumb must stay softer than text"
+            );
+            // Track always reuses the theme accent rather than pure black/white.
+            assert_eq!(track, t.accent);
+            // Active thumb stays anchored close to the theme accent.
+            assert!(
+                (i16::from(active.r()) - i16::from(t.accent.r())).abs()
+                    + (i16::from(active.g()) - i16::from(t.accent.g())).abs()
+                    + (i16::from(active.b()) - i16::from(t.accent.b())).abs()
+                    <= 40,
+                "active scrollbar thumb diverged from theme accent"
+            );
+            // Resting, scroll, and hover states progress smoothly toward accent.
+            let dist = |a: Color32, b: Color32| {
+                i32::from(a.r()).abs_diff(i32::from(b.r()))
+                    + i32::from(a.g()).abs_diff(i32::from(b.g()))
+                    + i32::from(a.b()).abs_diff(i32::from(b.b()))
+            };
+            assert!(dist(hover, t.accent) <= dist(scroll, t.accent) + 2);
+            assert!(dist(scroll, t.accent) <= dist(rest, t.accent) + 2);
+        }
+
+        // Manual canvas backdrop override must never tint UI chrome scrollbars.
+        let base_cfg = InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(magenta),
+            tint_intensity: 70.0,
+            ..InfiniteThemeConfig::default()
+        };
+        let base = Tokens::for_theme_with_infinite(UiTheme::Light, base_cfg);
+        let custom_canvas = Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                canvas_color: Some(canvas_green),
+                ..base_cfg
+            },
+        );
+        assert_eq!(
+            custom_canvas.scrollbar_thumb_rest(),
+            base.scrollbar_thumb_rest()
+        );
+        assert_eq!(
+            custom_canvas.scrollbar_thumb_active(),
+            base.scrollbar_thumb_active()
+        );
+        assert_eq!(custom_canvas.scrollbar_track(), base.scrollbar_track());
     }
 }

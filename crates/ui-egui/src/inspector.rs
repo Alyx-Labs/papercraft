@@ -1252,10 +1252,40 @@ fn draw_appearance_controls(
                     // Show three full rows (~6 palettes) at once instead of the old
                     // single-column list; the drawer scroll covers any remaining rows.
                     if visible_presets.len() > 4 {
-                        egui::ScrollArea::vertical()
+                        let presets_scroll_id =
+                            ui.make_persistent_id("infinite_theme_presets_grid_scroll");
+                        let pending_y =
+                            crate::scrollbar::take_pending_offset(ui.ctx(), presets_scroll_id);
+                        let mut area = egui::ScrollArea::vertical()
                             .id_salt("infinite_theme_presets_grid_scroll")
-                            .max_height(330.0)
-                            .show(ui, render_grid);
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .max_height(330.0);
+                        if let Some(y) = pending_y {
+                            area = area.vertical_scroll_offset(y).animated(false);
+                        }
+                        let scroll_out = area.show(ui, render_grid);
+                        if scroll_out.inner_rect.width() >= 24.0 {
+                            let rail_right = scroll_out.inner_rect.right() + 7.0;
+                            let rail_top = scroll_out.inner_rect.top() + 2.0;
+                            let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                            let rail_rect = Rect::from_min_max(
+                                pos2(rail_right - 12.0, rail_top),
+                                pos2(rail_right, rail_bottom),
+                            );
+                            let interactive = app.view.active_modal.is_none()
+                                && !app.view.motion.screen.is_exiting();
+                            crate::scrollbar::attach_vertical_slim(
+                                ui,
+                                app,
+                                &scroll_out,
+                                rail_rect,
+                                1.5,
+                                interactive,
+                                t,
+                            );
+                        }
                     } else {
                         render_grid(ui);
                     }

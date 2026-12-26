@@ -991,11 +991,18 @@ pub(crate) fn show_font_browser_popover(app: &mut PaperCraftApp, ui: &mut egui::
                     let scroll_h = ui.available_height().max(80.0);
                     let rows = &app.font_browser_rows.rows;
                     let previews = &mut app.system_fonts.previews;
-                    egui::ScrollArea::vertical()
+                    let font_scroll_id = ui.make_persistent_id("papercraft_font_browser_scroll");
+                    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), font_scroll_id);
+                    let mut area = egui::ScrollArea::vertical()
                         .id_salt("papercraft_font_browser_scroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .auto_shrink([false, false])
-                        .max_height(scroll_h)
-                        .show_rows(ui, BROWSER_ROW_HEIGHT, rows.len(), |ui, range| {
+                        .max_height(scroll_h);
+                    if let Some(y) = pending_y {
+                        area = area.vertical_scroll_offset(y).animated(false);
+                    }
+                    let scroll_out =
+                        area.show_rows(ui, BROWSER_ROW_HEIGHT, rows.len(), |ui, range| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let row_w = ui.available_width().max(120.0);
                             for row_idx in range {
@@ -1067,6 +1074,24 @@ pub(crate) fn show_font_browser_popover(app: &mut PaperCraftApp, ui: &mut egui::
                                 }
                             }
                         });
+                    if scroll_out.inner_rect.width() >= 24.0 {
+                        let rail_right = scroll_out.inner_rect.right() + 9.0;
+                        let rail_top = scroll_out.inner_rect.top() + 2.0;
+                        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                        let rail_rect = Rect::from_min_max(
+                            pos2(rail_right - 12.0, rail_top),
+                            pos2(rail_right, rail_bottom),
+                        );
+                        crate::scrollbar::attach_vertical_slim(
+                            ui,
+                            app,
+                            &scroll_out,
+                            rail_rect,
+                            1.5,
+                            pop_frame.interactive,
+                            &t,
+                        );
+                    }
                 });
         });
 

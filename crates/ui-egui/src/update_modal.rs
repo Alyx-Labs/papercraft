@@ -296,15 +296,37 @@ fn draw_release_notes_box(ui: &mut egui::Ui, notes: &str, t: &Tokens) {
                     .color(t.text),
             );
             ui.add_space(4.0);
-            egui::ScrollArea::vertical()
+            let notes_scroll_id = ui.make_persistent_id("papercraft_update_notes_scroll");
+            let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), notes_scroll_id);
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("papercraft_update_notes_scroll")
-                .max_height(150.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(display).size(11.5).color(t.text_muted))
-                            .wrap(),
-                    );
-                });
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_height(150.0);
+            if let Some(y) = pending_y {
+                area = area.vertical_scroll_offset(y).animated(false);
+            }
+            let scroll_out = area.show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(display).size(11.5).color(t.text_muted)).wrap(),
+                );
+            });
+            if scroll_out.inner_rect.width() >= 24.0 {
+                let rail_right = scroll_out.inner_rect.right() + 6.0;
+                let rail_top = scroll_out.inner_rect.top() + 2.0;
+                let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                let rail_rect = egui::Rect::from_min_max(
+                    egui::pos2(rail_right - 12.0, rail_top),
+                    egui::pos2(rail_right, rail_bottom),
+                );
+                crate::scrollbar::attach_vertical_simple(
+                    ui,
+                    &scroll_out,
+                    rail_rect,
+                    1.5,
+                    crate::scrollbar::ScrollBarVariant::Slim,
+                    t,
+                );
+            }
         });
 }
 

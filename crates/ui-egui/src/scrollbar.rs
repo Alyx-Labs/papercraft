@@ -39,12 +39,16 @@ pub(crate) const MIN_THUMB_LEN_PEN_TOUCH: f32 = 54.0;
 /// Extra-wide invisible hit-test strip for effortless pen and fingertip targeting.
 pub(crate) const HIT_THICKNESS_PEN_TOUCH: f32 = 22.0;
 
+/// Baseline resting width for fallback global `egui::ScrollStyle` bars.
+pub(crate) const GLOBAL_REST_WIDTH: f32 = 4.5;
+/// Expanded active width for fallback global `egui::ScrollStyle` bars (never bulky or layout-shifting).
+pub(crate) const GLOBAL_BAR_WIDTH: f32 = 7.5;
 /// Baseline resting handle opacity applied to the global `egui::ScrollStyle`.
-pub(crate) const DORMANT_HANDLE_OPACITY: f32 = 0.36;
+pub(crate) const DORMANT_HANDLE_OPACITY: f32 = 0.22;
 /// Active handle opacity when hovering the enclosing `ScrollArea` in global `egui::ScrollStyle`.
-pub(crate) const ACTIVE_HANDLE_OPACITY: f32 = 0.62;
+pub(crate) const ACTIVE_HANDLE_OPACITY: f32 = 0.38;
 /// Handle opacity when hovering or dragging a global `egui::ScrollStyle` scrollbar.
-pub(crate) const INTERACT_HANDLE_OPACITY: f32 = 0.94;
+pub(crate) const INTERACT_HANDLE_OPACITY: f32 = 0.58;
 
 /// How long (seconds) the scrollbar remains gently awake after scroll offset stops moving.
 const SCROLL_HOLD_DURATION_S: f32 = 0.42;
@@ -90,6 +94,18 @@ pub(crate) struct ScrollBarMetrics {
     pub(crate) hit_thickness: f32,
 }
 
+/// Visual sizing and color surface preset for a tactile scrollbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScrollBarVariant {
+    /// Full tactile capsule using soft UI chrome theme tokens (`panel_bg` / `field_bg` / `toolbar_bg`).
+    #[default]
+    Standard,
+    /// Compact capsule for tight popovers, dropdowns, and floating docks using UI chrome theme tokens.
+    Slim,
+    /// Compact capsule for scroll strips rendered directly over `header_bg` using soft `header_fg` tint.
+    HeaderSlim,
+}
+
 impl ScrollBarMetrics {
     #[inline]
     #[must_use]
@@ -112,6 +128,22 @@ impl ScrollBarMetrics {
                 min_thumb_len: MIN_THUMB_LEN_DESKTOP,
                 hit_thickness: HIT_THICKNESS_DESKTOP,
             }
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn for_variant(variant: ScrollBarVariant, pen_or_touch: bool) -> Self {
+        match variant {
+            ScrollBarVariant::Standard => Self::for_input(pen_or_touch),
+            ScrollBarVariant::Slim | ScrollBarVariant::HeaderSlim => Self {
+                rest_width: 3.5,
+                scroll_active_width: 4.5,
+                hover_width: 5.5,
+                drag_width: 6.5,
+                min_thumb_len: 28.0,
+                hit_thickness: if pen_or_touch { 14.0 } else { 12.0 },
+            },
         }
     }
 }
@@ -139,6 +171,11 @@ pub(crate) struct ScrollBarSpec {
     pub(crate) contrast_halo: bool,
     /// Margin (logical points) between the thumb's outer edge and `rail_rect.max[cross]`.
     pub(crate) edge_inset: f32,
+    /// Optional cap on the invisible hit-test strip thickness so tight modal gutters never steal
+    /// taps or drags from adjacent interactive controls.
+    pub(crate) max_hit_thickness: Option<f32>,
+    /// Sizing and surface-tint preset.
+    pub(crate) variant: ScrollBarVariant,
 }
 
 /// Result returned from rendering a single tactile scrollbar.
@@ -174,33 +211,36 @@ struct ScrollBarAnimState {
 #[derive(Clone, Copy, Debug)]
 struct PendingOffset(f32);
 
-/// Applies PaperCraft's tactile floating scrollbar defaults to `egui`'s global `Style`
-/// so secondary modals and popovers share larger, always-visible, easier-to-grab bars.
+/// Applies PaperCraft's soft floating scrollbar defaults to `egui`'s global `Style`
+/// so any fallback `ScrollArea` stays slim, non-shifting, and calm.
 pub(crate) fn apply_global_scroll_style(style: &mut egui::Style) {
     let mut s = egui::style::ScrollStyle::floating();
-    s.bar_width = DRAG_WIDTH_DESKTOP;
-    s.floating_width = REST_WIDTH_DESKTOP;
+    s.bar_width = GLOBAL_BAR_WIDTH;
+    s.floating_width = GLOBAL_REST_WIDTH;
     s.handle_min_length = MIN_THUMB_LEN_DESKTOP;
     s.bar_inner_margin = 2.0;
     s.bar_outer_margin = 2.0;
     s.floating_allocated_width = 0.0;
     s.foreground_color = true;
     s.dormant_background_opacity = 0.0;
-    s.active_background_opacity = 0.07;
-    s.interact_background_opacity = 0.14;
+    s.active_background_opacity = 0.04;
+    s.interact_background_opacity = 0.08;
     s.dormant_handle_opacity = DORMANT_HANDLE_OPACITY;
     s.active_handle_opacity = ACTIVE_HANDLE_OPACITY;
     s.interact_handle_opacity = INTERACT_HANDLE_OPACITY;
     style.spacing.scroll = s;
 }
 
-/// Returns `true` when `scroll` differs from PaperCraft's tactile global scrollbar baseline.
+/// Returns `true` when `scroll` differs from PaperCraft's soft global scrollbar baseline.
 pub(crate) fn needs_global_scroll_style(scroll: &egui::style::ScrollStyle) -> bool {
     !scroll.floating
-        || (scroll.floating_width - REST_WIDTH_DESKTOP).abs() > 1e-2
-        || (scroll.bar_width - DRAG_WIDTH_DESKTOP).abs() > 1e-2
+        || scroll.floating_allocated_width.abs() > 1e-2
+        || (scroll.floating_width - GLOBAL_REST_WIDTH).abs() > 1e-2
+        || (scroll.bar_width - GLOBAL_BAR_WIDTH).abs() > 1e-2
         || (scroll.handle_min_length - MIN_THUMB_LEN_DESKTOP).abs() > 1e-2
         || (scroll.dormant_handle_opacity - DORMANT_HANDLE_OPACITY).abs() > 1e-2
+        || (scroll.active_handle_opacity - ACTIVE_HANDLE_OPACITY).abs() > 1e-2
+        || (scroll.interact_handle_opacity - INTERACT_HANDLE_OPACITY).abs() > 1e-2
 }
 
 /// Returns `true` when `pos` falls inside an active Editor canvas scrollbar hit strip,
@@ -419,11 +459,15 @@ fn paint_scrollbar_shapes(
     let active_t = clamp01(anim.active_t);
     let scroll_t = clamp01(anim.scroll_t);
 
-    // Whisper-subtle translucent rail fades in on hover/drag so the track reads cleanly.
-    let track_alpha = if t.is_dark {
-        hover_t * 0.11 + active_t * 0.07
+    let on_header = spec.variant == ScrollBarVariant::HeaderSlim;
+
+    // Whisper-subtle theme-tinted rail fades in on hover/drag so the track reads harmoniously.
+    let track_alpha = if on_header {
+        hover_t * 0.08 + active_t * 0.05
+    } else if t.is_dark {
+        hover_t * 0.10 + active_t * 0.06
     } else {
-        hover_t * 0.07 + active_t * 0.05
+        hover_t * 0.06 + active_t * 0.04
     };
     if track_alpha > 0.004 {
         let track_pad = TRACK_EDGE_PADDING * hover_t;
@@ -435,10 +479,10 @@ fn paint_scrollbar_shapes(
             cross_edge + track_pad,
         );
         let track_radius = (track_rect.size()[axis.cross_index()] * 0.5).clamp(2.0, 12.0);
-        let track_base = if t.is_dark {
-            Color32::WHITE
+        let track_base = if on_header {
+            t.header_fg
         } else {
-            Color32::BLACK
+            t.scrollbar_track()
         };
         painter.rect_filled(
             track_rect,
@@ -447,35 +491,34 @@ fn paint_scrollbar_shapes(
         );
     }
 
-    let base_rest = if t.is_dark {
-        lerp_color(t.text_muted, t.text, 0.35)
+    let (thumb_rgb, rest_alpha, scroll_boost, hover_alpha, active_alpha) = if on_header {
+        (t.header_fg, 0.26_f32, 0.18_f32, 0.56_f32, 0.72_f32)
     } else {
-        lerp_color(t.text_muted, t.text, 0.25)
-    };
-    let lifted = lerp_color(
-        base_rest,
-        t.text,
-        (hover_t * 0.65 + scroll_t * 0.25).clamp(0.0, 1.0),
-    );
-    let thumb_rgb = lerp_color(lifted, t.accent, active_t * 0.85);
-
-    let (rest_alpha, scroll_boost, hover_alpha, active_alpha) = if t.is_dark {
-        (0.42_f32, 0.16_f32, 0.78_f32, 0.96_f32)
-    } else {
-        (0.38_f32, 0.16_f32, 0.74_f32, 0.94_f32)
+        let calm = lerp_color(
+            t.scrollbar_thumb_rest(),
+            t.scrollbar_thumb_scroll(),
+            scroll_t,
+        );
+        let hovered = lerp_color(calm, t.scrollbar_thumb_hover(), hover_t);
+        let rgb = lerp_color(hovered, t.scrollbar_thumb_active(), active_t);
+        if t.is_dark {
+            (rgb, 0.32_f32, 0.16_f32, 0.66_f32, 0.84_f32)
+        } else {
+            (rgb, 0.30_f32, 0.16_f32, 0.64_f32, 0.82_f32)
+        }
     };
     let calm_alpha = (rest_alpha + scroll_boost * scroll_t).clamp(0.0, 1.0);
     let hover_mix = lerp_f32(calm_alpha, hover_alpha, hover_t);
     let thumb_alpha = lerp_f32(hover_mix, active_alpha, active_t);
 
-    let radius = (width * 0.5).clamp(2.0, 12.0);
+    let radius = (width * 0.5).clamp(1.5, 12.0);
     if spec.contrast_halo {
         let halo_base = if t.is_dark {
             t.canvas_bg
         } else {
             Color32::WHITE
         };
-        let halo_alpha = lerp_f32(0.32, 0.42, hover_t.max(active_t));
+        let halo_alpha = lerp_f32(0.26, 0.36, hover_t.max(active_t));
         painter.rect(
             thumb_rect,
             radius,
@@ -513,10 +556,13 @@ pub(crate) fn render_scrollbar(
     }
 
     let current_offset = sanitize_finite(spec.current_offset, 0.0);
-    let metrics = ScrollBarMetrics::for_input(spec.pen_mode || spec.touch_mode);
+    let metrics = ScrollBarMetrics::for_variant(spec.variant, spec.pen_mode || spec.touch_mode);
 
     let cross_outer = spec.rail_rect.max[cross_idx];
-    let hit_cross_min = (cross_outer - metrics.hit_thickness).min(spec.rail_rect.min[cross_idx]);
+    let hit_cross_min = match spec.max_hit_thickness.filter(|v| v.is_finite() && *v > 0.0) {
+        Some(cap) => cross_outer - cap.min(metrics.hit_thickness),
+        None => (cross_outer - metrics.hit_thickness).min(spec.rail_rect.min[cross_idx]),
+    };
     let hit_rect = rect_from_axis_ranges(axis, track_min, track_max, hit_cross_min, cross_outer);
 
     let sense = if spec.interactive && ui.is_enabled() {
@@ -524,13 +570,10 @@ pub(crate) fn render_scrollbar(
     } else {
         Sense::hover()
     };
-    let bar_clip = ui.clip_rect().union(hit_rect);
-    let response = ui
-        .scope(|ui| {
-            ui.set_clip_rect(bar_clip);
-            ui.interact(hit_rect, spec.id.with("rail_hit"), sense)
-        })
-        .inner;
+    let bar_clip = ui.clip_rect().union(hit_rect).union(spec.rail_rect);
+    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_clip));
+    bar_ui.set_clip_rect(bar_clip);
+    let response = bar_ui.interact(hit_rect, spec.id.with("rail_hit"), sense);
     response.widget_info(|| egui::WidgetInfo::new(egui::Role::ScrollBar));
 
     let ctx = ui.ctx();
@@ -703,6 +746,81 @@ pub(crate) fn attach_vertical_to_scroll_area<R>(
     interactive: bool,
     t: &Tokens,
 ) -> ScrollBarOutcome {
+    attach_vertical_with_options(
+        ui,
+        app,
+        scroll_out,
+        rail_rect,
+        edge_inset,
+        None,
+        ScrollBarVariant::Standard,
+        interactive,
+        t,
+    )
+}
+
+/// Attaches a tactile vertical scrollbar whose hit strip is clamped to `max_hit_thickness`
+/// so tight modal or popover gutters never steal taps from adjacent interactive controls.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_vertical_in_gutter<R>(
+    ui: &mut egui::Ui,
+    app: &PaperCraftApp,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    rail_rect: Rect,
+    edge_inset: f32,
+    max_hit_thickness: f32,
+    interactive: bool,
+    t: &Tokens,
+) -> ScrollBarOutcome {
+    attach_vertical_with_options(
+        ui,
+        app,
+        scroll_out,
+        rail_rect,
+        edge_inset,
+        Some(max_hit_thickness),
+        ScrollBarVariant::Standard,
+        interactive,
+        t,
+    )
+}
+
+/// Attaches a slim theme-harmonious vertical scrollbar for compact floating docks and popovers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_vertical_slim<R>(
+    ui: &mut egui::Ui,
+    app: &PaperCraftApp,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    rail_rect: Rect,
+    edge_inset: f32,
+    interactive: bool,
+    t: &Tokens,
+) -> ScrollBarOutcome {
+    attach_vertical_with_options(
+        ui,
+        app,
+        scroll_out,
+        rail_rect,
+        edge_inset,
+        Some(12.0),
+        ScrollBarVariant::Slim,
+        interactive,
+        t,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_vertical_with_options<R>(
+    ui: &mut egui::Ui,
+    app: &PaperCraftApp,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    rail_rect: Rect,
+    edge_inset: f32,
+    max_hit_thickness: Option<f32>,
+    variant: ScrollBarVariant,
+    interactive: bool,
+    t: &Tokens,
+) -> ScrollBarOutcome {
     let (pen_mode, touch_mode, pen_hover_pos, pen_in_contact) = input_context(app);
     let outcome = render_scrollbar(
         ui,
@@ -720,11 +838,111 @@ pub(crate) fn attach_vertical_to_scroll_area<R>(
             pen_in_contact,
             contrast_halo: false,
             edge_inset,
+            max_hit_thickness,
+            variant,
         },
         t,
     );
     if let Some(next_y) = outcome.new_offset {
         set_pending_offset(ui.ctx(), scroll_out.id, next_y);
+        ui.ctx().request_repaint();
+    }
+    outcome
+}
+
+/// Attaches a slim theme-harmonious vertical scrollbar when `PaperCraftApp` is not in scope
+/// (such as context menus and small layout helpers).
+pub(crate) fn attach_vertical_simple<R>(
+    ui: &mut egui::Ui,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    rail_rect: Rect,
+    edge_inset: f32,
+    variant: ScrollBarVariant,
+    t: &Tokens,
+) -> ScrollBarOutcome {
+    let touch_mode = ui.ctx().input(|i| i.any_touches());
+    let outcome = render_scrollbar(
+        ui,
+        ScrollBarSpec {
+            id: scroll_out.id.with("papercraft_vbar"),
+            axis: ScrollAxis::Vertical,
+            rail_rect,
+            viewport_size: scroll_out.inner_rect.height(),
+            content_size: scroll_out.content_size.y,
+            current_offset: scroll_out.state.clamped_offset().y,
+            interactive: ui.is_enabled(),
+            pen_mode: false,
+            touch_mode,
+            pen_hover_pos: None,
+            pen_in_contact: false,
+            contrast_halo: false,
+            edge_inset,
+            max_hit_thickness: Some(12.0),
+            variant,
+        },
+        t,
+    );
+    if let Some(next_y) = outcome.new_offset {
+        set_pending_offset(ui.ctx(), scroll_out.id, next_y);
+        ui.ctx().request_repaint();
+    }
+    outcome
+}
+
+/// Stores a horizontal scroll offset to apply on the next frame before `ScrollArea` lays out.
+pub(crate) fn set_pending_offset_x(ctx: &egui::Context, scroll_id: Id, offset: f32) {
+    if offset.is_finite() {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                scroll_id.with("papercraft_tactile_scrollbar_pending_x"),
+                PendingOffset(offset.max(0.0)),
+            )
+        });
+    }
+}
+
+/// Retrieves and clears any queued horizontal scrollbar-drag offset for `scroll_id`.
+pub(crate) fn take_pending_offset_x(ctx: &egui::Context, scroll_id: Id) -> Option<f32> {
+    let key = scroll_id.with("papercraft_tactile_scrollbar_pending_x");
+    let val = ctx.data(|d| d.get_temp::<PendingOffset>(key))?;
+    ctx.data_mut(|d| d.remove::<PendingOffset>(key));
+    val.0.is_finite().then_some(val.0.max(0.0))
+}
+
+/// Attaches a slim horizontal scrollbar to a horizontal `ScrollArea` rendered over `header_bg`
+/// (such as the mobile tool dock or compact horizontal toolbar).
+pub(crate) fn attach_horizontal_on_header<R>(
+    ui: &mut egui::Ui,
+    app: &PaperCraftApp,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    rail_rect: Rect,
+    edge_inset: f32,
+    t: &Tokens,
+) -> ScrollBarOutcome {
+    let (pen_mode, touch_mode, pen_hover_pos, pen_in_contact) = input_context(app);
+    let outcome = render_scrollbar(
+        ui,
+        ScrollBarSpec {
+            id: scroll_out.id.with("papercraft_hbar"),
+            axis: ScrollAxis::Horizontal,
+            rail_rect,
+            viewport_size: scroll_out.inner_rect.width(),
+            content_size: scroll_out.content_size.x,
+            current_offset: scroll_out.state.clamped_offset().x,
+            interactive: ui.is_enabled() && app.view.active_modal.is_none(),
+            pen_mode,
+            touch_mode,
+            pen_hover_pos,
+            pen_in_contact,
+            contrast_halo: false,
+            edge_inset,
+            max_hit_thickness: Some(8.0),
+            variant: ScrollBarVariant::HeaderSlim,
+        },
+        t,
+    );
+    if let Some(next_x) = outcome.new_offset {
+        set_pending_offset_x(ui.ctx(), scroll_out.id, next_x);
         ui.ctx().request_repaint();
     }
     outcome
@@ -812,6 +1030,8 @@ mod tests {
                 pen_in_contact,
                 contrast_halo: false,
                 edge_inset: 2.0,
+                max_hit_thickness: None,
+                variant: ScrollBarVariant::Standard,
             };
 
         // 1. Starts already tactile at rest (never 2px!).
@@ -979,10 +1199,108 @@ mod tests {
         let ctx = make_ctx();
         let style = ctx.style_of(egui::Theme::Dark);
         assert!(style.spacing.scroll.floating);
+        assert!(style.spacing.scroll.floating_allocated_width.abs() < 1e-4);
         assert!(!needs_global_scroll_style(&style.spacing.scroll));
-        assert!((style.spacing.scroll.floating_width - REST_WIDTH_DESKTOP).abs() < 1e-3);
-        assert!((style.spacing.scroll.bar_width - DRAG_WIDTH_DESKTOP).abs() < 1e-3);
+        assert!((style.spacing.scroll.floating_width - GLOBAL_REST_WIDTH).abs() < 1e-3);
+        assert!((style.spacing.scroll.bar_width - GLOBAL_BAR_WIDTH).abs() < 1e-3);
         assert!((style.spacing.scroll.handle_min_length - MIN_THUMB_LEN_DESKTOP).abs() < 1e-3);
-        assert!(style.spacing.scroll.dormant_handle_opacity >= 0.3);
+        assert!(
+            (style.spacing.scroll.dormant_handle_opacity - DORMANT_HANDLE_OPACITY).abs() < 1e-3
+        );
+        assert!(style.spacing.scroll.dormant_handle_opacity < 0.3);
+    }
+
+    #[test]
+    fn gutter_hit_cap_and_soft_theme_paint_apply_across_variants() {
+        use papercraft_color::Color;
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+
+        let ctx = make_ctx();
+        let t = Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#B81A6B").unwrap()),
+                tint_intensity: 85.0,
+                ..InfiniteThemeConfig::default()
+            },
+        );
+        let rail = Rect::from_min_max(pos2(300.0, 0.0), pos2(318.0, 400.0));
+        let capped = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                time: Some(0.0),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            },
+            ScrollBarSpec {
+                id: Id::unique("test_capped_gutter_bar"),
+                axis: ScrollAxis::Vertical,
+                rail_rect: rail,
+                viewport_size: 400.0,
+                content_size: 1600.0,
+                current_offset: 0.0,
+                interactive: true,
+                pen_mode: false,
+                touch_mode: true,
+                pen_hover_pos: None,
+                pen_in_contact: false,
+                contrast_halo: false,
+                edge_inset: 2.0,
+                max_hit_thickness: Some(11.0),
+                variant: ScrollBarVariant::Standard,
+            },
+            &t,
+        );
+        let hit = capped.hit_rect.expect("capped hit rect");
+        assert!(
+            (hit.width() - 11.0).abs() < 1e-3,
+            "expected hit width capped to 11.0, got {}",
+            hit.width()
+        );
+
+        let mut header_rect_fills = Vec::new();
+        let full = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                time: Some(0.016),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_scrollbar(
+                    ui,
+                    ScrollBarSpec {
+                        id: Id::unique("test_header_slim_hbar"),
+                        axis: ScrollAxis::Horizontal,
+                        rail_rect: Rect::from_min_max(pos2(0.0, 42.0), pos2(240.0, 50.0)),
+                        viewport_size: 240.0,
+                        content_size: 640.0,
+                        current_offset: 0.0,
+                        interactive: true,
+                        pen_mode: false,
+                        touch_mode: true,
+                        pen_hover_pos: None,
+                        pen_in_contact: false,
+                        contrast_halo: false,
+                        edge_inset: 1.0,
+                        max_hit_thickness: Some(8.0),
+                        variant: ScrollBarVariant::HeaderSlim,
+                    },
+                    &t,
+                );
+            },
+        );
+        for clipped in &full.shapes {
+            if let egui::Shape::Rect(r) = &clipped.shape {
+                header_rect_fills.push(r.fill);
+            }
+        }
+        full.drop_without_applying_deltas();
+        assert!(
+            header_rect_fills.contains(&t.header_fg.gamma_multiply(0.26)),
+            "HeaderSlim scrollbar must paint softly from header_fg, got {header_rect_fills:?}"
+        );
     }
 }

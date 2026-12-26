@@ -496,19 +496,39 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 ui.multiply_opacity(mode_opacity);
                 let body_scope_id = ui.make_persistent_id("papercraft_color_picker_body_scope");
                 if viewport.height() < 460.0 || est_height > max_inner_h {
-                    ui.style_mut().spacing.scroll.floating = true;
-                    egui::ScrollArea::vertical()
+                    let cp_scroll_id = ui.make_persistent_id("papercraft_color_picker_scroll");
+                    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), cp_scroll_id);
+                    let mut area = egui::ScrollArea::vertical()
                         .id_salt("papercraft_color_picker_scroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .max_height(max_inner_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.scope_builder(
-                                egui::UiBuilder::new().scope_id(body_scope_id),
-                                |ui| {
-                                    render_popover_contents(app, ui, &t);
-                                },
-                            );
+                        .auto_shrink([false, true]);
+                    if let Some(y) = pending_y {
+                        area = area.vertical_scroll_offset(y).animated(false);
+                    }
+                    let scroll_out = area.show(ui, |ui| {
+                        ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), |ui| {
+                            render_popover_contents(app, ui, &t);
                         });
+                    });
+                    if scroll_out.inner_rect.width() >= 24.0 {
+                        let rail_right = scroll_out.inner_rect.right() + 9.0;
+                        let rail_top = scroll_out.inner_rect.top() + 2.0;
+                        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+                        let rail_rect = egui::Rect::from_min_max(
+                            pos2(rail_right - 12.0, rail_top),
+                            pos2(rail_right, rail_bottom),
+                        );
+                        crate::scrollbar::attach_vertical_slim(
+                            ui,
+                            app,
+                            &scroll_out,
+                            rail_rect,
+                            1.5,
+                            pop_frame.interactive,
+                            &t,
+                        );
+                    }
                 } else {
                     ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), |ui| {
                         render_popover_contents(app, ui, &t);
@@ -895,27 +915,50 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
                 .color(t.text_muted),
         );
     } else {
-        egui::ScrollArea::vertical()
+        let pal_scroll_id = ui.make_persistent_id("color_picker_custom_palettes");
+        let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), pal_scroll_id);
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("color_picker_custom_palettes")
-            .max_height(150.0)
-            .show(ui, |ui| {
-                let row_w = responsive_popover_width(ui);
-                ui.set_width(row_w);
-                for preset in customs {
-                    let (act, act_id) = draw_palette_row(
-                        ui,
-                        preset,
-                        target,
-                        preset.id == active_id,
-                        can_add_preset,
-                        t,
-                    );
-                    if act != PaletteRowAction::None {
-                        chosen_action = Some((preset.id.clone(), preset.name.clone(), act, act_id));
-                    }
-                    ui.add_space(4.0);
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .max_height(150.0);
+        if let Some(y) = pending_y {
+            area = area.vertical_scroll_offset(y).animated(false);
+        }
+        let scroll_out = area.show(ui, |ui| {
+            let row_w = responsive_popover_width(ui);
+            ui.set_width(row_w);
+            for preset in customs {
+                let (act, act_id) = draw_palette_row(
+                    ui,
+                    preset,
+                    target,
+                    preset.id == active_id,
+                    can_add_preset,
+                    t,
+                );
+                if act != PaletteRowAction::None {
+                    chosen_action = Some((preset.id.clone(), preset.name.clone(), act, act_id));
                 }
-            });
+                ui.add_space(4.0);
+            }
+        });
+        if scroll_out.inner_rect.width() >= 24.0 {
+            let rail_right = scroll_out.inner_rect.right() + 6.0;
+            let rail_top = scroll_out.inner_rect.top() + 2.0;
+            let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+            let rail_rect = egui::Rect::from_min_max(
+                pos2(rail_right - 12.0, rail_top),
+                pos2(rail_right, rail_bottom),
+            );
+            crate::scrollbar::attach_vertical_simple(
+                ui,
+                &scroll_out,
+                rail_rect,
+                1.5,
+                crate::scrollbar::ScrollBarVariant::Slim,
+                t,
+            );
+        }
     }
 
     ui.add_space(8.0);
