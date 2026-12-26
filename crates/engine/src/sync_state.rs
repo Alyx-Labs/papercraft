@@ -8534,7 +8534,9 @@ mod tests {
         assert!(dev_c.prefs.infinite_theme.enabled);
         assert!(dev_c.prefs.auto_contrast_with_theme);
 
-        verify_infinite_preset_and_partial_disable_sync(&mut dev_a, &mut dev_b, &mut dev_c, acct.user);
+        verify_infinite_preset_and_partial_disable_sync(
+            &mut dev_a, &mut dev_b, &mut dev_c, acct.user,
+        );
     }
 
     #[test]
