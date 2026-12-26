@@ -44,13 +44,16 @@
 
 <table>
   <tr>
-    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01.png" alt="Android writing canvas with floating pen controls, smoothing pill, quick colors, and handwritten notes on grid paper" width="100%"></td>
-    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02.png" alt="Android pen and shape toolbar with the floating color dock on a dark writing workspace" width="100%"></td>
-    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03.png" alt="Smooth blue handwriting and orange annotations on grid paper" width="100%"></td>
-    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04.png" alt="Android notebooks library with search, folders, sorting options, and notebook cover cards" width="100%"></td>
-    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05.png" alt="Switch Account screen showing local accounts and self-hosted server sync" width="100%"></td>
+    <td width="25%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01.png" alt="Your digital notebook — Android notebooks library with open tabs, Math folder, and notebook covers" width="100%"></td>
+    <td width="25%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02.png" alt="Write, sketch, and create — Library sidebar with favorites, unfiled notes, trash, and nested folders (left panel)" width="100%"></td>
+    <td width="25%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03.png" alt="Write, sketch, and create — Library toolbar with search, folders, and quick creation controls (right panel)" width="100%"></td>
+    <td width="25%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04.png" alt="Smooth pens and infinite ideas — Android writing canvas with floating color dock, thickness and smoothing controls, and annotated math notes on grid paper" width="100%"></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/images/tablet.png" alt="One workspace across devices — Tablet canvas with page thumbnails, writing and selection toolbar, sticker, highlighter, and math notes" width="100%">
+</p>
 
 <p align="center">
   <a href="https://web.papercraft.ink/">🌐 Live Demo</a> ·
