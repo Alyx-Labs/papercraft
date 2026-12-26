@@ -1,0 +1,8 @@
+Features:
+- Added a "Sync app scale across devices" switch in App Scale settings so each device can share or keep its own zoom level.
+
+Improvements:
+- Refined scrollbars across drawers, modals, popovers, and tool strips with softer theme-matched colors and outer-gutter hit zones.
+
+Bug Fixes:
+- Closing the Infinite Theme modal with X now keeps your current theme instead of enabling Infinite Theme.
