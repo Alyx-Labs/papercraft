@@ -58,10 +58,8 @@
     <meta name="description" content="Pure Rust handwriting, drawing, and notebook studio running 100% in the browser via WebAssembly.">
 
     <link data-trunk rel="icon" href="../papercraft/assets/branding/papercraft-128.png" />
-    <link data-trunk rel="copy-file" href="../papercraft/assets/branding/papercraft-256.png" />
     <link data-trunk rel="copy-file" href="privacy/index.html" data-target-path="privacy" />
     <link data-trunk rel="copy-file" href="../../crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf" />
-    <link rel="preload" href="./papercraft-256.png" as="image" type="image/png" fetchpriority="high" />
     <link rel="preload" href="./BricolageGrotesque-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <link data-trunk rel="rust" data-bin="papercraft_app" />
 
@@ -216,10 +214,6 @@
             object-fit: contain;
         }
 
-        .splash-logo.is-loading img {
-            opacity: 0;
-        }
-
         .splash-logo.is-fallback img {
             display: none;
         }
@@ -241,7 +235,6 @@
             color: #092434;
         }
 
-        .splash-logo.is-loading .splash-logo-fallback,
         .splash-logo.is-fallback .splash-logo-fallback {
             display: grid;
         }
@@ -534,7 +527,7 @@
                 <div class="splash-logo" id="splash-logo" aria-hidden="true">
                     <img
                         id="splash-logo-img"
-                        src="./papercraft-256.png"
+                        src="__PAPERCRAFT_SPLASH_LOGO_DATA_URI__"
                         alt=""
                         width="88"
                         height="88"
@@ -547,7 +540,7 @@
                     <h1 class="splash-wordmark">Paper <span class="craft">Craft</span></h1>
                     <div class="splash-subtitle-row">
                         <p class="splash-subtitle">Handwriting &amp; Notes Studio</p>
-                        <span class="splash-version" id="splash-version">v0.13.4-beta</span>
+                        <span class="splash-version" id="splash-version">__PAPERCRAFT_SPLASH_VERSION__</span>
                     </div>
                 </div>
             </div>
@@ -579,11 +572,10 @@
             if (!logo || !img) return;
 
             function markLoaded() {
-                logo.classList.remove("is-loading", "is-fallback");
+                logo.classList.remove("is-fallback");
             }
 
             function markFallback() {
-                logo.classList.remove("is-loading");
                 logo.classList.add("is-fallback");
             }
 
@@ -596,7 +588,6 @@
                 return;
             }
 
-            logo.classList.add("is-loading");
             img.addEventListener("load", markLoaded, { once: true });
             img.addEventListener("error", markFallback, { once: true });
         })();

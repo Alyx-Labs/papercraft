@@ -5977,6 +5977,7 @@ version = "0.17.0"
 dependencies = [
  "color_quant",
  "image",
+ "papercraft-doc",
  "papercraft-updater",
  "png 0.17.16",
  "serde_json",

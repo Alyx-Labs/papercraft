@@ -90,9 +90,10 @@ mod web {
             .ok_or_else(|| JsValue::from_str("failed to get window document"))?;
 
         if let Some(ver_el) = document.get_element_by_id("splash-version") {
-            ver_el.set_text_content(Some(&papercraft_doc::format_release_version(env!(
-                "CARGO_PKG_VERSION"
-            ))));
+            let formatted = papercraft_doc::format_release_version(env!("CARGO_PKG_VERSION"));
+            if ver_el.text_content().as_deref() != Some(formatted.as_str()) {
+                ver_el.set_text_content(Some(&formatted));
+            }
         }
 
         let canvas = document
