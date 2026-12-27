@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use egui::{
-    Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2,
-};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2};
 
 use crate::theme::Tokens;
 
@@ -1349,17 +1347,21 @@ struct ButtonStyle {
 }
 
 impl ButtonStyle {
+    const fn is_surface(&self) -> bool {
+        !self.on_header && !self.borderless_at_rest && !self.accent_filled
+    }
+
     const fn standard(max_width: Option<f32>) -> Self {
         Self {
             max_width,
-            height: 28.0,
-            min_width: 28.0,
+            height: 30.0,
+            min_width: 30.0,
             corner_radius: 9,
-            icon_dim: 15.0,
-            font_size: 12.5,
-            pad_left: 9.0,
+            icon_dim: 15.5,
+            font_size: 13.0,
+            pad_left: 10.0,
             gap: 6.0,
-            pad_right: 10.0,
+            pad_right: 11.5,
             on_header: false,
             borderless_at_rest: false,
             accent_filled: false,
@@ -1369,14 +1371,14 @@ impl ButtonStyle {
     const fn compact() -> Self {
         Self {
             max_width: None,
-            height: 28.0,
-            min_width: 28.0,
+            height: 30.0,
+            min_width: 30.0,
             corner_radius: 9,
-            icon_dim: 14.0,
-            font_size: 11.8,
-            pad_left: 7.0,
-            gap: 4.5,
-            pad_right: 8.0,
+            icon_dim: 14.5,
+            font_size: 12.5,
+            pad_left: 9.0,
+            gap: 5.5,
+            pad_right: 10.5,
             on_header: false,
             borderless_at_rest: false,
             accent_filled: false,
@@ -1386,14 +1388,14 @@ impl ButtonStyle {
     const fn compact_pill() -> Self {
         Self {
             max_width: None,
-            height: 28.0,
-            min_width: 28.0,
-            corner_radius: 14,
-            icon_dim: 14.0,
-            font_size: 11.8,
-            pad_left: 9.0,
-            gap: 5.0,
-            pad_right: 10.0,
+            height: 30.0,
+            min_width: 30.0,
+            corner_radius: 15,
+            icon_dim: 14.5,
+            font_size: 12.5,
+            pad_left: 11.0,
+            gap: 5.5,
+            pad_right: 12.0,
             on_header: false,
             borderless_at_rest: false,
             accent_filled: false,
@@ -1405,12 +1407,12 @@ impl ButtonStyle {
             max_width: None,
             height: 32.0,
             min_width: 32.0,
-            corner_radius: 11,
+            corner_radius: 10,
             icon_dim: 16.0,
             font_size: 13.0,
-            pad_left: 8.5,
+            pad_left: 10.0,
             gap: 5.5,
-            pad_right: 9.5,
+            pad_right: 11.0,
             on_header: false,
             borderless_at_rest: false,
             accent_filled: false,
@@ -1467,12 +1469,12 @@ impl ButtonStyle {
             max_width: None,
             height: 36.0,
             min_width: 36.0,
-            corner_radius: 7,
+            corner_radius: 10,
             icon_dim: 16.0,
-            font_size: 13.0,
-            pad_left: 13.0,
+            font_size: 13.5,
+            pad_left: 14.0,
             gap: 6.5,
-            pad_right: 15.0,
+            pad_right: 16.0,
             on_header: false,
             borderless_at_rest: false,
             accent_filled: true,
@@ -1495,34 +1497,34 @@ fn layout_button_label_and_width(
         .map(|w| w.max(min_width));
     let label = label.filter(|txt| !txt.is_empty());
     let galley = label.map(|txt| {
-        let font = FontId::proportional(style.font_size);
+        let fmt = crate::theme::ui_button_text_format(style.font_size, text_color);
         match max_width {
             Some(limit_w) => {
                 let max_text_w = (limit_w - chrome_w).max(12.0);
-                let mut job = egui::text::LayoutJob::single_section(
-                    txt.to_string(),
-                    egui::TextFormat {
-                        font_id: font,
-                        color: text_color,
-                        ..Default::default()
-                    },
-                );
+                let mut job = egui::text::LayoutJob::single_section(txt.to_string(), fmt);
                 job.wrap.max_width = max_text_w;
                 job.wrap.max_rows = 1;
                 job.wrap.break_anywhere = true;
                 job.wrap.overflow_character = Some('…');
                 ui.painter().layout_job(job)
             }
-            None => ui
-                .painter()
-                .layout_no_wrap(txt.to_string(), font, text_color),
+            None => {
+                crate::theme::layout_button_label(ui.painter(), txt, style.font_size, text_color)
+            }
         }
     });
 
+    let effective_min = if style.accent_filled && galley.is_some() {
+        min_width.max(82.0)
+    } else {
+        min_width
+    };
     let width = match (max_width, &galley) {
-        (Some(limit_w), Some(galley)) => (chrome_w + galley.size().x).min(limit_w).max(min_width),
+        (Some(limit_w), Some(galley)) => {
+            (chrome_w + galley.size().x).min(limit_w).max(effective_min)
+        }
         (Some(limit_w), None) => min_width.min(limit_w),
-        (None, Some(galley)) => (chrome_w + galley.size().x).max(min_width),
+        (None, Some(galley)) => (chrome_w + galley.size().x).max(effective_min),
         (None, None) => min_width,
     };
 
@@ -1966,6 +1968,269 @@ fn draw_styled_icon_button(
     )
 }
 
+struct StyledButtonFactors {
+    selected: bool,
+    enabled: bool,
+    hover_t: f32,
+    press_t: f32,
+    select_t: f32,
+    enabled_t: f32,
+    reject_t: f32,
+}
+
+struct StyledButtonColors {
+    fill: Color32,
+    stroke_color: Color32,
+    foreground: Color32,
+    icon_foreground: Color32,
+}
+
+fn resolve_styled_button_colors(
+    style: &ButtonStyle,
+    factors: &StyledButtonFactors,
+    t: &Tokens,
+) -> StyledButtonColors {
+    let is_surface = style.is_surface();
+    let (text_rest, text_muted_base) = if style.on_header {
+        (t.header_fg, t.header_fg_muted)
+    } else {
+        (t.text, t.text_muted)
+    };
+    let (rest_fill, active_fill, rest_stroke_base, hover_stroke, active_stroke, active_fg) =
+        if style.accent_filled {
+            let on_fill =
+                crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, factors.hover_t);
+            (
+                crate::motion::lerp_color(t.primary_btn_disabled_bg(), on_fill, factors.enabled_t),
+                t.primary_btn_hover,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+                t.primary_btn_fg,
+            )
+        } else if style.on_header {
+            let hov = crate::motion::lerp_color(
+                Color32::TRANSPARENT,
+                t.header_control_hover,
+                factors.hover_t,
+            );
+            (
+                hov,
+                t.header_active_bg,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+                t.header_active_fg,
+            )
+        } else if is_surface {
+            let on_fill = crate::motion::lerp_color(
+                t.secondary_btn_bg(),
+                t.secondary_btn_hover_bg(),
+                factors.hover_t,
+            );
+            let rest_s =
+                crate::motion::lerp_color(t.hairline(), t.control_border(), factors.enabled_t);
+            let hover_s = crate::motion::lerp_color(t.border, t.text_muted, 0.35);
+            (
+                crate::motion::lerp_color(
+                    t.secondary_btn_disabled_bg(),
+                    on_fill,
+                    factors.enabled_t,
+                ),
+                t.accent_soft,
+                rest_s,
+                hover_s,
+                t.accent,
+                t.accent,
+            )
+        } else {
+            let hov = crate::motion::lerp_color(
+                Color32::TRANSPARENT,
+                t.border.gamma_multiply(0.45),
+                factors.hover_t,
+            );
+            (
+                hov,
+                t.accent_soft,
+                Color32::TRANSPARENT,
+                t.text_muted.gamma_multiply(0.42),
+                t.accent,
+                t.accent,
+            )
+        };
+    let mut base_fill = crate::motion::lerp_color(rest_fill, active_fill, factors.select_t);
+    if factors.enabled
+        && factors.selected
+        && factors.hover_t > 0.001
+        && style.on_header
+        && !style.accent_filled
+    {
+        let sel_hov_tint =
+            crate::motion::lerp_color(t.header_active_bg, t.header_control_hover, 0.45);
+        base_fill = crate::motion::lerp_color(base_fill, sel_hov_tint, factors.hover_t * 0.45);
+    }
+    if factors.press_t > 0.001 {
+        let press_tint = if style.accent_filled {
+            Color32::from_black_alpha(if t.is_dark { 60 } else { 44 })
+        } else if style.on_header {
+            crate::motion::lerp_color(base_fill, Color32::BLACK, 0.14)
+        } else {
+            crate::motion::lerp_color(base_fill, t.text, 0.09)
+        };
+        base_fill = crate::motion::lerp_color(base_fill, press_tint, factors.press_t * 0.42);
+    }
+    let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, factors.hover_t);
+    let mut base_stroke_color =
+        crate::motion::lerp_color(rest_stroke, active_stroke, factors.select_t);
+    if factors.enabled
+        && factors.selected
+        && factors.hover_t > 0.001
+        && !style.on_header
+        && !style.accent_filled
+    {
+        base_stroke_color =
+            crate::motion::lerp_color(base_stroke_color, t.accent, factors.hover_t * 0.35);
+    }
+    let (base_foreground, base_icon_foreground) = if style.accent_filled {
+        let off_fg = t.text_muted.gamma_multiply(0.75);
+        let fg = crate::motion::lerp_color(off_fg, t.primary_btn_fg, factors.enabled_t);
+        (fg, fg)
+    } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
+        let quiet = text_rest.gamma_multiply(0.92);
+        let hovered_fg = crate::motion::lerp_color(quiet, text_rest, factors.hover_t);
+        let on_fg = crate::motion::lerp_color(hovered_fg, active_fg, factors.select_t);
+        let off_fg = text_muted_base.gamma_multiply(0.55);
+        let c = crate::motion::lerp_color(off_fg, on_fg, factors.enabled_t);
+        (c, c)
+    } else if style.on_header {
+        let on_fg = crate::motion::lerp_color(text_rest, active_fg, factors.select_t);
+        let off_fg = t.header_fg_muted.gamma_multiply(0.55);
+        let c = crate::motion::lerp_color(off_fg, on_fg, factors.enabled_t);
+        (c, c)
+    } else {
+        let on_text_c = crate::motion::lerp_color(text_rest, active_fg, factors.select_t);
+        let icon_active = if t.has_custom_icon_color {
+            t.icon_fg
+        } else {
+            active_fg
+        };
+        let on_icon_c = crate::motion::lerp_color(t.icon_fg, icon_active, factors.select_t);
+        let off_text_c = text_muted_base.gamma_multiply(0.55);
+        let off_icon_c = t.icon_fg_muted.gamma_multiply(0.55);
+        (
+            crate::motion::lerp_color(off_text_c, on_text_c, factors.enabled_t),
+            crate::motion::lerp_color(off_icon_c, on_icon_c, factors.enabled_t),
+        )
+    };
+    let (fill, stroke_color, foreground) = crate::motion::lerp_reject_colors(
+        base_fill,
+        base_stroke_color,
+        base_foreground,
+        t,
+        factors.reject_t,
+    );
+    let (_, _, icon_foreground) = crate::motion::lerp_reject_colors(
+        base_fill,
+        base_stroke_color,
+        base_icon_foreground,
+        t,
+        factors.reject_t,
+    );
+    StyledButtonColors {
+        fill,
+        stroke_color,
+        foreground,
+        icon_foreground,
+    }
+}
+
+fn paint_styled_button_chrome(
+    painter: &egui::Painter,
+    paint_rect: Rect,
+    style: &ButtonStyle,
+    factors: &StyledButtonFactors,
+    colors: &StyledButtonColors,
+    has_focus: bool,
+    t: &Tokens,
+) {
+    let is_surface = style.is_surface();
+    let elev_scale = factors.enabled_t * (1.0 - factors.press_t * 0.85);
+    if style.accent_filled {
+        let stroke = if factors.reject_t <= 0.001 && factors.enabled_t > 0.01 {
+            Stroke::new(
+                0.75,
+                t.button_inner_rim(true).gamma_multiply(factors.enabled_t),
+            )
+        } else if colors.stroke_color.a() > 0 {
+            Stroke::new(1.0, colors.stroke_color)
+        } else {
+            Stroke::NONE
+        };
+        crate::squircle::paint_squircle_surface(
+            painter,
+            paint_rect,
+            crate::squircle::SquircleSurface {
+                fill: colors.fill,
+                stroke,
+                corner_radius: style.corner_radius,
+                shadow: (elev_scale > 0.02).then(|| t.primary_button_shadow(elev_scale)),
+            },
+        );
+    } else if is_surface {
+        let stroke_w = if factors.selected {
+            crate::motion::lerp_f32(1.0, 1.25, factors.select_t)
+        } else {
+            crate::motion::lerp_f32(1.0, 1.25, factors.reject_t * 0.5)
+        };
+        let stroke = if colors.stroke_color.a() > 0 {
+            Stroke::new(stroke_w, colors.stroke_color)
+        } else {
+            Stroke::NONE
+        };
+        let shadow = (elev_scale > 0.02 && !factors.selected).then(|| t.button_shadow(elev_scale));
+        crate::squircle::paint_squircle_surface(
+            painter,
+            paint_rect,
+            crate::squircle::SquircleSurface {
+                fill: colors.fill,
+                stroke,
+                corner_radius: style.corner_radius,
+                shadow,
+            },
+        );
+    } else if colors.fill != Color32::TRANSPARENT || colors.stroke_color.a() > 0 {
+        let stroke = if colors.stroke_color.a() > 0 {
+            Stroke::new(
+                crate::motion::lerp_f32(1.0, 1.5, factors.select_t.max(factors.reject_t * 0.5)),
+                colors.stroke_color,
+            )
+        } else {
+            Stroke::NONE
+        };
+        crate::squircle::paint_squircle(
+            painter,
+            paint_rect,
+            f32::from(style.corner_radius),
+            colors.fill,
+            stroke,
+        );
+    } else {
+        painter.rect_filled(
+            paint_rect,
+            CornerRadius::same(style.corner_radius),
+            colors.fill,
+        );
+    }
+    if factors.enabled && has_focus {
+        crate::squircle::paint_squircle_stroke(
+            painter,
+            paint_rect.expand(1.5),
+            f32::from(style.corner_radius.saturating_add(1)),
+            Stroke::new(2.0, t.focus_ring_color()),
+        );
+    }
+}
+
 fn draw_styled_icon_button_with_opts(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -2014,158 +2279,67 @@ fn draw_styled_icon_button_with_opts(
     if ui.is_rect_visible(rect) {
         let (shake_x, reject_t) =
             crate::motion::step_reject_shake(ui.ctx(), response.id).unwrap_or((0.0, 0.0));
-        let paint_rect = rect.translate(Vec2::new(shake_x, 0.0));
         let painter = ui.painter();
-        let hovered = enabled && response.hovered();
-        let pressed = enabled && response.is_pointer_button_down_on();
-        let hover_t = crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), hovered);
-        let press_t = crate::motion::press_factor(ui.ctx(), response.id.with("prs"), pressed);
-        let select_t =
-            crate::motion::hover_factor(ui.ctx(), response.id.with("sel"), enabled && selected);
-        let enabled_t = crate::motion::enabled_factor(ui.ctx(), response.id.with("en"), enabled);
-        let enabled_alpha = crate::motion::lerp_f32(0.55, 1.0, enabled_t);
-        let (hover_fill, active_fill, rest_stroke_base, hover_stroke, active_stroke, active_fg) =
-            if style.accent_filled {
-                (
-                    t.primary_btn_hover,
-                    t.primary_btn_hover,
-                    Color32::TRANSPARENT,
-                    Color32::TRANSPARENT,
-                    Color32::TRANSPARENT,
-                    t.primary_btn_fg,
-                )
-            } else if style.on_header {
-                (
-                    t.header_control_hover,
-                    t.header_active_bg,
-                    Color32::TRANSPARENT,
-                    Color32::TRANSPARENT,
-                    Color32::TRANSPARENT,
-                    t.header_active_fg,
-                )
-            } else {
-                let (rest_s, hover_s) = if style.borderless_at_rest {
-                    (Color32::TRANSPARENT, t.text_muted.gamma_multiply(0.42))
-                } else {
-                    (
-                        t.control_border().gamma_multiply(enabled_alpha),
-                        t.border.gamma_multiply(0.85),
-                    )
-                };
-                (
-                    t.border.gamma_multiply(0.45),
-                    t.accent_soft,
-                    rest_s,
-                    hover_s,
-                    t.accent,
-                    t.accent,
-                )
-            };
-        let rest_fill = if style.accent_filled {
-            t.primary_btn_bg.gamma_multiply(enabled_alpha)
-        } else {
-            crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t)
-        };
-        let mut base_fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
-        if enabled && selected && hover_t > 0.001 && style.on_header && !style.accent_filled {
-            let sel_hov_tint =
-                crate::motion::lerp_color(t.header_active_bg, t.header_control_hover, 0.45);
-            base_fill = crate::motion::lerp_color(base_fill, sel_hov_tint, hover_t * 0.45);
-        }
-        if press_t > 0.001 {
-            let press_tint = if style.accent_filled {
-                Color32::from_black_alpha(38)
-            } else if style.on_header {
-                crate::motion::lerp_color(base_fill, Color32::BLACK, 0.14)
-            } else {
-                crate::motion::lerp_color(base_fill, t.text, 0.08)
-            };
-            base_fill = crate::motion::lerp_color(base_fill, press_tint, press_t * 0.40);
-        }
-        let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
-        let mut base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
-        if enabled && selected && hover_t > 0.001 && !style.on_header && !style.accent_filled {
-            base_stroke_color =
-                crate::motion::lerp_color(base_stroke_color, t.accent, hover_t * 0.35);
-        }
-        let (base_foreground, base_icon_foreground) = if style.accent_filled {
-            let fg = t.primary_btn_fg.gamma_multiply(enabled_alpha);
-            (fg, fg)
-        } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
-            let quiet = text_rest.gamma_multiply(0.92);
-            let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
-            let on_fg = crate::motion::lerp_color(hovered_fg, active_fg, select_t);
-            let off_fg = text_muted_base.gamma_multiply(0.55);
-            let c = crate::motion::lerp_color(off_fg, on_fg, enabled_t);
-            (c, c)
-        } else if style.on_header {
-            let on_fg = crate::motion::lerp_color(text_rest, active_fg, select_t);
-            let off_fg = t.header_fg_muted.gamma_multiply(0.55);
-            let c = crate::motion::lerp_color(off_fg, on_fg, enabled_t);
-            (c, c)
-        } else {
-            let on_text_c = crate::motion::lerp_color(text_rest, active_fg, select_t);
-            let icon_active = if t.has_custom_icon_color {
-                t.icon_fg
-            } else {
-                active_fg
-            };
-            let on_icon_c = crate::motion::lerp_color(t.icon_fg, icon_active, select_t);
-            let off_text_c = text_muted_base.gamma_multiply(0.55);
-            let off_icon_c = t.icon_fg_muted.gamma_multiply(0.55);
-            (
-                crate::motion::lerp_color(off_text_c, on_text_c, enabled_t),
-                crate::motion::lerp_color(off_icon_c, on_icon_c, enabled_t),
-            )
-        };
-        let (fill, stroke_color, foreground) = crate::motion::lerp_reject_colors(
-            base_fill,
-            base_stroke_color,
-            base_foreground,
-            t,
+        let factors = StyledButtonFactors {
+            selected,
+            enabled,
+            hover_t: crate::motion::hover_factor(
+                ui.ctx(),
+                response.id.with("hov"),
+                enabled && response.hovered(),
+            ),
+            press_t: crate::motion::press_factor(
+                ui.ctx(),
+                response.id.with("prs"),
+                enabled && response.is_pointer_button_down_on(),
+            ),
+            select_t: crate::motion::hover_factor(
+                ui.ctx(),
+                response.id.with("sel"),
+                enabled && selected,
+            ),
+            enabled_t: crate::motion::enabled_factor(ui.ctx(), response.id.with("en"), enabled),
             reject_t,
-        );
-        let (_, _, icon_foreground) = crate::motion::lerp_reject_colors(
-            base_fill,
-            base_stroke_color,
-            base_icon_foreground,
-            t,
-            reject_t,
-        );
-        if fill != Color32::TRANSPARENT || stroke_color.a() > 0 {
-            let stroke = if stroke_color.a() > 0 {
-                Stroke::new(
-                    crate::motion::lerp_f32(1.0, 1.5, select_t.max(reject_t * 0.5)),
-                    stroke_color,
-                )
-            } else {
-                Stroke::NONE
-            };
-            crate::squircle::paint_squircle(
-                painter,
-                paint_rect,
-                f32::from(style.corner_radius),
-                fill,
-                stroke,
-            );
+        };
+        let press_inset = if style.accent_filled || style.is_surface() {
+            0.45 * factors.press_t
         } else {
-            painter.rect_filled(paint_rect, CornerRadius::same(style.corner_radius), fill);
-        }
+            0.0
+        };
+        let paint_rect = rect.translate(Vec2::new(shake_x, 0.0)).shrink(press_inset);
+        let colors = resolve_styled_button_colors(style, &factors, t);
+        paint_styled_button_chrome(
+            painter,
+            paint_rect,
+            style,
+            &factors,
+            &colors,
+            response.has_focus(),
+            t,
+        );
 
         let icon_rect = match &galley {
             Some(galley) => {
+                let inner_w = icon_dim + style.gap + galley.size().x;
+                let natural_chrome = style.pad_left + inner_w + style.pad_right;
+                let icon_left = if paint_rect.width() > natural_chrome + 0.5 {
+                    paint_rect.center().x - inner_w * 0.5
+                } else {
+                    paint_rect.left() + style.pad_left
+                };
                 let icon_rect = Rect::from_center_size(
-                    pos2(
-                        paint_rect.left() + style.pad_left + icon_dim * 0.5,
-                        paint_rect.center().y,
-                    ),
+                    pos2(icon_left + icon_dim * 0.5, paint_rect.center().y),
                     Vec2::splat(icon_dim),
                 );
-                let text_pos = pos2(
+                let text_pos = egui::emath::GuiRounding::round_ui(pos2(
                     icon_rect.right() + style.gap,
                     paint_rect.center().y - galley.size().y * 0.5,
+                ));
+                painter.galley_with_override_text_color(
+                    text_pos,
+                    galley.clone(),
+                    colors.foreground,
                 );
-                painter.galley_with_override_text_color(text_pos, galley.clone(), foreground);
                 icon_rect
             }
             None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
@@ -2174,7 +2348,7 @@ fn draw_styled_icon_button_with_opts(
             painter,
             icon_rect,
             icon,
-            icon_foreground,
+            colors.icon_foreground,
             state.icon_active,
             state.dynamic_color,
             state.lucide_stroke,
@@ -2304,27 +2478,18 @@ fn layout_sidebar_edge_button(
     let show_label =
         !label.is_empty() && max_width.is_none_or(|limit| limit >= chrome_with_label + 12.0);
     let galley = if show_label {
-        let font = FontId::proportional(m.font_size);
+        let fmt = crate::theme::ui_button_text_format(m.font_size, text_color);
         Some(match max_width {
             Some(limit_w) => {
                 let max_text_w = (limit_w - chrome_with_label).max(12.0);
-                let mut job = egui::text::LayoutJob::single_section(
-                    label.to_string(),
-                    egui::TextFormat {
-                        font_id: font,
-                        color: text_color,
-                        ..Default::default()
-                    },
-                );
+                let mut job = egui::text::LayoutJob::single_section(label.to_string(), fmt);
                 job.wrap.max_width = max_text_w;
                 job.wrap.max_rows = 1;
                 job.wrap.break_anywhere = true;
                 job.wrap.overflow_character = Some('…');
                 ui.painter().layout_job(job)
             }
-            None => ui
-                .painter()
-                .layout_no_wrap(label.to_string(), font, text_color),
+            None => crate::theme::layout_button_label(ui.painter(), label, m.font_size, text_color),
         })
     } else {
         None
@@ -2628,22 +2793,22 @@ impl SwitchLayout {
     const fn metrics(self) -> SwitchMetrics {
         match self {
             Self::Compact => SwitchMetrics {
-                track_h: 28.0,
-                track_radius: 9,
-                pill_radius: 7,
+                track_h: 30.0,
+                track_radius: 10,
+                pill_radius: 8,
                 font_size: 12.5,
-                icon_dim: 14.0,
-                pad_x: 7.0,
-                gap: 4.5,
+                icon_dim: 14.5,
+                pad_x: 8.0,
+                gap: 5.0,
                 equal_width: false,
             },
             Self::TrayCompact => SwitchMetrics {
                 track_h: 32.0,
                 track_radius: 11,
                 pill_radius: 9,
-                font_size: 13.5,
+                font_size: 13.0,
                 icon_dim: 16.0,
-                pad_x: 8.5,
+                pad_x: 9.0,
                 gap: 5.5,
                 equal_width: false,
             },
@@ -2658,13 +2823,13 @@ impl SwitchLayout {
                 equal_width: false,
             },
             Self::EqualWidth => SwitchMetrics {
-                track_h: 32.0,
+                track_h: 34.0,
                 track_radius: 11,
                 pill_radius: 9,
-                font_size: 12.5,
-                icon_dim: 14.0,
-                pad_x: 7.0,
-                gap: 4.5,
+                font_size: 13.0,
+                icon_dim: 15.0,
+                pad_x: 8.0,
+                gap: 5.0,
                 equal_width: true,
             },
         }
@@ -2706,7 +2871,8 @@ impl<'a> SwitchOption<'a> {
 }
 
 struct MeasuredSegment {
-    galley: Option<std::sync::Arc<egui::Galley>>,
+    regular_galley: Option<std::sync::Arc<egui::Galley>>,
+    medium_galley: Option<std::sync::Arc<egui::Galley>>,
     compact_width: f32,
 }
 
@@ -2717,24 +2883,29 @@ fn measure_switch_segment(
     seg_h: f32,
 ) -> MeasuredSegment {
     let text = opt.label.filter(|txt| !txt.is_empty());
-    let galley = text.map(|txt| {
+    let regular_galley = text.map(|txt| {
         ui.painter().layout_no_wrap(
             txt.to_string(),
             crate::theme::ui_regular_font(metrics.font_size),
             Color32::WHITE,
         )
     });
-    let label_w = galley.as_ref().map(|reg| reg.size().x);
+    let medium_galley = text.map(|txt| {
+        crate::theme::layout_button_label(ui.painter(), txt, metrics.font_size, Color32::WHITE)
+    });
+    // Reserve Medium label width so toggling active state never shifts segment widths.
+    let label_w = medium_galley.as_ref().map(|med| med.size().x);
     let compact_width = match (opt.icon.is_some(), label_w) {
         (true, Some(w)) => {
             (metrics.pad_x + metrics.icon_dim + metrics.gap + w + metrics.pad_x).max(seg_h)
         }
         (true, None) => seg_h,
-        (false, Some(w)) => (metrics.pad_x + 2.0 + w + metrics.pad_x + 2.0).max(34.0),
+        (false, Some(w)) => (metrics.pad_x + 2.0 + w + metrics.pad_x + 2.0).max(36.0),
         (false, None) => seg_h,
     };
     MeasuredSegment {
-        galley,
+        regular_galley,
+        medium_galley,
         compact_width,
     }
 }
@@ -2921,6 +3092,7 @@ struct SwitchPaintCtx<'a> {
     measured: &'a [MeasuredSegment],
     active: Option<usize>,
     hovered_flags: &'a [bool],
+    pressed_flags: &'a [bool],
     metrics: &'a SwitchMetrics,
     layout: SwitchLayout,
     immediate_active: bool,
@@ -2931,9 +3103,10 @@ fn interact_switch_segments(
     track_id: egui::Id,
     options: &[SwitchOption<'_>],
     seg_rects: &[Rect],
-) -> (Option<usize>, Vec<bool>) {
+) -> (Option<usize>, Vec<bool>, Vec<bool>) {
     let mut clicked = None;
     let mut hovered_flags = Vec::with_capacity(options.len());
+    let mut pressed_flags = Vec::with_capacity(options.len());
     for (idx, opt) in options.iter().enumerate() {
         let seg_id = track_id.with(("seg", idx));
         let sense = if opt.enabled {
@@ -2952,8 +3125,9 @@ fn interact_switch_segments(
             clicked = Some(idx);
         }
         hovered_flags.push(opt.enabled && resp.hovered());
+        pressed_flags.push(opt.enabled && resp.is_pointer_button_down_on());
     }
-    (clicked, hovered_flags)
+    (clicked, hovered_flags, pressed_flags)
 }
 
 fn animate_active_pill(
@@ -3052,13 +3226,19 @@ fn paint_switch_track_and_segments(
             paint.track_id.with(("hov", idx)),
             paint.hovered_flags[idx],
         );
-        if opt.enabled && !is_active && hover_t > 0.02 {
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            paint.track_id.with(("prs", idx)),
+            paint.pressed_flags[idx],
+        );
+        if opt.enabled && !is_active && (hover_t > 0.02 || press_t > 0.02) {
+            let intensity = (hover_t + press_t * 0.45).clamp(0.0, 1.0);
             let hov_fill = if pal.on_header {
-                t.header_control_hover.gamma_multiply(hover_t)
+                t.header_control_hover.gamma_multiply(intensity)
             } else if t.is_dark {
-                Color32::from_white_alpha((14.0 * hover_t).round() as u8)
+                Color32::from_white_alpha((14.0 * intensity).round() as u8)
             } else {
-                Color32::from_black_alpha((10.0 * hover_t).round() as u8)
+                Color32::from_black_alpha((12.0 * intensity).round() as u8)
             };
             crate::squircle::paint_squircle_filled(
                 p,
@@ -3174,11 +3354,25 @@ fn paint_switch_track_and_segments(
         } else {
             fg
         };
-        let seg_galley = paint.measured[idx].galley.as_ref();
+        let seg_galley = if is_active {
+            paint.measured[idx].medium_galley.as_ref()
+        } else {
+            paint.measured[idx].regular_galley.as_ref()
+        };
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            paint.track_id.with(("prs", idx)),
+            paint.pressed_flags[idx],
+        );
+        let seg_rect = if is_active && press_t > 0.001 {
+            paint.seg_rects[idx].shrink(0.35 * press_t)
+        } else {
+            paint.seg_rects[idx]
+        };
         paint_switch_segment_content(
             p,
             &SegmentContentDraw {
-                seg_rect: paint.seg_rects[idx],
+                seg_rect,
                 icon: opt.icon,
                 galley: seg_galley,
                 fg,
@@ -3277,7 +3471,8 @@ pub fn segmented_switch_with_dividers(
         }
     }
 
-    let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
+    let (clicked, hovered_flags, pressed_flags) =
+        interact_switch_segments(ui, track_id, options, &seg_rects);
     let effective_active = clicked.or(active);
     if clicked.is_some() {
         ui.ctx().request_repaint();
@@ -3293,6 +3488,7 @@ pub fn segmented_switch_with_dividers(
             measured: &measured,
             active: effective_active,
             hovered_flags: &hovered_flags,
+            pressed_flags: &pressed_flags,
             metrics: &metrics,
             layout,
             immediate_active: clicked.is_some(),
@@ -3357,7 +3553,8 @@ pub fn segmented_switch_grid(
         seg_rects.push(Rect::from_min_size(pos2(x, y), Vec2::splat(seg_size)));
     }
 
-    let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
+    let (clicked, hovered_flags, pressed_flags) =
+        interact_switch_segments(ui, track_id, options, &seg_rects);
     let effective_active = clicked.or(active);
     if clicked.is_some() {
         ui.ctx().request_repaint();
@@ -3373,6 +3570,7 @@ pub fn segmented_switch_grid(
             measured: &measured,
             active: effective_active,
             hovered_flags: &hovered_flags,
+            pressed_flags: &pressed_flags,
             metrics: &metrics,
             layout,
             immediate_active: clicked.is_some(),
@@ -4119,6 +4317,7 @@ mod tests {
         let max_w = 132.0_f32;
         let run_case = |label: &str, cap: f32| -> (Rect, f32, String) {
             let ctx = egui::Context::default();
+            crate::theme::ensure_ui_fonts_installed(&ctx);
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 80.0))),
                 ..Default::default()
@@ -4182,18 +4381,18 @@ mod tests {
 
         // Hostile inputs never panic and remain bounded.
         let (empty_rect, _, empty_text) = run_case("", max_w);
-        assert!((empty_rect.width() - 28.0).abs() < 0.01);
+        assert!((empty_rect.width() - 30.0).abs() < 0.01);
         assert!(empty_text.is_empty());
 
         let (neg_rect, _, _) = run_case("Math", -10.0);
-        assert!((neg_rect.width() - 28.0).abs() < 0.01);
+        assert!((neg_rect.width() - 30.0).abs() < 0.01);
 
         let (nan_rect, _, nan_text) = run_case("Math", f32::NAN);
-        assert!(nan_rect.width().is_finite() && nan_rect.width() >= 28.0);
+        assert!(nan_rect.width().is_finite() && nan_rect.width() >= 30.0);
         assert_eq!(nan_text, "Math");
 
         let (inf_rect, _, inf_text) = run_case("Math", f32::INFINITY);
-        assert!(inf_rect.width().is_finite() && inf_rect.width() >= 28.0);
+        assert!(inf_rect.width().is_finite() && inf_rect.width() >= 30.0);
         assert_eq!(inf_text, "Math");
     }
 
@@ -4285,9 +4484,9 @@ mod tests {
         let pill_rects = collect_fill_rects(&out.shapes, t.segmented_pill_bg());
         out.drop_without_applying_deltas();
 
-        assert!((compact_rect.height() - 28.0).abs() < 0.01);
-        assert!((equal_rect.height() - 32.0).abs() < 0.01);
-        assert!((five_rect.height() - 28.0).abs() < 0.01);
+        assert!((compact_rect.height() - 30.0).abs() < 0.01);
+        assert!((equal_rect.height() - 34.0).abs() < 0.01);
+        assert!((five_rect.height() - 30.0).abs() < 0.01);
         assert!(equal_rect.width() >= 300.0);
         // sw_compact_2 and sw_compact_5 draw active pills; sw_equal_3 (active=None) draws none.
         assert_eq!(pill_rects.len(), 2);
@@ -5655,7 +5854,7 @@ mod tests {
     }
 
     #[test]
-    fn segmented_switch_uses_borderless_track_shadowed_pill_and_regular_active_label() {
+    fn segmented_switch_uses_borderless_track_shadowed_pill_and_medium_active_label() {
         let ctx = egui::Context::default();
         let t = Tokens::light();
         let opts = [
@@ -5681,16 +5880,21 @@ mod tests {
         let mut has_borderless_track = false;
         let mut has_shadowed_pill = false;
         let mut reg_labels = Vec::new();
+        let mut med_labels = Vec::new();
         let mut bold_labels = Vec::new();
+        let medium_family = egui::FontFamily::Name(crate::theme::UI_MEDIUM_FONT_FAMILY.into());
         let bold_family = egui::FontFamily::Name(crate::theme::UI_BOLD_FONT_FAMILY.into());
 
+        #[allow(clippy::too_many_arguments)]
         fn visit(
             shape: &egui::Shape,
             t: &Tokens,
+            medium_family: &egui::FontFamily,
             bold_family: &egui::FontFamily,
             has_track: &mut bool,
             has_shadow: &mut bool,
             bold_labels: &mut Vec<String>,
+            med_labels: &mut Vec<String>,
             reg_labels: &mut Vec<String>,
         ) {
             match shape {
@@ -5713,10 +5917,12 @@ mod tests {
                         visit(
                             item,
                             t,
+                            medium_family,
                             bold_family,
                             has_track,
                             has_shadow,
                             bold_labels,
+                            med_labels,
                             reg_labels,
                         );
                     }
@@ -5725,6 +5931,8 @@ mod tests {
                     let family = &txt.galley.job.sections[0].format.font_id.family;
                     if family == bold_family {
                         bold_labels.push(txt.galley.text().to_owned());
+                    } else if family == medium_family {
+                        med_labels.push(txt.galley.text().to_owned());
                     } else if *family == egui::FontFamily::Proportional {
                         reg_labels.push(txt.galley.text().to_owned());
                     }
@@ -5736,10 +5944,12 @@ mod tests {
             visit(
                 &clipped.shape,
                 &t,
+                &medium_family,
                 &bold_family,
                 &mut has_borderless_track,
                 &mut has_shadowed_pill,
                 &mut bold_labels,
+                &mut med_labels,
                 &mut reg_labels,
             );
         }
@@ -5748,10 +5958,84 @@ mod tests {
         assert!(has_shadowed_pill, "expected shadowed elevated active pill");
         assert!(
             bold_labels.is_empty(),
-            "expected calm regular weight on switch labels"
+            "expected no heavy 700 bold on switch labels"
         );
-        assert!(reg_labels.iter().any(|s| s == "100%"));
-        assert!(reg_labels.iter().any(|s| s == "80%"));
+        assert!(
+            med_labels.iter().any(|s| s == "100%"),
+            "expected Medium (500) weight on active segment label"
+        );
+        assert!(
+            reg_labels.iter().any(|s| s == "80%"),
+            "expected Regular (400) weight on inactive segment label"
+        );
+    }
+
+    #[test]
+    fn styled_icon_and_accent_buttons_use_medium_font_and_elevated_surfaces() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let medium_family = egui::FontFamily::Name(crate::theme::UI_MEDIUM_FONT_FAMILY.into());
+        let mut new_rect = Rect::NOTHING;
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 120.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                let _ = super::icon_button(ui, Icon::Edit, Some("Edit"), false, true, &t);
+                let _ = super::compact_icon_button(ui, Icon::Reset, Some("Reset"), false, true, &t);
+                new_rect = super::accent_rect_button_rejectable(
+                    ui,
+                    Icon::Plus,
+                    Some("New"),
+                    true,
+                    super::RejectClickOptions::default(),
+                    &t,
+                )
+                .rect;
+            },
+        );
+        let mut med_labels = Vec::new();
+        let mut fills = Vec::new();
+        fn visit(
+            shape: &egui::Shape,
+            medium_family: &egui::FontFamily,
+            med_labels: &mut Vec<String>,
+            fills: &mut Vec<Color32>,
+        ) {
+            match shape {
+                egui::Shape::Path(p) if p.closed => fills.push(p.fill),
+                egui::Shape::Text(txt) => {
+                    if txt.galley.job.sections[0].format.font_id.family == *medium_family {
+                        med_labels.push(txt.galley.text().to_owned());
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, medium_family, med_labels, fills);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            visit(&cs.shape, &medium_family, &mut med_labels, &mut fills);
+        }
+        out.drop_without_applying_deltas();
+
+        assert!(
+            new_rect.height() >= 36.0 && new_rect.width() >= 82.0,
+            "expected robust hero accent button bounds, got {new_rect:?}"
+        );
+        assert!(fills.contains(&t.secondary_btn_bg()));
+        assert!(fills.contains(&t.primary_btn_bg));
+        for lbl in ["Edit", "Reset", "New"] {
+            assert!(
+                med_labels.iter().any(|s| s == lbl),
+                "expected Medium font on button {lbl:?}, got {med_labels:?}"
+            );
+        }
     }
 
     #[test]
@@ -5970,9 +6254,7 @@ mod tests {
         let pink_px = pink_img[(90, 90)];
         let pink_ok_l = papercraft_color::oklch_lightness(to_doc(pink_px));
         assert!(
-            pink_px.a() > 160
-                && pink_ok_l >= 0.82
-                && pink_px.r() > pink_px.g().saturating_add(15),
+            pink_px.a() > 160 && pink_ok_l >= 0.82 && pink_px.r() > pink_px.g().saturating_add(15),
             "expected bright pastel pink pixel, got {pink_px:?} (ok_l={pink_ok_l:.3})"
         );
 

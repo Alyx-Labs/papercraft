@@ -714,7 +714,7 @@ fn menu_item_tinted(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), sense);
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
         let pressed = enabled && resp.is_pointer_button_down_on();
@@ -739,16 +739,17 @@ fn menu_item_tinted(
             } else {
                 t.border.gamma_multiply(0.48)
             };
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(6),
+            crate::squircle::paint_squircle_filled(
+                ui.painter(),
+                rect.shrink(0.3 * press_t),
+                7.0,
                 crate::motion::lerp_color(Color32::TRANSPARENT, target_fill, active_t),
             );
         }
         let icon_rect =
-            Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(14.0));
+            Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(14.5));
         paint_icon(ui.painter(), icon_rect, icon, icon_fg);
-        let galley = truncated_galley(ui, label, 12.5, fg, rect.width() - 38.0);
+        let galley = truncated_galley(ui, label, 13.0, fg, rect.width() - 38.0);
         ui.painter().galley(
             pos2(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5),
             galley,
@@ -2741,46 +2742,64 @@ pub(crate) fn draw_browse_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     } else {
         raw_title
     };
-    let h = 28.0_f32;
-    let icon_sz = 14.0_f32;
-    let chevron_sz = 12.0_f32;
-    let pad_l = 8.0_f32;
-    let gap = 5.0_f32;
-    let pad_r = 7.0_f32;
-    let galley = ui
-        .painter()
-        .layout_no_wrap(short_title, FontId::proportional(11.8), t.accent);
+    let h = 30.0_f32;
+    let icon_sz = 14.5_f32;
+    let chevron_sz = 12.5_f32;
+    let pad_l = 10.0_f32;
+    let gap = 5.5_f32;
+    let pad_r = 9.0_f32;
+    let galley = crate::theme::layout_button_label(ui.painter(), &short_title, 12.5, t.accent);
     let width = (pad_l + icon_sz + gap + galley.size().x + gap + chevron_sz + pad_r).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let fill = if resp.hovered() {
-            crate::motion::lerp_color(t.accent_soft, t.accent, 0.08)
-        } else {
-            t.accent_soft
-        };
-        p.rect_filled(rect, CornerRadius::same(9), fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, t.accent),
-            StrokeKind::Inside,
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            resp.is_pointer_button_down_on(),
+        );
+        let mut fill = crate::motion::lerp_color(
+            t.accent_soft,
+            crate::motion::lerp_color(t.accent_soft, t.accent, 0.10),
+            hov_t,
+        );
+        if press_t > 0.001 {
+            fill = crate::motion::lerp_color(fill, t.accent.gamma_multiply(0.18), press_t * 0.45);
+        }
+        let draw_rect = rect.shrink(0.45 * press_t);
+        let elev_scale = (1.0 - press_t * 0.85).clamp(0.0, 1.0);
+        crate::squircle::paint_squircle_surface(
+            p,
+            draw_rect,
+            crate::squircle::SquircleSurface {
+                fill,
+                stroke: Stroke::new(1.0, t.accent),
+                corner_radius: 9,
+                shadow: (elev_scale > 0.02).then(|| t.button_shadow(elev_scale)),
+            },
         );
         let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + pad_l + icon_sz * 0.5, rect.center().y),
+            pos2(
+                draw_rect.left() + pad_l + icon_sz * 0.5,
+                draw_rect.center().y,
+            ),
             Vec2::splat(icon_sz),
         );
         paint_icon(p, icon_rect, scope.icon(), t.accent_icon_fg());
         p.galley(
-            pos2(
+            egui::emath::GuiRounding::round_ui(pos2(
                 icon_rect.right() + gap,
-                rect.center().y - galley.size().y * 0.5,
-            ),
+                draw_rect.center().y - galley.size().y * 0.5,
+            )),
             galley,
             t.accent,
         );
         let chevron_rect = Rect::from_center_size(
-            pos2(rect.right() - pad_r - chevron_sz * 0.5, rect.center().y),
+            pos2(
+                draw_rect.right() - pad_r - chevron_sz * 0.5,
+                draw_rect.center().y,
+            ),
             Vec2::splat(chevron_sz),
         );
         paint_icon(p, chevron_rect, Icon::ChevronDown, t.accent_icon_fg());

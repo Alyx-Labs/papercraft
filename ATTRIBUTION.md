@@ -30,7 +30,7 @@ All third-party assets and math/typography libraries embedded in the repository 
 
 | Component | Repository Path / Crate | Author / Source | License | License Notice |
 |---|---|---|---|---|
-| **Roboto** font family (`Regular`, `Bold`, `Italic`, `BoldItalic`) | `crates/compose/assets/fonts/Roboto-*.ttf` | Google / Roboto authors | `Apache-2.0` | [`crates/compose/assets/fonts/LICENSE`](crates/compose/assets/fonts/LICENSE) |
+| **Roboto** font family (`Regular`, `Medium`, `Bold`, `Italic`, `BoldItalic`) | `crates/compose/assets/fonts/Roboto-*.ttf` | Google / Roboto authors | `Apache-2.0` | [`crates/compose/assets/fonts/LICENSE`](crates/compose/assets/fonts/LICENSE) |
 | **Bricolage Grotesque** (`Bold`) | `crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf` | The Bricolage Grotesque Project Authors (`https://github.com/ateliertriay/bricolage`) | `OFL-1.1` | [`crates/ui-egui/assets/fonts/OFL.txt`](crates/ui-egui/assets/fonts/OFL.txt) |
 | **Lucide** outline SVG icons (`lucide-static` v1.72.0) | `crates/ui-egui/assets/icons/lucide/*.svg` | Lucide Icons and Contributors (`https://lucide.dev/`) | `ISC` | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE), [`docs/ICONOGRAPHY.md`](docs/ICONOGRAPHY.md) |
 | **Feather**-derived icons within Lucide | Listed inside `crates/ui-egui/assets/icons/lucide/LICENSE` | Cole Bemis (Feather project) | `MIT` | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE) |

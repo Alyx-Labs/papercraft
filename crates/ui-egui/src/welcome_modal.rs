@@ -784,26 +784,39 @@ fn draw_cta_button(
     );
     let mut fill = crate::motion::lerp_color(theme.cta_bg, theme.cta_hover, hov_t);
     if press_t > 0.001 {
-        fill = crate::motion::lerp_color(fill, Color32::from_black_alpha(40), press_t * 0.45);
+        fill = crate::motion::lerp_color(fill, Color32::from_black_alpha(44), press_t * 0.45);
     }
-    ui.painter().rect_filled(rect, CornerRadius::same(22), fill);
+    let paint_rect = rect.shrink(0.5 * press_t);
+    let shadow_scale = (1.0 - press_t * 0.85).clamp(0.0, 1.0);
+    let shadow = egui::Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha((38.0 * shadow_scale).round() as u8),
+    };
+    crate::squircle::paint_squircle_surface(
+        ui.painter(),
+        paint_rect,
+        crate::squircle::SquircleSurface {
+            fill,
+            stroke: Stroke::new(0.75, Color32::from_white_alpha(38)),
+            corner_radius: 22,
+            shadow: (shadow.color.a() > 0).then_some(shadow),
+        },
+    );
     if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(22),
+        crate::squircle::paint_squircle_stroke(
+            ui.painter(),
+            paint_rect.expand(1.5),
+            23.0,
             Stroke::new(2.0, theme.cta_focus_ring),
-            egui::StrokeKind::Outside,
         );
     }
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(15.0),
-        Color32::WHITE,
-    );
-    let text_pos = pos2(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
-    );
+    let galley = crate::theme::layout_button_label(ui.painter(), label, 15.0, Color32::WHITE);
+    let text_pos = egui::emath::GuiRounding::round_ui(pos2(
+        paint_rect.center().x - galley.size().x * 0.5,
+        paint_rect.center().y - galley.size().y * 0.5,
+    ));
     ui.painter().galley(text_pos, galley, Color32::WHITE);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     (resp.clicked(), rect)

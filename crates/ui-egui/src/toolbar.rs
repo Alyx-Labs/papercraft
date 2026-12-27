@@ -13850,31 +13850,29 @@ fn draw_overflow_customize_button(ui: &mut egui::Ui, t: &Tokens) -> bool {
     let row_w = ui.available_width();
     let row_h = 36.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
-    let hover_t = crate::motion::hover_factor(
-        ui.ctx(),
-        ui.make_persistent_id("toolbar_overflow_customize_btn"),
-        resp.hovered(),
-    );
+    let id = ui.make_persistent_id("toolbar_overflow_customize_btn");
+    let hover_t = crate::motion::hover_factor(ui.ctx(), id, resp.hovered());
+    let press_t =
+        crate::motion::press_factor(ui.ctx(), id.with("press"), resp.is_pointer_button_down_on());
+    let paint_rect = rect.shrink(0.5 * press_t);
     let p = ui.painter();
-    if hover_t > 0.01 {
-        let bg = crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
-        paint_squircle_filled(p, rect, 9.0, bg);
+    let bg_strength = (hover_t * 0.85 + press_t * 0.35).clamp(0.0, 1.0);
+    if bg_strength > 0.01 {
+        let bg =
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, bg_strength);
+        paint_squircle_filled(p, paint_rect, 9.0, bg);
     }
     let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::pos2(paint_rect.left() + 18.0, paint_rect.center().y),
         Vec2::splat(16.0),
     );
-    let fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t);
+    let fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t.max(press_t));
     paint_icon(p, icon_rect, Icon::Settings, fg);
-    let galley = p.layout_no_wrap(
-        "Customize Toolbar".to_string(),
-        FontId::proportional(13.0),
-        t.text,
-    );
+    let galley = crate::theme::layout_button_label(p, "Customize Toolbar", 13.0, t.text);
     p.galley(
         egui::pos2(
             icon_rect.right() + 10.0,
-            rect.center().y - galley.size().y * 0.5,
+            paint_rect.center().y - galley.size().y * 0.5,
         ),
         galley,
         t.text,

@@ -96,7 +96,7 @@ impl ActiveModal {
                 title: "Export Notebook",
                 subtitle: "Choose an export format or print pages directly.",
                 width: 672.0,
-                min_body_height: 480.0,
+                min_body_height: 482.0,
             },
             Self::NewNotebook => DialogSpec {
                 icon: Icon::Notebook,
@@ -138,21 +138,21 @@ impl ActiveModal {
                 title: "Account & Server Sync",
                 subtitle: "Manage local and server accounts.",
                 width: 530.0,
-                min_body_height: 464.0,
+                min_body_height: 486.0,
             },
             Self::AddAccount => DialogSpec {
                 icon: Icon::Account,
                 title: "Add Account",
                 subtitle: "Create a local account or sign in.",
                 width: 460.0,
-                min_body_height: 412.0,
+                min_body_height: 432.0,
             },
             Self::TransferPages => DialogSpec {
                 icon: Icon::Transfer,
                 title: "Transfer or Merge Pages",
                 subtitle: "Copy, move, or merge notebook pages.",
                 width: 520.0,
-                min_body_height: 173.0,
+                min_body_height: 179.0,
             },
             Self::NewFolder => DialogSpec {
                 icon: Icon::FolderPlus,
@@ -208,7 +208,7 @@ impl ActiveModal {
                 title: "Choose an Account",
                 subtitle: "Pick, create, or sign in to an account.",
                 width: 820.0,
-                min_body_height: 365.0,
+                min_body_height: 383.0,
             },
             Self::ConvertLocalAccount => DialogSpec {
                 icon: Icon::Sync,
@@ -278,7 +278,7 @@ impl ActiveModal {
                 title: "Customize Toolbar",
                 subtitle: "Show, hide, or reorder toolbar tools.",
                 width: 560.0,
-                min_body_height: 693.0,
+                min_body_height: 695.0,
             },
         }
     }
@@ -1079,7 +1079,7 @@ fn show_dialog(
         + 4.0
         + if show_subtitle { 38.0 } else { 28.0 }
         + section_gap * 4.0
-        + 30.0;
+        + ACTION_BUTTON_HEIGHT;
     let use_dynamic_chrome = short_vp || narrow_vp || viewport.height() < 640.0;
     let chrome_cache_id = ui.make_persistent_id((
         "papercraft_modal_chrome_h",
@@ -1632,7 +1632,7 @@ fn draw_dialog_header(
     let mut close_clicked = false;
     let mut close_rect = egui::Rect::NOTHING;
     let badge_w = if compact_height { 26.0 } else { 32.0 };
-    let close_btn_w = 28.0;
+    let close_btn_w = 30.0;
     let gap = 10.0;
     let text_w = (inner_w - badge_w - close_btn_w - gap * 2.0)
         .max(120.0)
@@ -1684,7 +1684,7 @@ fn draw_dialog_header(
                 }
             } else {
                 let (_, spacer) =
-                    ui.allocate_exact_size(egui::vec2(close_btn_w, 28.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(close_btn_w, 30.0), egui::Sense::hover());
                 close_rect = spacer.rect;
             }
         },
@@ -1693,7 +1693,33 @@ fn draw_dialog_header(
     (close_clicked, close_rect)
 }
 
-/// Renders a prominent blue primary dialog CTA button.
+/// Standardized height of modal/dialog primary, secondary, danger, and step action buttons.
+pub(crate) const ACTION_BUTTON_HEIGHT: f32 = 34.0;
+const ACTION_BUTTON_RADIUS: u8 = 10;
+const ACTION_BUTTON_FONT_SIZE: f32 = 13.0;
+
+fn action_button_metrics(ui: &egui::Ui) -> (f32, f32) {
+    if ui.available_width() < 340.0 {
+        (12.0, 56.0)
+    } else {
+        (15.0, 68.0)
+    }
+}
+
+/// Measures the exact rendered width of a modal action button with `label`.
+pub(crate) fn action_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let galley = crate::theme::layout_button_label(
+        ui.painter(),
+        label,
+        ACTION_BUTTON_FONT_SIZE,
+        Color32::WHITE,
+    );
+    let (pad_x, default_min_w) = action_button_metrics(ui);
+    let raw = (galley.size().x + pad_x * 2.0).max(default_min_w);
+    (raw / egui::emath::GUI_ROUNDING).ceil() * egui::emath::GUI_ROUNDING
+}
+
+/// Renders a prominent primary dialog CTA button.
 pub(crate) fn primary_action_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -1708,6 +1734,7 @@ pub(crate) fn primary_action_button(
             enabled,
             allow_reject_click: false,
             explicit_id: None,
+            min_width: None,
         },
         t,
     )
@@ -1727,6 +1754,7 @@ struct ModalPillSpec<'a> {
     enabled: bool,
     allow_reject_click: bool,
     explicit_id: Option<egui::Id>,
+    min_width: Option<f32>,
 }
 
 fn modal_pill_action_button(
@@ -1741,31 +1769,36 @@ fn modal_pill_action_button(
         ModalPillVariant::Secondary => t.text,
         ModalPillVariant::Danger => t.danger_fg,
     };
-    let text_color = if !spec.enabled { t.text_muted } else { rest_fg };
-    let rich = if is_primary {
-        crate::theme::ui_label_strong(spec.label, 12.0, text_color)
+    let disabled_fg = if is_primary {
+        t.text_muted.gamma_multiply(0.8)
     } else {
-        crate::theme::ui_label(spec.label, 12.0, text_color)
+        t.text_muted.gamma_multiply(0.68)
     };
-    let galley = egui::WidgetText::from(rich).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Button,
+    let text_color = if !spec.enabled { disabled_fg } else { rest_fg };
+    let galley = crate::theme::layout_button_label(
+        ui.painter(),
+        spec.label,
+        ACTION_BUTTON_FONT_SIZE,
+        text_color,
     );
-    let pad_x = ui.spacing().button_padding.x.max(8.0);
-    let width = ((galley.size().x + pad_x * 2.0) / egui::emath::GUI_ROUNDING).ceil()
-        * egui::emath::GUI_ROUNDING;
+    let (pad_x, default_min_w) = action_button_metrics(ui);
+    let min_w = spec
+        .min_width
+        .filter(|w| w.is_finite())
+        .map_or(default_min_w, |w| w.max(0.0));
+    let raw_w = (galley.size().x + pad_x * 2.0).max(min_w);
+    let width = (raw_w / egui::emath::GUI_ROUNDING).ceil() * egui::emath::GUI_ROUNDING;
     let sense = if spec.enabled || spec.allow_reject_click {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
+    let size = egui::vec2(width, ACTION_BUTTON_HEIGHT);
     let (rect, resp) = if let Some(id) = spec.explicit_id {
-        let (_, space_rect) = ui.allocate_space(egui::vec2(width, 30.0));
+        let (_, space_rect) = ui.allocate_space(size);
         (space_rect, ui.interact(space_rect, id, sense))
     } else {
-        ui.allocate_exact_size(egui::vec2(width, 30.0), sense)
+        ui.allocate_exact_size(size, sense)
     };
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -1781,7 +1814,7 @@ fn modal_pill_action_button(
     let enabled_t = crate::motion::enabled_factor(ui.ctx(), resp.id.with("en"), spec.enabled);
     let (off_fill, on_fill, hov_fill, off_border, on_border, hov_border) = match spec.variant {
         ModalPillVariant::Primary => (
-            t.border,
+            t.primary_btn_disabled_bg(),
             t.primary_btn_bg,
             t.primary_btn_hover,
             egui::Color32::TRANSPARENT,
@@ -1789,18 +1822,18 @@ fn modal_pill_action_button(
             egui::Color32::TRANSPARENT,
         ),
         ModalPillVariant::Secondary => (
-            t.toolbar_bg,
-            t.toolbar_bg,
-            t.field_bg,
-            t.border,
-            t.border,
-            crate::motion::lerp_color(t.border, t.text_muted, 0.45),
+            t.secondary_btn_disabled_bg(),
+            t.secondary_btn_bg(),
+            t.secondary_btn_hover_bg(),
+            t.hairline(),
+            t.control_border(),
+            crate::motion::lerp_color(t.border, t.text_muted, 0.35),
         ),
         ModalPillVariant::Danger => (
-            t.toolbar_bg,
+            t.secondary_btn_disabled_bg(),
             t.danger_bg,
             crate::motion::lerp_color(t.danger_bg, t.danger_fg, 0.14),
-            t.border,
+            t.hairline(),
             t.danger_border,
             t.danger_fg,
         ),
@@ -1809,7 +1842,7 @@ fn modal_pill_action_button(
     let mut base_fill = crate::motion::lerp_color(off_fill, on_hover_fill, enabled_t);
     if press_t > 0.001 {
         let press_tint = if is_primary {
-            egui::Color32::from_black_alpha(44)
+            egui::Color32::from_black_alpha(if t.is_dark { 60 } else { 44 })
         } else if is_danger {
             t.danger_fg.gamma_multiply(0.18)
         } else {
@@ -1819,28 +1852,54 @@ fn modal_pill_action_button(
     }
     let on_hover_border = crate::motion::lerp_color(on_border, hov_border, hover_t);
     let base_border = crate::motion::lerp_color(off_border, on_hover_border, enabled_t);
-    let base_fg = crate::motion::lerp_color(t.text_muted, rest_fg, enabled_t);
+    let base_fg = crate::motion::lerp_color(disabled_fg, rest_fg, enabled_t);
     let (shake_x, reject_t) =
         crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
     let (final_fill, final_border, final_fg) =
         crate::motion::lerp_reject_colors(base_fill, base_border, base_fg, t, reject_t);
     let final_stroke = if is_primary && reject_t <= 0.001 {
-        egui::Stroke::NONE
+        if enabled_t > 0.01 {
+            egui::Stroke::new(0.75, t.button_inner_rim(true).gamma_multiply(enabled_t))
+        } else {
+            egui::Stroke::NONE
+        }
     } else {
         egui::Stroke::new(1.0, final_border)
     };
-    let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
-    ui.painter().rect(
+    let elev_scale = enabled_t * (1.0 - press_t * 0.85);
+    let shadow = (elev_scale > 0.02).then(|| {
+        if is_primary {
+            t.primary_button_shadow(elev_scale)
+        } else {
+            t.button_shadow(elev_scale)
+        }
+    });
+    let paint_rect = rect
+        .translate(egui::vec2(shake_x, 0.0))
+        .shrink(0.5 * press_t);
+    crate::squircle::paint_squircle_surface(
+        ui.painter(),
         paint_rect,
-        egui::CornerRadius::same(7),
-        final_fill,
-        final_stroke,
-        egui::StrokeKind::Inside,
+        crate::squircle::SquircleSurface {
+            fill: final_fill,
+            stroke: final_stroke,
+            corner_radius: ACTION_BUTTON_RADIUS,
+            shadow,
+        },
     );
+    if spec.enabled && resp.has_focus() {
+        crate::squircle::paint_squircle_stroke(
+            ui.painter(),
+            paint_rect.expand(1.5),
+            f32::from(ACTION_BUTTON_RADIUS.saturating_add(1)),
+            egui::Stroke::new(2.0, t.focus_ring_color()),
+        );
+    }
     let text_pos = egui::pos2(
         paint_rect.center().x - galley.size().x * 0.5,
         paint_rect.center().y - galley.size().y * 0.5,
-    );
+    )
+    .round_ui();
     ui.painter()
         .galley_with_override_text_color(text_pos, galley, final_fg);
     if spec.enabled {
@@ -1867,6 +1926,7 @@ pub(crate) fn primary_action_button_rejectable(
             enabled,
             allow_reject_click,
             explicit_id,
+            min_width: None,
         },
         t,
     )
@@ -1889,6 +1949,31 @@ pub(crate) fn secondary_action_button_rejectable(
             enabled,
             allow_reject_click,
             explicit_id,
+            min_width: None,
+        },
+        t,
+    )
+}
+
+/// Secondary action button honoring an explicit minimum width for aligned form/account rows.
+pub(crate) fn secondary_action_button_with_min_width(
+    ui: &mut egui::Ui,
+    label: &str,
+    min_width: f32,
+    enabled: bool,
+    allow_reject_click: bool,
+    explicit_id: Option<egui::Id>,
+    t: &Tokens,
+) -> egui::Response {
+    modal_pill_action_button(
+        ui,
+        ModalPillSpec {
+            label,
+            variant: ModalPillVariant::Secondary,
+            enabled,
+            allow_reject_click,
+            explicit_id,
+            min_width: Some(min_width),
         },
         t,
     )
@@ -1909,6 +1994,7 @@ pub(crate) fn secondary_action_button(
             enabled,
             allow_reject_click: false,
             explicit_id: None,
+            min_width: None,
         },
         t,
     )
@@ -1929,6 +2015,7 @@ pub(crate) fn danger_action_button(
             enabled,
             allow_reject_click: false,
             explicit_id: None,
+            min_width: None,
         },
         t,
     )
@@ -1976,21 +2063,27 @@ pub(crate) fn step_action_button_rejectable(
     spec: StepButtonSpec<'_>,
     t: &Tokens,
 ) -> egui::Response {
+    let disabled_fg = if spec.primary {
+        t.text_muted.gamma_multiply(0.8)
+    } else {
+        t.text_muted.gamma_multiply(0.68)
+    };
     let text_color = if !spec.enabled {
-        t.text_muted
+        disabled_fg
     } else if spec.primary {
         t.primary_btn_fg
     } else {
         t.text
     };
     let narrow_footer = ui.available_width() < 340.0;
-    let pad_x = if narrow_footer { 9.0_f32 } else { 12.0_f32 };
-    let min_btn_w = if narrow_footer { 58.0_f32 } else { 76.0_f32 };
-    let icon_sz = 13.0_f32;
-    let icon_gap = 5.0_f32;
-    let galley = ui.painter().layout_no_wrap(
-        spec.label.to_string(),
-        egui::FontId::proportional(12.0),
+    let pad_x = if narrow_footer { 10.0_f32 } else { 14.0_f32 };
+    let min_btn_w = if narrow_footer { 62.0_f32 } else { 84.0_f32 };
+    let icon_sz = 14.5_f32;
+    let icon_gap = 6.0_f32;
+    let galley = crate::theme::layout_button_label(
+        ui.painter(),
+        spec.label,
+        ACTION_BUTTON_FONT_SIZE,
         text_color,
     );
     let width = ((pad_x * 2.0 + icon_sz + icon_gap + galley.size().x) / egui::emath::GUI_ROUNDING)
@@ -2001,7 +2094,7 @@ pub(crate) fn step_action_button_rejectable(
     } else {
         egui::Sense::hover()
     };
-    let size = egui::vec2(width.max(min_btn_w), 30.0);
+    let size = egui::vec2(width.max(min_btn_w), ACTION_BUTTON_HEIGHT);
     let (rect, resp) = if let Some(id) = spec.explicit_id {
         let (_, space_rect) = ui.allocate_space(size);
         (space_rect, ui.interact(space_rect, id, sense))
@@ -2023,7 +2116,7 @@ pub(crate) fn step_action_button_rejectable(
     let (off_fill, on_fill, hov_fill, off_border, on_border, hov_border, rest_fg) = if spec.primary
     {
         (
-            t.border,
+            t.primary_btn_disabled_bg(),
             t.primary_btn_bg,
             t.primary_btn_hover,
             egui::Color32::TRANSPARENT,
@@ -2033,12 +2126,12 @@ pub(crate) fn step_action_button_rejectable(
         )
     } else {
         (
-            t.toolbar_bg,
-            t.toolbar_bg,
-            t.field_bg,
-            t.border,
-            t.border,
-            crate::motion::lerp_color(t.border, t.text_muted, 0.45),
+            t.secondary_btn_disabled_bg(),
+            t.secondary_btn_bg(),
+            t.secondary_btn_hover_bg(),
+            t.hairline(),
+            t.control_border(),
+            crate::motion::lerp_color(t.border, t.text_muted, 0.35),
             t.text,
         )
     };
@@ -2046,7 +2139,7 @@ pub(crate) fn step_action_button_rejectable(
     let mut base_fill = crate::motion::lerp_color(off_fill, on_hover_fill, enabled_t);
     if press_t > 0.001 {
         let press_tint = if spec.primary {
-            egui::Color32::from_black_alpha(44)
+            egui::Color32::from_black_alpha(if t.is_dark { 60 } else { 44 })
         } else {
             t.text.gamma_multiply(0.10)
         };
@@ -2054,24 +2147,49 @@ pub(crate) fn step_action_button_rejectable(
     }
     let on_hover_border = crate::motion::lerp_color(on_border, hov_border, hover_t);
     let base_border = crate::motion::lerp_color(off_border, on_hover_border, enabled_t);
-    let base_fg = crate::motion::lerp_color(t.text_muted, rest_fg, enabled_t);
+    let base_fg = crate::motion::lerp_color(disabled_fg, rest_fg, enabled_t);
     let (shake_x, reject_t) =
         crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
     let (final_fill, final_border, final_fg) =
         crate::motion::lerp_reject_colors(base_fill, base_border, base_fg, t, reject_t);
     let stroke = if spec.primary && reject_t <= 0.001 {
-        egui::Stroke::NONE
+        if enabled_t > 0.01 {
+            egui::Stroke::new(0.75, t.button_inner_rim(true).gamma_multiply(enabled_t))
+        } else {
+            egui::Stroke::NONE
+        }
     } else {
         egui::Stroke::new(1.0, final_border)
     };
-    let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
-    ui.painter().rect(
+    let elev_scale = enabled_t * (1.0 - press_t * 0.85);
+    let shadow = (elev_scale > 0.02).then(|| {
+        if spec.primary {
+            t.primary_button_shadow(elev_scale)
+        } else {
+            t.button_shadow(elev_scale)
+        }
+    });
+    let paint_rect = rect
+        .translate(egui::vec2(shake_x, 0.0))
+        .shrink(0.5 * press_t);
+    crate::squircle::paint_squircle_surface(
+        ui.painter(),
         paint_rect,
-        egui::CornerRadius::same(7),
-        final_fill,
-        stroke,
-        egui::StrokeKind::Inside,
+        crate::squircle::SquircleSurface {
+            fill: final_fill,
+            stroke,
+            corner_radius: ACTION_BUTTON_RADIUS,
+            shadow,
+        },
     );
+    if spec.enabled && resp.has_focus() {
+        crate::squircle::paint_squircle_stroke(
+            ui.painter(),
+            paint_rect.expand(1.5),
+            f32::from(ACTION_BUTTON_RADIUS.saturating_add(1)),
+            egui::Stroke::new(2.0, t.focus_ring_color()),
+        );
+    }
 
     let total_inner_w = icon_sz + icon_gap + galley.size().x;
     let left_x = paint_rect.center().x - total_inner_w * 0.5;
@@ -2086,7 +2204,7 @@ pub(crate) fn step_action_button_rejectable(
     );
     paint_icon(ui.painter(), icon_rect, spec.icon, final_fg);
     ui.painter().galley_with_override_text_color(
-        egui::pos2(text_x, paint_rect.center().y - galley.size().y * 0.5),
+        egui::pos2(text_x, paint_rect.center().y - galley.size().y * 0.5).round_ui(),
         galley,
         final_fg,
     );
@@ -3724,5 +3842,79 @@ mod tests {
             metrics.body_rect.right(),
             metrics.modal_rect.right()
         );
+    }
+
+    #[test]
+    fn action_buttons_use_medium_font_squircle_surfaces_and_disabled_distinction() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let medium_family = egui::FontFamily::Name(crate::theme::UI_MEDIUM_FONT_FAMILY.into());
+        let mut rects = [egui::Rect::NOTHING; 6];
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                rects[0] = primary_action_button(ui, "Save", true, &t).rect;
+                rects[1] = primary_action_button(ui, "Save Off", false, &t).rect;
+                rects[2] = secondary_action_button(ui, "Cancel", true, &t).rect;
+                rects[3] = secondary_action_button(ui, "Cancel Off", false, &t).rect;
+                rects[4] = danger_action_button(ui, "Delete", true, &t).rect;
+                rects[5] =
+                    step_action_button(ui, "Next", Icon::NextPage, true, true, true, &t).rect;
+            },
+        );
+        let mut fills = Vec::new();
+        let mut medium_labels = Vec::new();
+        fn visit(
+            shape: &egui::Shape,
+            medium_family: &egui::FontFamily,
+            fills: &mut Vec<Color32>,
+            medium_labels: &mut Vec<String>,
+        ) {
+            match shape {
+                egui::Shape::Path(p) if p.closed => fills.push(p.fill),
+                egui::Shape::Text(txt) => {
+                    if txt.galley.job.sections[0].format.font_id.family == *medium_family {
+                        medium_labels.push(txt.galley.text().to_owned());
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, medium_family, fills, medium_labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            visit(&cs.shape, &medium_family, &mut fills, &mut medium_labels);
+        }
+        out.drop_without_applying_deltas();
+
+        for r in rects {
+            assert!(
+                (r.height() - ACTION_BUTTON_HEIGHT).abs() < 0.01,
+                "expected {ACTION_BUTTON_HEIGHT}px height, got {}",
+                r.height()
+            );
+        }
+        assert!(fills.contains(&t.primary_btn_bg));
+        assert!(fills.contains(&t.primary_btn_disabled_bg()));
+        assert!(fills.contains(&t.secondary_btn_bg()));
+        assert!(fills.contains(&t.secondary_btn_disabled_bg()));
+        assert!(fills.contains(&t.danger_bg));
+        for lbl in ["Save", "Save Off", "Cancel", "Cancel Off", "Delete", "Next"] {
+            assert!(
+                medium_labels.iter().any(|s| s == lbl),
+                "expected Medium font on button label {lbl:?}, got {medium_labels:?}"
+            );
+        }
     }
 }

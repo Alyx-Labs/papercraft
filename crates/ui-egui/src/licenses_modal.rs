@@ -46,7 +46,7 @@ const MATH_CREDITS: &[CreditRow] = &[
 
 const GRAPHICS_FONT_CREDITS: &[CreditRow] = &[
     CreditRow {
-        name: "Roboto (Regular, Bold, Italic, BoldItalic)",
+        name: "Roboto (Regular, Medium, Bold, Italic, BoldItalic)",
         license: "Apache-2.0",
         summary: "Bundled document and UI sans-serif family (Google / Roboto Authors).",
     },

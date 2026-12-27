@@ -62,6 +62,7 @@ use papercraft_raster::Surface;
 use std::sync::OnceLock;
 
 pub const ROBOTO_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
+pub const ROBOTO_MEDIUM_TTF: &[u8] = include_bytes!("../assets/fonts/Roboto-Medium.ttf");
 pub const ROBOTO_BOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Roboto-Bold.ttf");
 pub const ROBOTO_ITALIC_TTF: &[u8] = include_bytes!("../assets/fonts/Roboto-Italic.ttf");
 pub const ROBOTO_BOLD_ITALIC_TTF: &[u8] = include_bytes!("../assets/fonts/Roboto-BoldItalic.ttf");

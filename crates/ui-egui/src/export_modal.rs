@@ -1087,23 +1087,80 @@ pub(crate) fn draw_scope_pill(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if !enabled {
+    let fg_rest = if !enabled {
         t.text_muted.gamma_multiply(0.55)
     } else if selected {
         t.accent
     } else {
         t.text_muted
     };
-    let btn = egui::Button::new(RichText::new(label).size(11.0).color(text_color))
-        .fill(if selected {
-            t.accent_soft
+    let med_galley = crate::theme::layout_button_label(ui.painter(), label, 12.5, fg_rest);
+    let reg_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        crate::theme::ui_regular_font(12.5),
+        fg_rest,
+    );
+    let width = (med_galley.size().x + 20.0).ceil();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    if ui.is_rect_visible(rect) {
+        let hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            resp.id.with("hov"),
+            enabled && resp.hovered() && !selected,
+        );
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            enabled && resp.is_pointer_button_down_on(),
+        );
+        let draw_rect = rect.shrink(0.35 * press_t);
+        if selected {
+            let rim = if t.is_dark {
+                egui::Color32::from_white_alpha(18)
+            } else {
+                t.surface_rim().gamma_multiply(0.55)
+            };
+            crate::squircle::paint_squircle_surface(
+                ui.painter(),
+                draw_rect,
+                crate::squircle::SquircleSurface {
+                    fill: t.segmented_pill_bg(),
+                    stroke: Stroke::new(0.75, rim),
+                    corner_radius: 8,
+                    shadow: Some(t.segmented_pill_shadow(1.0 - press_t * 0.7)),
+                },
+            );
+        } else if hover_t > 0.02 || press_t > 0.02 {
+            let intensity = (hover_t + press_t * 0.45).clamp(0.0, 1.0);
+            let hov_fill = if t.is_dark {
+                egui::Color32::from_white_alpha((14.0 * intensity).round() as u8)
+            } else {
+                egui::Color32::from_black_alpha((10.0 * intensity).round() as u8)
+            };
+            crate::squircle::paint_squircle_filled(ui.painter(), draw_rect, 8.0, hov_fill);
+        }
+        let fg = if !enabled {
+            t.text_muted.gamma_multiply(0.55)
+        } else if selected {
+            t.accent
         } else {
-            egui::Color32::TRANSPARENT
-        })
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(5))
-        .min_size(Vec2::new(0.0, 24.0));
-    ui.add_enabled(enabled, btn).on_hover_cursor(if enabled {
+            crate::motion::lerp_color(t.text_muted, t.text, hover_t)
+        };
+        let active_galley = if selected { med_galley } else { reg_galley };
+        let text_pos = egui::emath::GuiRounding::round_ui(egui::pos2(
+            draw_rect.center().x - active_galley.size().x * 0.5,
+            draw_rect.center().y - active_galley.size().y * 0.5,
+        ));
+        ui.painter()
+            .galley_with_override_text_color(text_pos, active_galley, fg);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    resp.on_hover_cursor(if enabled {
         egui::CursorIcon::PointingHand
     } else {
         egui::CursorIcon::Default
@@ -1120,11 +1177,11 @@ fn draw_page_scope_pills(
     t: &Tokens,
 ) {
     let multi_page = page_count > 1;
-    egui::Frame::NONE
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(7.0)
-        .inner_margin(Margin::same(4))
+    crate::squircle::SquircleFrame::new()
+        .fill(t.segmented_track_bg())
+        .stroke(Stroke::NONE)
+        .corner_radius(10)
+        .inner_margin(Margin::same(3))
         .show(ui, |ui| {
             let draw_pills = |ui: &mut egui::Ui, app: &mut PaperCraftApp| {
                 let all_label = format!("All ({page_count})");

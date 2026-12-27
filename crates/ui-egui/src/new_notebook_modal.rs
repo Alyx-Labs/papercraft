@@ -1421,20 +1421,59 @@ fn draw_organization_controls(
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for suggestion in &unused_suggestions {
                 let sug_color = app.session.prefs.tag_color(suggestion);
-                let sug_border =
-                    sug_color.map_or(t.border, |c| folder_visual_colors(Some(c), t).icon);
-                let resp = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(format!("+#{suggestion}"))
-                                .size(10.0)
-                                .color(t.text_muted),
-                        )
-                        .fill(t.field_bg)
-                        .stroke(Stroke::new(1.0, sug_border))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(vec2(0.0, 20.0)),
+                let sug_border = sug_color.map_or_else(
+                    || t.control_border(),
+                    |c| folder_visual_colors(Some(c), t).icon,
+                );
+                let chip_label = format!("+#{suggestion}");
+                let galley = crate::theme::layout_button_label(
+                    ui.painter(),
+                    &chip_label,
+                    11.5,
+                    t.text_muted,
+                );
+                let chip_w = (galley.size().x + 16.0).ceil();
+                let (chip_rect, resp) = ui.allocate_exact_size(vec2(chip_w, 24.0), Sense::click());
+                if ui.is_rect_visible(chip_rect) {
+                    let hov_t =
+                        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                    let press_t = crate::motion::press_factor(
+                        ui.ctx(),
+                        resp.id.with("prs"),
+                        resp.is_pointer_button_down_on(),
+                    );
+                    let fill = crate::motion::lerp_color(
+                        t.secondary_btn_bg(),
+                        t.secondary_btn_hover_bg(),
+                        hov_t,
+                    );
+                    let fg = crate::motion::lerp_color(t.text_muted, t.text, hov_t);
+                    let border = crate::motion::lerp_color(
+                        sug_border,
+                        t.accent,
+                        if sug_color.is_some() {
+                            hov_t * 0.35
+                        } else {
+                            hov_t * 0.6
+                        },
+                    );
+                    let draw_rect = chip_rect.shrink(0.35 * press_t);
+                    crate::squircle::paint_squircle(
+                        ui.painter(),
+                        draw_rect,
+                        8.0,
+                        fill,
+                        Stroke::new(1.0, border),
+                    );
+                    let text_pos = pos2(
+                        draw_rect.center().x - galley.size().x * 0.5,
+                        draw_rect.center().y - galley.size().y * 0.5,
                     )
+                    .round_ui();
+                    ui.painter()
+                        .galley_with_override_text_color(text_pos, galley, fg);
+                }
+                let resp = resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Click to add existing library tag");
                 if resp.clicked() {
@@ -1700,7 +1739,7 @@ fn draw_right_top_bar(
     top_rect: Rect,
     t: &Tokens,
 ) -> (bool, Rect) {
-    let inner = top_rect.shrink2(vec2(EDGE_PAD, EDGE_PAD));
+    let inner = top_rect.shrink2(vec2(EDGE_PAD, 12.0));
     let tight_bar = inner.width() < 550.0;
     let combo_w = if inner.width() < 440.0 {
         96.0
@@ -3003,7 +3042,7 @@ fn draw_footer_bar(
     desktop_wide: bool,
     t: &Tokens,
 ) -> (bool, bool, bool, Rect) {
-    let inner = footer_box.shrink2(vec2(EDGE_PAD, EDGE_PAD));
+    let inner = footer_box.shrink2(vec2(EDGE_PAD, 11.0));
     let mut cancel_clicked = false;
     let mut primary_clicked = false;
     let mut add_page_clicked = false;

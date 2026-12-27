@@ -684,10 +684,15 @@ fn draw_settings_header_button(
             resp.id.with("hov"),
             enabled && resp.hovered() && !active,
         );
-        let (fill, stroke_c, stroke_w, icon_c) = if !enabled {
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            enabled && resp.is_pointer_button_down_on(),
+        );
+        let (mut fill, stroke_c, stroke_w, icon_c) = if !enabled {
             (
-                t.toolbar_bg.gamma_multiply(0.75),
-                t.border.gamma_multiply(0.6),
+                t.secondary_btn_disabled_bg(),
+                t.hairline(),
                 1.0,
                 t.text_muted.gamma_multiply(0.55),
             )
@@ -695,15 +700,41 @@ fn draw_settings_header_button(
             (t.accent_soft, t.accent, 1.5, t.accent)
         } else {
             (
-                crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.35), hover_t),
-                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.6), hover_t),
+                crate::motion::lerp_color(
+                    t.secondary_btn_bg(),
+                    t.secondary_btn_hover_bg(),
+                    hover_t,
+                ),
+                crate::motion::lerp_color(
+                    t.control_border(),
+                    t.accent.gamma_multiply(0.6),
+                    hover_t,
+                ),
                 1.0,
                 t.accent_icon_fg(),
             )
         };
+        if press_t > 0.001 {
+            fill = crate::motion::lerp_color(fill, t.text.gamma_multiply(0.09), press_t * 0.42);
+        }
+        let draw_rect = rect.shrink(0.45 * press_t);
+        let elev_scale = if enabled && !active {
+            (1.0 - press_t * 0.85).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let p = ui.painter();
-        paint_squircle(p, rect, 10.0, fill, egui::Stroke::new(stroke_w, stroke_c));
-        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(15.5, 15.5));
+        crate::squircle::paint_squircle_surface(
+            p,
+            draw_rect,
+            crate::squircle::SquircleSurface {
+                fill,
+                stroke: egui::Stroke::new(stroke_w, stroke_c),
+                corner_radius: 10,
+                shadow: (elev_scale > 0.02).then(|| t.button_shadow(elev_scale)),
+            },
+        );
+        let icon_rect = egui::Rect::from_center_size(draw_rect.center(), egui::vec2(15.5, 15.5));
         paint_icon(p, icon_rect, Icon::Settings, icon_c);
     }
     if enabled {
@@ -770,28 +801,44 @@ fn draw_blueprint_mode_button(
     if ui.is_rect_visible(rect) {
         let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
         let active_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("act"), active);
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            resp.is_pointer_button_down_on(),
+        );
         let blue = t.blueprint_blue();
         let off_fill =
-            crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.35), hover_t);
+            crate::motion::lerp_color(t.secondary_btn_bg(), t.secondary_btn_hover_bg(), hover_t);
         let on_tint = if t.is_dark { 0.14 } else { 0.10 };
         let on_base = crate::motion::lerp_color(t.field_bg, blue, on_tint);
         let on_fill =
             crate::motion::lerp_color(on_base, blue, hover_t * if t.is_dark { 0.08 } else { 0.06 });
-        let fill = crate::motion::lerp_color(off_fill, on_fill, active_t);
+        let mut fill = crate::motion::lerp_color(off_fill, on_fill, active_t);
+        if press_t > 0.001 {
+            fill = crate::motion::lerp_color(fill, t.text.gamma_multiply(0.09), press_t * 0.42);
+        }
 
-        let off_border =
-            crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t);
+        let off_border = crate::motion::lerp_color(
+            t.control_border(),
+            t.text_muted.gamma_multiply(0.6),
+            hover_t,
+        );
         let border = crate::motion::lerp_color(off_border, blue, active_t);
         let stroke_w = crate::motion::lerp_f32(1.0, 1.5, active_t);
+        let draw_rect = rect.shrink(0.45 * press_t);
+        let elev_scale = (1.0 - active_t) * (1.0 - press_t * 0.85);
 
-        paint_squircle(
+        crate::squircle::paint_squircle_surface(
             ui.painter(),
-            rect,
-            11.0,
-            fill,
-            egui::Stroke::new(stroke_w, border),
+            draw_rect,
+            crate::squircle::SquircleSurface {
+                fill,
+                stroke: egui::Stroke::new(stroke_w, border),
+                corner_radius: 11,
+                shadow: (elev_scale > 0.02).then(|| t.button_shadow(elev_scale)),
+            },
         );
-        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0));
+        let icon_rect = egui::Rect::from_center_size(draw_rect.center(), egui::vec2(16.0, 16.0));
         paint_icon(ui.painter(), icon_rect, Icon::Blueprint, blue);
     }
     let tip = if active {
@@ -810,8 +857,8 @@ fn draw_pages_header_controls_row(
     t: &Tokens,
 ) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
     let avail_w = ui.available_width();
-    let select_w = 32.0_f32;
-    let blueprint_w = 32.0_f32;
+    let select_w = 34.0_f32;
+    let blueprint_w = 34.0_f32;
     let gap = 6.0_f32;
     let switch_w = (avail_w - select_w - blueprint_w - gap * 2.0).max(64.0);
     let mut all_tab_rect = egui::Rect::NOTHING;
@@ -820,7 +867,7 @@ fn draw_pages_header_controls_row(
     let mut blueprint_btn_rect = egui::Rect::NOTHING;
 
     ui.horizontal(|ui| {
-        ui.set_height(32.0);
+        ui.set_height(34.0);
         ui.spacing_mut().item_spacing.x = gap;
 
         let bm_count_str = bookmark_count.to_string();
@@ -4593,12 +4640,27 @@ fn paint_split_add_button_visuals(
     if editable {
         let main_hov =
             crate::motion::hover_factor(ui.ctx(), main_resp.id.with("hov"), main_resp.hovered());
+        let main_prs = crate::motion::press_factor(
+            ui.ctx(),
+            main_resp.id.with("prs"),
+            main_resp.is_pointer_button_down_on(),
+        );
         let menu_hov = crate::motion::hover_factor(
             ui.ctx(),
             menu_resp.id.with("hov"),
             menu_resp.hovered() && !menu_open,
         );
-        let base_main = crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, main_hov);
+        let menu_prs = crate::motion::press_factor(
+            ui.ctx(),
+            menu_resp.id.with("prs"),
+            menu_resp.is_pointer_button_down_on(),
+        );
+        let press_tint = Color32::from_black_alpha(if t.is_dark { 60 } else { 44 });
+        let mut base_main =
+            crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, main_hov);
+        if main_prs > 0.001 {
+            base_main = crate::motion::lerp_color(base_main, press_tint, main_prs * 0.45);
+        }
         let (main_fill, _, main_fg) = crate::motion::lerp_reject_colors(
             base_main,
             Color32::TRANSPARENT,
@@ -4606,20 +4668,43 @@ fn paint_split_add_button_visuals(
             t,
             reject_t,
         );
-        let menu_fill = if menu_open {
+        let mut menu_fill = if menu_open {
             t.primary_btn_hover
         } else {
             crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, menu_hov)
         };
-        paint_squircle_filled(p, union_rect, 11.0, main_fill);
+        if menu_prs > 0.001 {
+            menu_fill = crate::motion::lerp_color(menu_fill, press_tint, menu_prs * 0.45);
+        }
+        let any_prs = main_prs.max(menu_prs);
+        let draw_union = union_rect.shrink(0.45 * any_prs);
+        let elev_scale = (1.0 - any_prs * 0.85).clamp(0.0, 1.0);
+        let rim = if reject_t <= 0.001 {
+            egui::Stroke::new(0.75, t.button_inner_rim(true))
+        } else {
+            egui::Stroke::NONE
+        };
+        crate::squircle::paint_squircle_surface(
+            p,
+            draw_union,
+            crate::squircle::SquircleSurface {
+                fill: main_fill,
+                stroke: rim,
+                corner_radius: 11,
+                shadow: (elev_scale > 0.02).then(|| t.primary_button_shadow(elev_scale)),
+            },
+        );
         if menu_fill != main_fill {
-            let menu_p = p.with_clip_rect(paint_menu);
-            paint_squircle_filled(&menu_p, union_rect, 11.0, menu_fill);
+            let menu_p = p.with_clip_rect(paint_menu.intersect(draw_union));
+            paint_squircle_filled(&menu_p, draw_union, 11.0, menu_fill);
+            if reject_t <= 0.001 {
+                crate::squircle::paint_squircle_stroke(&menu_p, draw_union, 11.0, rim);
+            }
         }
         p.line_segment(
             [
-                egui::pos2(paint_main.right(), paint_main.top() + 7.0),
-                egui::pos2(paint_main.right(), paint_main.bottom() - 7.0),
+                egui::pos2(paint_main.right(), draw_union.top() + 7.0),
+                egui::pos2(paint_main.right(), draw_union.bottom() - 7.0),
             ],
             egui::Stroke::new(1.0, t.primary_btn_fg.gamma_multiply(0.28)),
         );
@@ -4635,8 +4720,8 @@ fn paint_split_add_button_visuals(
             t.primary_btn_fg,
         );
     } else {
-        let fill = t.toolbar_bg.gamma_multiply(0.75);
-        let stroke = egui::Stroke::new(1.0, t.border.gamma_multiply(0.6));
+        let fill = t.secondary_btn_disabled_bg();
+        let stroke = egui::Stroke::new(1.0, t.hairline());
         let fg = t.icon_fg_muted.gamma_multiply(0.55);
         paint_squircle(p, union_rect, 11.0, fill, stroke);
         p.line_segment(

@@ -6329,6 +6329,12 @@ impl PaperCraftApp {
             )),
         );
         fonts.font_data.insert(
+            "roboto_medium".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(
+                papercraft_engine::ROBOTO_MEDIUM_TTF,
+            )),
+        );
+        fonts.font_data.insert(
             "roboto_bold".to_owned(),
             std::sync::Arc::new(egui::FontData::from_static(
                 papercraft_engine::ROBOTO_BOLD_TTF,
@@ -6369,6 +6375,7 @@ impl PaperCraftApp {
         );
         for (name, primary) in [
             ("RichSansRegular", "roboto_regular"),
+            ("RichSansMedium", "roboto_medium"),
             ("RichSansBold", "roboto_bold"),
             ("RichSansItalic", "roboto_italic"),
             ("RichSansBoldItalic", "roboto_bold_italic"),
@@ -9990,6 +9997,14 @@ mod tests {
             .expect("proportional family registered");
         assert_eq!(prop.first().map(String::as_str), Some("roboto_regular"));
         assert!(prop.iter().any(|name| name == "NotoColorEmoji"));
+        let medium = definitions
+            .families
+            .get(&egui::FontFamily::Name(
+                crate::theme::UI_MEDIUM_FONT_FAMILY.into(),
+            ))
+            .expect("medium UI family registered");
+        assert_eq!(medium.first().map(String::as_str), Some("roboto_medium"));
+        assert!(medium.iter().any(|name| name == "NotoColorEmoji"));
         let bold = definitions
             .families
             .get(&egui::FontFamily::Name(
@@ -13655,9 +13670,10 @@ mod tests {
 
         // Open canvas multiline editor in the center of the page (below any floating tray and with
         // release notice dismissed) to verify tap-while-focused reopens keyboard when ime_bottom == 0.
-        let _ = app
-            .session
-            .execute("profile.completeFirstAccess", &json!({ "nickname": "Tester" }));
+        let _ = app.session.execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "Tester" }),
+        );
         let _ = app
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
@@ -13731,9 +13747,10 @@ mod tests {
             ..PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(session, hooks);
-        let _ = app
-            .session
-            .execute("profile.completeFirstAccess", &json!({ "nickname": "Tester" }));
+        let _ = app.session.execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "Tester" }),
+        );
         let _ = app
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
@@ -13840,9 +13857,10 @@ mod tests {
             ..PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(session, hooks);
-        let _ = app
-            .session
-            .execute("profile.completeFirstAccess", &json!({ "nickname": "Tester" }));
+        let _ = app.session.execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "Tester" }),
+        );
         let _ = app
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));

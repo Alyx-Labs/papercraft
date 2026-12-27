@@ -2185,57 +2185,93 @@ fn draw_danger_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(11.8);
     let fg = if !enabled {
         t.text_muted.gamma_multiply(0.55)
     } else {
         t.danger_fg
     };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let icon_w = if icon.is_some() { 14.0 + 5.0 } else { 0.0 };
-    let width = (10.0 + icon_w + galley.size().x + 10.0).max(28.0);
+    let galley = crate::theme::layout_button_label(ui.painter(), label, 12.5, fg);
+    let icon_w = if icon.is_some() { 14.5 + 5.5 } else { 0.0 };
+    let width = (12.0 + icon_w + galley.size().x + 12.0).max(30.0);
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), sense);
     if ui.is_rect_visible(rect) {
         let hov_t = if enabled {
             crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered())
         } else {
             0.0
         };
-        let fill = if !enabled {
-            t.toolbar_bg
+        let press_t = if enabled {
+            crate::motion::press_factor(
+                ui.ctx(),
+                resp.id.with("prs"),
+                resp.is_pointer_button_down_on(),
+            )
+        } else {
+            0.0
+        };
+        let mut fill = if !enabled {
+            t.secondary_btn_disabled_bg()
         } else if filled {
             crate::motion::lerp_color(t.danger_bg, t.danger_border.gamma_multiply(0.45), hov_t)
         } else {
-            crate::motion::lerp_color(t.panel_bg, t.danger_bg, hov_t)
+            crate::motion::lerp_color(t.secondary_btn_bg(), t.danger_bg, hov_t)
         };
+        if press_t > 0.001 {
+            fill =
+                crate::motion::lerp_color(fill, t.danger_fg.gamma_multiply(0.18), press_t * 0.45);
+        }
         let border = if !enabled {
-            t.border
+            t.hairline()
         } else if filled || hov_t > 0.05 {
             t.danger_border
         } else {
-            t.border
+            t.control_border()
+        };
+        let draw_rect = rect.shrink(0.45 * press_t);
+        let elev_scale = if enabled {
+            (1.0 - press_t * 0.85).clamp(0.0, 1.0)
+        } else {
+            0.0
         };
         let p = ui.painter();
-        crate::squircle::paint_squircle(p, rect, 10.0, fill, Stroke::new(1.0, border));
-        let mut cursor_x = rect.left() + 10.0;
+        crate::squircle::paint_squircle_surface(
+            p,
+            draw_rect,
+            crate::squircle::SquircleSurface {
+                fill,
+                stroke: Stroke::new(1.0, border),
+                corner_radius: 9,
+                shadow: (elev_scale > 0.02).then(|| t.button_shadow(elev_scale)),
+            },
+        );
+        let mut cursor_x = draw_rect.left() + 12.0;
         if let Some(ic) = icon {
-            let ic_rect =
-                Rect::from_center_size(pos2(cursor_x + 7.0, rect.center().y), Vec2::splat(14.0));
+            let ic_rect = Rect::from_center_size(
+                pos2(cursor_x + 7.25, draw_rect.center().y),
+                Vec2::splat(14.5),
+            );
             paint_icon(p, ic_rect, ic, fg);
-            cursor_x += 19.0;
+            cursor_x += 20.0;
         }
-        p.galley(
-            pos2(cursor_x, rect.center().y - galley.size().y * 0.5),
+        p.galley_with_override_text_color(
+            egui::emath::GuiRounding::round_ui(pos2(
+                cursor_x,
+                draw_rect.center().y - galley.size().y * 0.5,
+            )),
             galley,
             fg,
         );
     }
-    resp
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 fn flush_pending_color_persist(app: &mut PaperCraftApp) {

@@ -8550,8 +8550,9 @@ fn apply_infinite_theme_updates(
         infinite.background_color = None;
     }
     if let Some(c) = colors.background {
-        infinite.background_color =
-            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+        infinite.background_color = Some(
+            papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c),
+        );
     }
     if p.clear_infinite_icon_color == Some(true) {
         infinite.icon_color = None;

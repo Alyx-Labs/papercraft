@@ -395,11 +395,9 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                     };
                     ui.add_space(12.0);
                 });
-                app.view
-                    .first_access_scroll_widget_ids
-                    .extend(crate::scrollbar::vertical_scroll_passive_ids(
-                        home_scroll_out.id,
-                    ));
+                app.view.first_access_scroll_widget_ids.extend(
+                    crate::scrollbar::vertical_scroll_passive_ids(home_scroll_out.id),
+                );
                 let rail_right = outer_rect.right();
                 let rail_top = home_scroll_out.inner_rect.top() + 4.0;
                 let mut rail_bottom = (outer_rect.bottom() - 8.0).max(rail_top + 4.0);
@@ -2664,9 +2662,11 @@ fn draw_notebook_list_row(
     let text_right = if compact_list {
         more_rect.left() - 8.0
     } else {
+        let open_g = crate::theme::layout_button_label(ui.painter(), "Open", 12.5, t.accent);
+        let open_w = (open_g.size().x + 24.0).ceil().max(60.0);
         let open_rect = Rect::from_center_size(
-            pos2(more_rect.left() - 8.0 - 25.0, rect.center().y),
-            Vec2::new(50.0, 26.0),
+            pos2(more_rect.left() - 8.0 - open_w * 0.5, rect.center().y),
+            Vec2::new(open_w, 30.0),
         );
         let open_id = ui.make_persistent_id(("papercraft_home_list_open_btn", idx));
         let open_resp = ui
@@ -2674,19 +2674,41 @@ fn draw_notebook_list_row(
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if ui.is_rect_visible(open_rect) {
             let p = ui.painter();
-            let pill_fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
-            let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
-            p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
-            let open_g = p.layout_no_wrap(
-                "Open".to_string(),
-                egui::FontId::proportional(11.5),
-                pill_fg,
+            let btn_hov =
+                crate::motion::hover_factor(ui.ctx(), open_id.with("hov"), open_resp.hovered());
+            let btn_prs = crate::motion::press_factor(
+                ui.ctx(),
+                open_id.with("prs"),
+                open_resp.is_pointer_button_down_on(),
             );
-            p.galley(
-                pos2(
-                    open_rect.center().x - open_g.size().x * 0.5,
-                    open_rect.center().y - open_g.size().y * 0.5,
-                ),
+            let active_t = hover_t.max(btn_hov);
+            let mut pill_fill =
+                crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, active_t);
+            if btn_prs > 0.001 {
+                pill_fill = crate::motion::lerp_color(
+                    pill_fill,
+                    Color32::from_black_alpha(if t.is_dark { 60 } else { 44 }),
+                    btn_prs * 0.45,
+                );
+            }
+            let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, active_t);
+            let draw_rect = open_rect.shrink(0.45 * btn_prs);
+            let elev_scale = active_t * (1.0 - btn_prs * 0.85);
+            crate::squircle::paint_squircle_surface(
+                p,
+                draw_rect,
+                crate::squircle::SquircleSurface {
+                    fill: pill_fill,
+                    stroke: Stroke::NONE,
+                    corner_radius: 9,
+                    shadow: (elev_scale > 0.02).then(|| t.primary_button_shadow(elev_scale)),
+                },
+            );
+            p.galley_with_override_text_color(
+                egui::emath::GuiRounding::round_ui(pos2(
+                    draw_rect.center().x - open_g.size().x * 0.5,
+                    draw_rect.center().y - open_g.size().y * 0.5,
+                )),
                 open_g,
                 pill_fg,
             );
@@ -3097,15 +3119,11 @@ fn draw_trash_list_row(
     let text_right = if compact_list {
         more_rect.left() - 8.0
     } else {
-        let restore_g = ui.painter().layout_no_wrap(
-            "Restore".to_string(),
-            egui::FontId::proportional(11.5),
-            t.accent,
-        );
-        let restore_w = (restore_g.size().x + 20.0).ceil().clamp(64.0, 92.0);
+        let restore_g = crate::theme::layout_button_label(ui.painter(), "Restore", 12.5, t.accent);
+        let restore_w = (restore_g.size().x + 24.0).ceil().clamp(74.0, 108.0);
         let restore_rect = Rect::from_center_size(
             pos2(more_rect.left() - 8.0 - restore_w * 0.5, rect.center().y),
-            Vec2::new(restore_w, 26.0),
+            Vec2::new(restore_w, 30.0),
         );
         let restore_id = ui.make_persistent_id(("papercraft_home_trash_list_restore_btn", idx));
         let restore_resp = ui
@@ -3114,20 +3132,45 @@ fn draw_trash_list_row(
             .on_hover_text("Restore this notebook to your library");
         if ui.is_rect_visible(restore_rect) {
             let p = ui.painter();
-            let pill_fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
-            let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
-            p.rect_filled(restore_rect, CornerRadius::same(7), pill_fill);
-            let text_g = p.layout_no_wrap(
-                "Restore".to_string(),
-                egui::FontId::proportional(11.5),
-                pill_fg,
+            let btn_hov = crate::motion::hover_factor(
+                ui.ctx(),
+                restore_id.with("hov"),
+                restore_resp.hovered(),
             );
-            p.galley(
-                pos2(
-                    restore_rect.center().x - text_g.size().x * 0.5,
-                    restore_rect.center().y - text_g.size().y * 0.5,
-                ),
-                text_g,
+            let btn_prs = crate::motion::press_factor(
+                ui.ctx(),
+                restore_id.with("prs"),
+                restore_resp.is_pointer_button_down_on(),
+            );
+            let active_t = hover_t.max(btn_hov);
+            let mut pill_fill =
+                crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, active_t);
+            if btn_prs > 0.001 {
+                pill_fill = crate::motion::lerp_color(
+                    pill_fill,
+                    Color32::from_black_alpha(if t.is_dark { 60 } else { 44 }),
+                    btn_prs * 0.45,
+                );
+            }
+            let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, active_t);
+            let draw_rect = restore_rect.shrink(0.45 * btn_prs);
+            let elev_scale = active_t * (1.0 - btn_prs * 0.85);
+            crate::squircle::paint_squircle_surface(
+                p,
+                draw_rect,
+                crate::squircle::SquircleSurface {
+                    fill: pill_fill,
+                    stroke: Stroke::NONE,
+                    corner_radius: 9,
+                    shadow: (elev_scale > 0.02).then(|| t.primary_button_shadow(elev_scale)),
+                },
+            );
+            p.galley_with_override_text_color(
+                egui::emath::GuiRounding::round_ui(pos2(
+                    draw_rect.center().x - restore_g.size().x * 0.5,
+                    draw_rect.center().y - restore_g.size().y * 0.5,
+                )),
+                restore_g,
                 pill_fg,
             );
         }
@@ -7773,9 +7816,10 @@ mod tests {
             !local_text.contains("Local · Personal"),
             "home sync button should be icon-only without pill text:\n{local_text}"
         );
+        let expected_local_dot = if t.is_dark { t.accent } else { t.header_fg };
         assert!(
-            local_dots.contains(&egui::Color32::from_rgb(0x82, 0xCA, 0xF2)),
-            "expected blue local status dot on header profile button, got {local_dots:?}"
+            local_dots.contains(&expected_local_dot),
+            "expected local status dot ({expected_local_dot:?}) on header profile button, got {local_dots:?}"
         );
         for forbidden in [
             "On device",

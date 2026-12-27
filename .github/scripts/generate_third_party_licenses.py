@@ -418,7 +418,7 @@ def render_third_party_licenses(
             "",
             "| Asset | Path / Crate | Author / Copyright Holder | License | Notes |",
             "|---|---|---|---|---|",
-            "| **Roboto** (`Regular`, `Bold`, `Italic`, `BoldItalic`) | `crates/compose/assets/fonts/Roboto-*.ttf` | Google / Roboto Authors | `Apache-2.0` | Notice: [`crates/compose/assets/fonts/LICENSE`](crates/compose/assets/fonts/LICENSE) |",
+            "| **Roboto** (`Regular`, `Medium`, `Bold`, `Italic`, `BoldItalic`) | `crates/compose/assets/fonts/Roboto-*.ttf` | Google / Roboto Authors | `Apache-2.0` | Notice: [`crates/compose/assets/fonts/LICENSE`](crates/compose/assets/fonts/LICENSE) |",
             "| **Bricolage Grotesque** (`Bold`) | `crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf` | Copyright 2022 The Bricolage Grotesque Project Authors | `OFL-1.1` | Notice: [`crates/ui-egui/assets/fonts/OFL.txt`](crates/ui-egui/assets/fonts/OFL.txt) |",
             "| **Lucide Icons** (`lucide-static` v1.72.0) | `crates/ui-egui/assets/icons/lucide/*.svg` | Copyright (c) 2026 Lucide Icons and Contributors | `ISC` | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE), [`docs/ICONOGRAPHY.md`](docs/ICONOGRAPHY.md) |",
             "| **Feather**-derived icons in Lucide | Listed in `crates/ui-egui/assets/icons/lucide/LICENSE` | Copyright (c) 2013–present Cole Bemis | `MIT` | Included in [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE) |",

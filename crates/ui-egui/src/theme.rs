@@ -333,6 +333,101 @@ impl Tokens {
         }
     }
 
+    /// Elevated resting surface fill for tactile secondary and surface-backed buttons.
+    #[inline]
+    #[must_use]
+    pub fn secondary_btn_bg(&self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.field_bg, self.border, 0.18)
+        } else {
+            crate::motion::lerp_color(self.field_bg, self.panel_bg, 0.35)
+        }
+    }
+
+    /// Hover surface fill for tactile secondary and surface-backed buttons.
+    #[inline]
+    #[must_use]
+    pub fn secondary_btn_hover_bg(&self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.field_bg, self.border, 0.44)
+        } else {
+            crate::motion::lerp_color(self.field_bg, self.toolbar_bg, 0.88)
+        }
+    }
+
+    /// Quiet recessed fill for disabled secondary and surface-backed buttons.
+    #[inline]
+    #[must_use]
+    pub fn secondary_btn_disabled_bg(&self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.panel_bg, self.toolbar_bg, 0.45)
+        } else {
+            crate::motion::lerp_color(self.panel_bg, self.toolbar_bg, 0.65)
+        }
+    }
+
+    /// Quiet muted fill for disabled primary CTA buttons.
+    #[inline]
+    #[must_use]
+    pub fn primary_btn_disabled_bg(&self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.toolbar_bg, self.border, 0.28)
+        } else {
+            crate::motion::lerp_color(self.toolbar_bg, self.border, 0.42)
+        }
+    }
+
+    /// Subtle ambient contact shadow giving surface-backed buttons crisp tactile lift.
+    #[inline]
+    #[must_use]
+    pub fn button_shadow(&self, alpha_scale: f32) -> egui::Shadow {
+        let base = if self.is_dark { 54.0 } else { 20.0 };
+        let alpha = (base * crate::motion::clamp01(alpha_scale))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 3,
+            spread: 0,
+            color: Color32::from_black_alpha(alpha),
+        }
+    }
+
+    /// Soft elevation shadow lifting primary CTA buttons cleanly above cards and modals.
+    #[inline]
+    #[must_use]
+    pub fn primary_button_shadow(&self, alpha_scale: f32) -> egui::Shadow {
+        let base = if self.is_dark { 74.0 } else { 34.0 };
+        let alpha = (base * crate::motion::clamp01(alpha_scale))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 5,
+            spread: 0,
+            color: Color32::from_black_alpha(alpha),
+        }
+    }
+
+    /// Subtle top-edge highlight rim adding physical thickness to raised buttons.
+    #[inline]
+    #[must_use]
+    pub fn button_inner_rim(&self, is_primary: bool) -> Color32 {
+        if is_primary {
+            Color32::from_white_alpha(if self.is_dark { 22 } else { 38 })
+        } else {
+            Color32::from_white_alpha(if self.is_dark { 18 } else { 0 })
+        }
+    }
+
+    /// Accessible keyboard focus ring tint matching the active theme accent.
+    #[inline]
+    #[must_use]
+    pub fn focus_ring_color(&self) -> Color32 {
+        self.accent
+            .gamma_multiply(if self.is_dark { 0.78 } else { 0.68 })
+    }
+
     /// Soft, theme-harmonized scrollbar thumb color at rest (blends muted UI ink toward accent).
     #[inline]
     #[must_use]
@@ -1447,7 +1542,7 @@ pub fn apply_visuals_with_infinite(
     visuals.selection.bg_fill = t.accent_soft;
     visuals.selection.stroke = egui::Stroke::new(1.5, t.accent);
 
-    let control_radius = egui::CornerRadius::same(7);
+    let control_radius = egui::CornerRadius::same(9);
 
     visuals.widgets.noninteractive.bg_fill = t.panel_bg;
     visuals.widgets.noninteractive.weak_bg_fill = t.toolbar_bg;
@@ -1486,8 +1581,8 @@ pub fn apply_visuals_with_infinite(
     });
 }
 
-/// Renders a `ComboBox` matching PaperCraft's standard 28px control height,
-/// 7px corner radius, crisp border, and pointing-hand hover cursor.
+/// Renders a `ComboBox` matching PaperCraft's standard 30px control height,
+/// 9px corner radius, crisp border, and pointing-hand hover cursor.
 pub(crate) fn studio_combo_box<R>(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
@@ -1498,8 +1593,8 @@ pub(crate) fn studio_combo_box<R>(
     let selected_text: egui::WidgetText = selected_text.into();
     ui.scope(|ui| {
         let spacing = ui.spacing_mut();
-        spacing.interact_size.y = 28.0;
-        spacing.button_padding = egui::vec2(10.0, 4.0);
+        spacing.interact_size.y = 30.0;
+        spacing.button_padding = egui::vec2(11.0, 5.0);
         let out = egui::ComboBox::from_id_salt(id_salt)
             .selected_text(selected_text)
             .width(width)
@@ -1610,29 +1705,39 @@ pub(crate) fn brand_wordmark_job(font_size: f32, t: &Tokens) -> egui::text::Layo
     job
 }
 
-/// Registered bold sans-serif UI font family paired with `FontFamily::Proportional`.
+/// Registered medium (500) sans-serif UI font family for interactive controls and emphasis.
+pub(crate) const UI_MEDIUM_FONT_FAMILY: &str = "RichSansMedium";
+
+/// Registered bold (700) sans-serif UI font family paired with `FontFamily::Proportional`.
 pub(crate) const UI_BOLD_FONT_FAMILY: &str = "RichSansBold";
 
 const UI_FONTS_READY_KEY: &str = "papercraft_ui_fonts_ready";
 
-/// Marks `ctx` as having the bundled UI regular/bold sans-serif fonts installed.
+/// Marks `ctx` as having the bundled UI regular/medium/bold sans-serif fonts installed.
 pub(crate) fn mark_ui_fonts_ready(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(UI_FONTS_READY_KEY), true));
 }
 
-/// Ensures bundled UI regular and bold sans-serif fonts are registered in `ctx` so
-/// headings, segmented switches, and tests never silently fall back to monospace.
+/// Ensures bundled UI regular, medium, and bold sans-serif fonts are registered in `ctx` so
+/// headings, buttons, segmented switches, and tests never silently fall back to monospace.
 pub(crate) fn ensure_ui_fonts_installed(ctx: &egui::Context) {
     let ready_id = egui::Id::unique(UI_FONTS_READY_KEY);
     if ctx.data(|d| d.get_temp::<bool>(ready_id)).unwrap_or(false) {
         return;
     }
+    let medium_family = egui::FontFamily::Name(UI_MEDIUM_FONT_FAMILY.into());
     let bold_family = egui::FontFamily::Name(UI_BOLD_FONT_FAMILY.into());
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "roboto_regular".to_owned(),
         std::sync::Arc::new(egui::FontData::from_static(
             papercraft_engine::ROBOTO_REGULAR_TTF,
+        )),
+    );
+    fonts.font_data.insert(
+        "roboto_medium".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(
+            papercraft_engine::ROBOTO_MEDIUM_TTF,
         )),
     );
     fonts.font_data.insert(
@@ -1651,6 +1756,9 @@ pub(crate) fn ensure_ui_fonts_installed(ctx: &egui::Context) {
     fonts
         .families
         .insert(egui::FontFamily::Proportional, ui_prop);
+    let mut ui_medium = vec!["roboto_medium".to_owned()];
+    ui_medium.extend(base_prop_fallback.iter().cloned());
+    fonts.families.insert(medium_family, ui_medium);
     let mut ui_bold = vec!["roboto_bold".to_owned()];
     ui_bold.extend(base_prop_fallback);
     fonts.families.insert(bold_family, ui_bold);
@@ -1658,14 +1766,55 @@ pub(crate) fn ensure_ui_fonts_installed(ctx: &egui::Context) {
     mark_ui_fonts_ready(ctx);
 }
 
-/// Regular UI body/control font descriptor.
+/// Regular (400) UI body/control font descriptor.
 #[inline]
 #[must_use]
 pub(crate) fn ui_regular_font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
-/// Bold UI heading/emphasis font descriptor using the bundled bold sans face.
+/// Medium (500) UI control/emphasis font descriptor using the bundled Roboto Medium face.
+#[inline]
+#[must_use]
+pub(crate) fn ui_medium_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(UI_MEDIUM_FONT_FAMILY.into()))
+}
+
+/// Standard interactive button label font descriptor (Roboto Medium 500).
+#[inline]
+#[must_use]
+pub(crate) fn ui_button_font(size: f32) -> egui::FontId {
+    ui_medium_font(size)
+}
+
+/// Standard interactive button text format with Roboto Medium (500) and gentle +0.1 tracking.
+#[inline]
+#[must_use]
+pub(crate) fn ui_button_text_format(size: f32, color: Color32) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: ui_button_font(size),
+        color,
+        extra_letter_spacing: 0.1,
+        ..Default::default()
+    }
+}
+
+/// Lays out a single-line interactive button label using [`ui_button_text_format`].
+#[must_use]
+pub(crate) fn layout_button_label(
+    painter: &egui::Painter,
+    text: &str,
+    size: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job =
+        egui::text::LayoutJob::single_section(text.to_owned(), ui_button_text_format(size, color));
+    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_rows = 1;
+    painter.layout_job(job)
+}
+
+/// Bold (700) UI heading/title font descriptor using the bundled bold sans face.
 #[inline]
 #[must_use]
 pub(crate) fn ui_bold_font(size: f32) -> egui::FontId {
@@ -1681,8 +1830,8 @@ pub(crate) fn ui_heading(text: impl Into<String>, size: f32, color: Color32) -> 
         .color(color)
 }
 
-/// Emphasized UI label/readout text kept at regular weight to avoid heavy 700 bold
-/// on pills, badges, buttons, and table values until a Medium (500) face is bundled.
+/// Emphasized UI label/readout text using bundled Roboto Medium (500) so pills, badges,
+/// active segments, buttons, and table values stand out cleanly without heavy 700 bold.
 #[inline]
 #[must_use]
 pub(crate) fn ui_label_strong(
@@ -1691,7 +1840,7 @@ pub(crate) fn ui_label_strong(
     color: Color32,
 ) -> egui::RichText {
     egui::RichText::new(text)
-        .font(ui_regular_font(size))
+        .font(ui_medium_font(size))
         .color(color)
 }
 
@@ -2926,9 +3075,12 @@ mod tests {
     }
 
     #[test]
-    fn ui_typography_helpers_select_regular_and_bold_families() {
+    fn ui_typography_helpers_select_regular_medium_and_bold_families() {
+        let medium_family = egui::FontFamily::Name(super::UI_MEDIUM_FONT_FAMILY.into());
         let bold_family = egui::FontFamily::Name(super::UI_BOLD_FONT_FAMILY.into());
         assert_eq!(super::ui_bold_font(15.0).family, bold_family);
+        assert_eq!(super::ui_medium_font(13.0).family, medium_family);
+        assert_eq!(super::ui_button_font(13.0).family, medium_family);
         assert_eq!(
             super::ui_regular_font(12.0).family,
             egui::FontFamily::Proportional
@@ -2946,13 +3098,16 @@ mod tests {
             };
             let h = layout(super::ui_heading("Title", 15.0, Color32::WHITE));
             let s = layout(super::ui_label_strong("100%", 12.0, Color32::WHITE));
+            let btn = super::layout_button_label(ui.painter(), "Save", 13.0, Color32::WHITE);
             let r = layout(super::ui_label("Body", 12.0, Color32::WHITE));
             let sub = layout(super::ui_subtitle("Subtitle", Color32::WHITE));
             let cap = layout(super::ui_caption("Caption", Color32::WHITE));
             assert_eq!(h.job.sections[0].format.font_id.family, bold_family);
-            assert_eq!(
-                s.job.sections[0].format.font_id.family,
-                egui::FontFamily::Proportional
+            assert_eq!(s.job.sections[0].format.font_id.family, medium_family);
+            assert_eq!(btn.job.sections[0].format.font_id.family, medium_family);
+            assert!(
+                (btn.job.sections[0].format.extra_letter_spacing - 0.1).abs() < 1e-4,
+                "button labels should apply gentle +0.1 tracking"
             );
             assert_eq!(
                 r.job.sections[0].format.font_id.family,
@@ -2971,7 +3126,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_visuals_ensures_ui_sans_regular_and_bold_fonts_installed() {
+    fn apply_visuals_ensures_ui_sans_regular_medium_and_bold_fonts_installed() {
         let ctx = egui::Context::default();
         super::apply_visuals(&ctx, UiTheme::Light);
         let out = ctx.run_ui(RawInput::default(), |_| {});
@@ -2982,11 +3137,72 @@ mod tests {
             .get(&egui::FontFamily::Proportional)
             .expect("proportional family");
         assert_eq!(prop.first().map(String::as_str), Some("roboto_regular"));
+        let medium = defs
+            .families
+            .get(&egui::FontFamily::Name(super::UI_MEDIUM_FONT_FAMILY.into()))
+            .expect("medium UI family");
+        assert_eq!(medium.first().map(String::as_str), Some("roboto_medium"));
         let bold = defs
             .families
             .get(&egui::FontFamily::Name(super::UI_BOLD_FONT_FAMILY.into()))
             .expect("bold UI family");
         assert_eq!(bold.first().map(String::as_str), Some("roboto_bold"));
+    }
+
+    #[test]
+    fn button_surface_and_elevation_tokens_preserve_contrast_across_all_starter_themes() {
+        let mut cases = vec![Tokens::light(), Tokens::dark()];
+        for preset in papercraft_doc::starter_infinite_theme_presets() {
+            cases.push(Tokens::for_theme_with_infinite(
+                preset.base_theme,
+                preset.to_infinite_config(),
+            ));
+        }
+
+        for t in cases {
+            let rest = t.secondary_btn_bg();
+            let hover = t.secondary_btn_hover_bg();
+            let disabled = t.secondary_btn_disabled_bg();
+            let primary_disabled = t.primary_btn_disabled_bg();
+
+            assert!(
+                contrast_ratio(t.text, rest) >= 4.5,
+                "secondary_btn_bg contrast too low for t.text (is_dark={})",
+                t.is_dark
+            );
+            assert!(
+                contrast_ratio(t.text, hover) >= 4.5,
+                "secondary_btn_hover_bg contrast too low for t.text (is_dark={})",
+                t.is_dark
+            );
+            assert_ne!(
+                rest, hover,
+                "secondary button hover must visibly shift from rest"
+            );
+            assert_ne!(
+                rest, disabled,
+                "secondary disabled button fill must differ from enabled rest"
+            );
+            assert_ne!(
+                t.primary_btn_bg, primary_disabled,
+                "primary disabled button fill must differ from enabled primary CTA"
+            );
+
+            assert_eq!(t.button_shadow(0.0).color.a(), 0);
+            assert_eq!(t.button_shadow(-1.0).color.a(), 0);
+            assert_eq!(t.button_shadow(f32::NAN).color.a(), 0);
+            assert_eq!(t.primary_button_shadow(0.0).color.a(), 0);
+            assert_eq!(t.primary_button_shadow(f32::INFINITY).color.a(), 0);
+            assert!(t.button_shadow(1.0).color.a() > 0);
+            assert!(t.primary_button_shadow(1.0).color.a() > t.button_shadow(1.0).color.a());
+            assert!(t.primary_button_shadow(1.0).blur >= t.button_shadow(1.0).blur);
+            assert_eq!(
+                t.button_shadow(2.0).color.a(),
+                t.button_shadow(1.0).color.a()
+            );
+            assert!(t.button_inner_rim(true).a() > 0);
+            assert!(t.focus_ring_color().a() > 0);
+        }
     }
 
     #[test]

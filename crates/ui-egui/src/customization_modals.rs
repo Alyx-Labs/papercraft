@@ -1365,35 +1365,40 @@ pub(crate) fn draw_custom_templates_section(
     t: &Tokens,
 ) {
     let apply_to_new_notebook = matches!(target, TemplatePickerTarget::NewNotebook);
-    crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 6.0), 30.0, |ui| {
-        crate::theme::studio_row_label(
-            ui,
-            RichText::new("Custom Paper Templates:")
-                .size(12.5)
-                .color(t.text),
-            30.0,
-        );
-        if secondary_action_button(ui, "Save Image as Template", true, t)
-            .on_hover_text(
-                "Upload an image (PNG, JPG, WebP) to save and use as a reusable page background",
-            )
-            .clicked()
-        {
-            app.trigger_import_custom_template(crate::PendingTemplateImport::Image {
-                apply_to_page: false,
-                apply_to_new_notebook,
-            });
-        }
-        if secondary_action_button(ui, "Save PDF as Template", true, t)
-            .on_hover_text("Save page 1 of a PDF document as a reusable custom paper template")
-            .clicked()
-        {
-            app.trigger_import_custom_template(crate::PendingTemplateImport::Pdf {
-                apply_to_page: false,
-                apply_to_new_notebook,
-            });
-        }
-    });
+    crate::theme::studio_wrapped_row(
+        ui,
+        Vec2::new(6.0, 6.0),
+        crate::modal::ACTION_BUTTON_HEIGHT,
+        |ui| {
+            crate::theme::studio_row_label(
+                ui,
+                RichText::new("Custom Paper Templates:")
+                    .size(12.5)
+                    .color(t.text),
+                crate::modal::ACTION_BUTTON_HEIGHT,
+            );
+            if secondary_action_button(ui, "Save Image as Template", true, t)
+                .on_hover_text(
+                    "Upload an image (PNG, JPG, WebP) to save and use as a reusable page background",
+                )
+                .clicked()
+            {
+                app.trigger_import_custom_template(crate::PendingTemplateImport::Image {
+                    apply_to_page: false,
+                    apply_to_new_notebook,
+                });
+            }
+            if secondary_action_button(ui, "Save PDF as Template", true, t)
+                .on_hover_text("Save page 1 of a PDF document as a reusable custom paper template")
+                .clicked()
+            {
+                app.trigger_import_custom_template(crate::PendingTemplateImport::Pdf {
+                    apply_to_page: false,
+                    apply_to_new_notebook,
+                });
+            }
+        },
+    );
     if let Some(ref err) = app.view.template_import_error {
         ui.label(RichText::new(err).size(11.0).color(t.danger_fg));
     }

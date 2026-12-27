@@ -26,9 +26,9 @@ use crate::sync_worker::{
 };
 use crate::theme::Tokens;
 
-const INPUT_HEIGHT: f32 = 30.0;
+const INPUT_HEIGHT: f32 = crate::modal::ACTION_BUTTON_HEIGHT;
 const CARD_RADIUS: f32 = 10.0;
-const CONTROL_RADIUS: f32 = 7.0;
+const CONTROL_RADIUS: f32 = 9.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AuthTab {
@@ -2052,7 +2052,7 @@ fn render_quick_login_drawer(
         "Sign In"
     };
     let avail_w = ui.available_width();
-    let cancel_w = 60.0_f32;
+    let cancel_w = crate::modal::action_button_width(ui, "Cancel");
     if avail_w < 310.0 {
         let pw_resp = draw_password_input(
             ui,
@@ -2083,7 +2083,7 @@ fn render_quick_login_drawer(
     } else {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let btn_w = 78.0_f32;
+            let btn_w = crate::modal::action_button_width(ui, cta);
             let input_w = (avail_w - btn_w - cancel_w - 12.0).max(110.0);
             let pw_resp = draw_password_input(
                 ui,
@@ -2638,18 +2638,29 @@ pub(crate) fn render_auth_card_contents(
     if tab == AuthTab::SignIn {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let link = ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("Have a recovery code from the server?")
-                            .size(11.0)
-                            .color(t.accent),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .min_size(Vec2::ZERO),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let label = "Have a recovery code from the server?";
+            let galley = crate::theme::layout_button_label(ui.painter(), label, 12.0, t.accent);
+            let (rect, link) =
+                ui.allocate_exact_size(galley.size() + Vec2::new(2.0, 4.0), Sense::click());
+            if ui.is_rect_visible(rect) {
+                let hov_t =
+                    crate::motion::hover_factor(ui.ctx(), link.id.with("hov"), link.hovered());
+                let fg = crate::motion::lerp_color(t.accent, t.accent_hover, hov_t);
+                let text_pos = egui::emath::GuiRounding::round_ui(egui::pos2(
+                    rect.left() + 1.0,
+                    rect.center().y - galley.size().y * 0.5,
+                ));
+                ui.painter()
+                    .galley_with_override_text_color(text_pos, galley.clone(), fg);
+                if hov_t > 0.02 {
+                    ui.painter().hline(
+                        text_pos.x..=(text_pos.x + galley.size().x),
+                        text_pos.y + galley.size().y - 1.0,
+                        Stroke::new(1.0, fg.gamma_multiply(hov_t)),
+                    );
+                }
+            }
+            let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
             if link.clicked() {
                 let id = app.view.account.email_or_username.trim().to_string();
                 app.view.account.enter_password_reset_flow(
@@ -4991,16 +5002,7 @@ struct InactiveAccountRowOutcome {
 }
 
 fn estimate_action_button_width(ui: &egui::Ui, label: &str) -> f32 {
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(
-            label.to_string(),
-            egui::FontId::proportional(12.0),
-            Color32::WHITE,
-        )
-        .size()
-        .x;
-    text_w + ui.spacing().button_padding.x.max(8.0) * 2.0 + 4.0
+    crate::modal::action_button_width(ui, label)
 }
 
 fn draw_inactive_account_actions(
@@ -7053,70 +7055,15 @@ pub(crate) fn fixed_secondary_button_rejectable(
     explicit_id: Option<egui::Id>,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if enabled { t.text } else { t.text_muted };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(12.0),
-        text_color,
-    );
-    let size = Vec2::new(width.max(galley.size().x + 16.0), INPUT_HEIGHT);
-    let sense = if enabled || allow_reject_click {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = if let Some(id) = explicit_id {
-        let (_, space_rect) = ui.allocate_space(size);
-        (space_rect, ui.interact(space_rect, id, sense))
-    } else {
-        ui.allocate_exact_size(size, sense)
-    };
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled || allow_reject_click, label)
-    });
-    let hov_t = crate::motion::hover_factor(
-        ui.ctx(),
-        resp.id.with("hov"),
-        enabled && ui.is_enabled() && resp.hovered(),
-    );
-    let base_fill = if enabled {
-        crate::motion::lerp_color(t.toolbar_bg, t.field_bg, hov_t)
-    } else {
-        t.toolbar_bg
-    };
-    let base_border = if enabled {
-        crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hov_t * 0.65)
-    } else {
-        t.border
-    };
-    let base_fg = if enabled {
-        crate::motion::lerp_color(t.text, t.accent, hov_t * 0.25)
-    } else {
-        t.text_muted
-    };
-    let (shake_x, reject_t) =
-        crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
-    let (fill, border, fg) =
-        crate::motion::lerp_reject_colors(base_fill, base_border, base_fg, t, reject_t);
-    let paint_rect = rect.translate(Vec2::new(shake_x, 0.0));
-    let painter = ui.painter();
-    painter.rect_filled(paint_rect, CornerRadius::same(CONTROL_RADIUS as u8), fill);
-    painter.rect_stroke(
-        paint_rect,
-        CornerRadius::same(CONTROL_RADIUS as u8),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-    let text_pos = egui::pos2(
-        paint_rect.center().x - galley.size().x * 0.5,
-        paint_rect.center().y - galley.size().y * 0.5,
-    );
-    painter.galley_with_override_text_color(text_pos, galley, fg);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+    crate::modal::secondary_action_button_with_min_width(
+        ui,
+        label,
+        width,
+        enabled,
+        allow_reject_click,
+        explicit_id,
+        t,
+    )
 }
 
 pub(crate) fn draw_section_card(ui: &mut egui::Ui, t: &Tokens, body: impl FnOnce(&mut egui::Ui)) {
