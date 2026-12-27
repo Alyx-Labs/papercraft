@@ -3637,6 +3637,7 @@ pub(crate) fn paint_cover_page_annotations(
     face_rect: egui::Rect,
     doc: &papercraft_doc::Document,
     notebook_idx: usize,
+    scope: &'static str,
     frame_counter: u64,
 ) {
     if !doc.has_cover_page() || !face_rect.is_positive() {
@@ -3658,7 +3659,7 @@ pub(crate) fn paint_cover_page_annotations(
                 page,
                 notebook_idx,
                 page_idx: 0,
-                scope: "home_cover",
+                scope,
                 theme: papercraft_doc::UiTheme::Light,
                 auto_contrast: false,
                 defer_rebuild: false,

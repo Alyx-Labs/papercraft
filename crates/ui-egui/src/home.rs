@@ -28,6 +28,7 @@ const HEADER_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
 const UTILITY_BAR_ROW_HEIGHT: f32 = 36.0;
 const UNIFIED_HEADER_MIN_W: f32 = 820.0;
 const UNIFIED_RIGHT_CONTROLS_W: f32 = 296.0;
+const UNIFIED_VIEW_CONTROLS_W: f32 = 188.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
@@ -35,9 +36,7 @@ const MIN_CARD_WIDTH: f32 = 232.0;
 const MOBILE_GRID_MAX_W: f32 = 560.0;
 const MOBILE_MIN_CARD_WIDTH: f32 = 120.0;
 const CARD_HEIGHT: f32 = 236.0;
-const TRASH_CARD_HEIGHT: f32 = 272.0;
 const NOTEBOOK_CAPTION_HEIGHT: f32 = 70.0;
-const CARD_MARGIN: i8 = 12;
 const CARD_GAP: f32 = 16.0;
 const ROW_GAP: f32 = 16.0;
 const MIN_SIDE_PAD: f32 = 24.0;
@@ -265,14 +264,12 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                 !compact_vertical,
                                 &t,
                             );
-                            if !unified_header && (!header_snap.show_trash || header_snap.searching)
-                            {
+                            if !unified_header {
                                 ui.add_space(if compact_vertical { 6.0 } else { 8.0 });
                                 draw_library_utility_bar(
                                     app,
                                     ui,
                                     move_add_to_utility,
-                                    header_snap.show_trash,
                                     header_snap.searching,
                                     &t,
                                 );
@@ -382,9 +379,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         slots.push(GridSlot::CreateNew);
                     }
 
-                    grid_metrics = if !body_snap.show_trash
-                        && app.session.prefs.library_view_mode == LibraryViewMode::List
-                    {
+                    grid_metrics = if app.session.prefs.library_view_mode == LibraryViewMode::List {
                         draw_notebook_list(app, ui, &slots, &body_snap.tree, layout.content_w, &t)
                     } else {
                         draw_notebook_grid(
@@ -576,19 +571,14 @@ fn draw_notebook_grid(
     let grid_w = cols as f32 * card_w + cols.saturating_sub(1) as f32 * CARD_GAP;
 
     ui.spacing_mut().item_spacing = Vec2::new(CARD_GAP, ROW_GAP);
-    let row_height = if slots.iter().any(|slot| matches!(slot, GridSlot::Trash(_))) {
-        TRASH_CARD_HEIGHT
-    } else {
-        CARD_HEIGHT
-    };
     for row in slots.chunks(cols) {
-        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(grid_w, row_height), Sense::hover());
+        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(grid_w, CARD_HEIGHT), Sense::hover());
         for (col_idx, &slot) in row.iter().enumerate() {
             let cell_min = pos2(
                 row_rect.left() + col_idx as f32 * (card_w + CARD_GAP),
                 row_rect.top(),
             );
-            let cell_rect = Rect::from_min_size(cell_min, Vec2::new(card_w, row_height));
+            let cell_rect = Rect::from_min_size(cell_min, Vec2::new(card_w, CARD_HEIGHT));
             let mut cell_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(cell_rect)
@@ -604,7 +594,12 @@ fn draw_notebook_grid(
                     card_rects.push(card_rect);
                 }
                 GridSlot::Trash(idx) => {
-                    card_rects.push(draw_trash_card(app, &mut cell_ui, idx, card_w, t));
+                    let (card_rect, actions_rect) =
+                        draw_trash_card(app, &mut cell_ui, idx, card_w, t);
+                    if first_actions_rect == Rect::NOTHING {
+                        first_actions_rect = actions_rect;
+                    }
+                    card_rects.push(card_rect);
                 }
                 GridSlot::CreateNew => {
                     create_card_rect =
@@ -1510,6 +1505,29 @@ fn scope_matches_notebook(doc: &Document, scope: &LibraryScope, searching: bool)
     }
 }
 
+fn notebook_matches_search_query(doc: &Document, query: &str) -> bool {
+    doc.title.to_ascii_lowercase().contains(query)
+        || doc
+            .cover
+            .display_label()
+            .to_ascii_lowercase()
+            .contains(query)
+        || doc
+            .paper_template
+            .label()
+            .to_ascii_lowercase()
+            .contains(query)
+        || doc.paper_color.label().to_ascii_lowercase().contains(query)
+        || doc.folder_path.to_ascii_lowercase().contains(query)
+        || display_folder_path(&doc.folder_path)
+            .to_ascii_lowercase()
+            .contains(query)
+        || doc
+            .tags
+            .iter()
+            .any(|t| t.to_ascii_lowercase().contains(query))
+}
+
 fn matching_notebook_indices(app: &PaperCraftApp) -> Vec<usize> {
     let query = app.view.library_search.trim().to_ascii_lowercase();
     let searching = !query.is_empty();
@@ -1521,36 +1539,8 @@ fn matching_notebook_indices(app: &PaperCraftApp) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, doc)| {
-            if !scope_matches_notebook(doc, &scope, searching) {
-                return false;
-            }
-            if !searching {
-                return true;
-            }
-            doc.title.to_ascii_lowercase().contains(&query)
-                || doc
-                    .cover
-                    .display_label()
-                    .to_ascii_lowercase()
-                    .contains(&query)
-                || doc
-                    .paper_template
-                    .label()
-                    .to_ascii_lowercase()
-                    .contains(&query)
-                || doc
-                    .paper_color
-                    .label()
-                    .to_ascii_lowercase()
-                    .contains(&query)
-                || doc.folder_path.to_ascii_lowercase().contains(&query)
-                || display_folder_path(&doc.folder_path)
-                    .to_ascii_lowercase()
-                    .contains(&query)
-                || doc
-                    .tags
-                    .iter()
-                    .any(|t| t.to_ascii_lowercase().contains(&query))
+            scope_matches_notebook(doc, &scope, searching)
+                && (!searching || notebook_matches_search_query(doc, &query))
         })
         .map(|(idx, _)| idx)
         .collect();
@@ -1620,15 +1610,46 @@ fn compare_notebook_sort_order(
 
 fn matching_trash_indices(app: &PaperCraftApp) -> Vec<usize> {
     let query = app.view.library_search.trim().to_ascii_lowercase();
-    app.session
+    let searching = !query.is_empty();
+    let mut matched: Vec<usize> = app
+        .session
         .trashed_notebooks
         .iter()
         .enumerate()
-        .filter(|(_, entry)| {
-            query.is_empty() || entry.doc.title.to_ascii_lowercase().contains(&query)
-        })
+        .filter(|(_, entry)| !searching || notebook_matches_search_query(&entry.doc, &query))
         .map(|(idx, _)| idx)
-        .collect()
+        .collect();
+
+    let sort_by = app.session.prefs.library_sort_by;
+    let asc = app.session.prefs.library_sort_ascending;
+    let apply_dir = |ord: std::cmp::Ordering| if asc { ord } else { ord.reverse() };
+    let trashed = &app.session.trashed_notebooks;
+    matched.sort_by(|&a, &b| {
+        let ea = &trashed[a];
+        let eb = &trashed[b];
+        let primary = match sort_by {
+            LibrarySortBy::ModifiedDate => apply_dir(ea.deleted_at_ms.cmp(&eb.deleted_at_ms))
+                .then_with(|| apply_dir(ea.doc.updated_at_ms.cmp(&eb.doc.updated_at_ms)))
+                .then_with(|| apply_dir(ea.doc.created_at_ms.cmp(&eb.doc.created_at_ms))),
+            LibrarySortBy::Type => apply_dir(
+                notebook_content_type_rank(&ea.doc).cmp(&notebook_content_type_rank(&eb.doc)),
+            )
+            .then_with(|| apply_dir(ea.deleted_at_ms.cmp(&eb.deleted_at_ms))),
+            LibrarySortBy::Name => apply_dir(
+                ea.doc
+                    .title
+                    .to_ascii_lowercase()
+                    .cmp(&eb.doc.title.to_ascii_lowercase()),
+            )
+            .then_with(|| ea.doc.title.cmp(&eb.doc.title))
+            .then_with(|| eb.deleted_at_ms.cmp(&ea.deleted_at_ms)),
+        };
+        primary
+            .then_with(|| ea.doc.title.cmp(&eb.doc.title))
+            .then_with(|| ea.doc.id.cmp(&eb.doc.id))
+            .then_with(|| a.cmp(&b))
+    });
+    matched
 }
 
 fn scope_badge_text(app: &PaperCraftApp, info: &SectionHeaderInfo<'_>) -> String {
@@ -1865,11 +1886,12 @@ fn draw_library_section_header(
     let wide_row = avail_w >= 480.0;
 
     if unified_controls {
-        let max_group_w = if show_add_button {
-            (avail_w - UNIFIED_RIGHT_CONTROLS_W - 16.0).max(160.0)
+        let reserved_right_w = if show_add_button {
+            UNIFIED_RIGHT_CONTROLS_W
         } else {
-            avail_w
+            UNIFIED_VIEW_CONTROLS_W
         };
+        let max_group_w = (avail_w - reserved_right_w - 16.0).max(160.0);
         ui.horizontal(|ui| {
             ui.set_height(UTILITY_BAR_ROW_HEIGHT);
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
@@ -1884,13 +1906,13 @@ fn draw_library_section_header(
                 },
                 t,
             );
-            if show_add_button {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if show_add_button {
                     draw_add_to_library_button(ui, can_create, t, &mut clicks);
-                    draw_library_view_controls_rtl(app, ui, false, t);
-                });
-            }
+                }
+                draw_library_view_controls_rtl(app, ui, false, t);
+            });
         });
     } else if wide_row || !show_add_button {
         let max_group_w = if show_add_button {
@@ -1950,7 +1972,6 @@ fn draw_library_utility_bar(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     show_add_button: bool,
-    show_trash: bool,
     searching: bool,
     t: &Tokens,
 ) {
@@ -1990,13 +2011,7 @@ fn draw_library_utility_bar(
         };
 
     let est_left_w = if show_add_button { 90.0 } else { 0.0 } + if searching { 132.0 } else { 0.0 };
-    let est_right_w = if show_trash {
-        0.0
-    } else if compact_controls {
-        162.0
-    } else {
-        186.0
-    };
+    let est_right_w = if compact_controls { 162.0 } else { 186.0 };
     let single_row_fits = if has_left {
         avail_w >= est_left_w + est_right_w + 16.0
     } else {
@@ -2008,11 +2023,9 @@ fn draw_library_utility_bar(
             if has_left {
                 draw_left(app, ui, &mut clicks);
             }
-            if !show_trash {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_library_view_controls_rtl(app, ui, compact_controls, t);
-                });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_library_view_controls_rtl(app, ui, compact_controls, t);
+            });
         });
     } else {
         if has_left {
@@ -2024,20 +2037,11 @@ fn draw_library_utility_bar(
                     draw_left(app, ui, &mut clicks);
                 },
             );
+            ui.add_space(6.0);
         }
-        if !show_trash {
-            if has_left {
-                ui.add_space(6.0);
-            }
-            crate::theme::studio_wrapped_row(
-                ui,
-                Vec2::new(6.0, 4.0),
-                UTILITY_BAR_ROW_HEIGHT,
-                |ui| {
-                    draw_library_view_controls_ltr(app, ui, compact_controls, t);
-                },
-            );
-        }
+        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), UTILITY_BAR_ROW_HEIGHT, |ui| {
+            draw_library_view_controls_ltr(app, ui, compact_controls, t);
+        });
     }
     apply_section_header_clicks(app, clicks);
 }
@@ -2086,10 +2090,15 @@ fn draw_library_sort_combo(
     };
     let btn_id = ui.make_persistent_id("home_sort_by_combo");
     let (_, rect) = ui.allocate_space(Vec2::new(combo_w, UTILITY_BAR_ROW_HEIGHT));
+    let sort_tooltip = if app.view.library_show_trash {
+        "Choose how notebooks in Trash are sorted"
+    } else {
+        "Choose how notebooks are sorted (favorites always appear first)"
+    };
     let response = ui
         .interact(rect, btn_id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Choose how notebooks are sorted (favorites always appear first)");
+        .on_hover_text(sort_tooltip);
     let popup_open = egui::Popup::is_id_open(ui.ctx(), btn_id);
     if ui.is_rect_visible(rect) {
         let hover_t = crate::motion::hover_factor(ui.ctx(), btn_id.with("hov"), response.hovered());
@@ -2248,7 +2257,9 @@ fn draw_notebook_list(
             GridSlot::CreateNew => {
                 create_rect = Some(draw_create_notebook_list_row(app, ui, list_w, t));
             }
-            GridSlot::Trash(_) => {}
+            GridSlot::Trash(idx) => {
+                rects.push(draw_trash_list_row(app, ui, idx, list_w, t));
+            }
         }
         ui.add_space(8.0);
     }
@@ -3001,34 +3012,280 @@ fn draw_empty_trash_state(ui: &mut egui::Ui, filtering: bool, t: &Tokens) {
         "Trash is empty"
     };
     let description = if filtering {
-        "Try another title or clear the search to see every item in Trash."
+        "Try another search term or clear the search to see every item in Trash."
     } else {
         "Notebooks you delete will stay here for 30 days, so you can restore them."
     };
     draw_empty_state_card(ui, Icon::Trash, title, description, t);
 }
 
-fn split_card_body_and_footer(ui: &egui::Ui, card_rect: Rect, t: &Tokens) -> (Rect, Rect) {
-    let inner_rect = card_rect.shrink(f32::from(CARD_MARGIN));
-    let actions_h = 28.0_f32;
-    let footer_gap = 8.0_f32;
-    let actions_rect = Rect::from_min_max(
-        pos2(inner_rect.left(), inner_rect.bottom() - actions_h),
-        inner_rect.right_bottom(),
-    );
-    let sep_y = actions_rect.top() - footer_gap - 0.5;
-    if ui.is_rect_visible(card_rect) {
-        ui.painter()
-            .hline(inner_rect.x_range(), sep_y, Stroke::new(1.0, t.border));
+fn restore_trashed_notebook(app: &mut PaperCraftApp, idx: usize) {
+    if app
+        .session
+        .execute("notebook.restore", &json!({ "index": idx }))
+        .is_ok()
+    {
+        crate::library_folders::set_scope(app, LibraryScope::All);
+        crate::sync_view_to_active_notebook(app);
     }
-    let top_rect = Rect::from_min_max(
-        inner_rect.left_top(),
-        pos2(
-            inner_rect.right(),
-            (sep_y - footer_gap).max(inner_rect.top()),
-        ),
+}
+
+fn draw_trash_context_menu(ui: &mut egui::Ui, t: &Tokens) -> bool {
+    menu_item(ui, Icon::Undo, "Restore Notebook", true, false, t)
+        .on_hover_text("Restore this notebook to your library")
+        .clicked()
+}
+
+fn draw_trash_list_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    idx: usize,
+    list_w: f32,
+    t: &Tokens,
+) -> Rect {
+    let Some(entry) = app.session.trashed_notebooks.get(idx).cloned() else {
+        return Rect::NOTHING;
+    };
+    let doc = Arc::clone(&entry.doc);
+    let expiration = trash_expiration_label(entry.deleted_at_ms);
+    let hover_id = ui.make_persistent_id(("papercraft_home_trash_list_hover", idx));
+    let info_id = ui.make_persistent_id(("papercraft_home_trash_list_open", idx));
+    let more_id = ui.make_persistent_id(("papercraft_home_trash_list_more", idx));
+    let more_menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"))
+        || egui::Popup::is_id_open(ui.ctx(), info_id.with("popup"));
+    let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
+    let row_h = 64.0_f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(list_w, row_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(10), t.field_bg);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(
+                crate::motion::lerp_f32(1.0, 1.4, hover_t),
+                crate::motion::lerp_color(t.border, t.accent, hover_t),
+            ),
+            StrokeKind::Inside,
+        );
+    }
+
+    let inner = rect.shrink2(Vec2::new(12.0, 8.0));
+    let mut restore_clicked = false;
+
+    let more_rect = Rect::from_center_size(
+        pos2(rect.right() - 12.0 - 13.0, rect.center().y),
+        Vec2::splat(26.0),
     );
-    (top_rect, actions_rect)
+    let more_hit = if app.view.touch_ergonomics_active {
+        more_rect.expand(6.0).intersect(rect)
+    } else {
+        more_rect
+    };
+    let more_resp = ui
+        .interact(more_hit, more_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Deleted notebook actions: restore to your library");
+
+    let compact_list = list_w < 460.0;
+    let text_right = if compact_list {
+        more_rect.left() - 8.0
+    } else {
+        let restore_g = ui.painter().layout_no_wrap(
+            "Restore".to_string(),
+            egui::FontId::proportional(11.5),
+            t.accent,
+        );
+        let restore_w = (restore_g.size().x + 20.0).ceil().clamp(64.0, 92.0);
+        let restore_rect = Rect::from_center_size(
+            pos2(more_rect.left() - 8.0 - restore_w * 0.5, rect.center().y),
+            Vec2::new(restore_w, 26.0),
+        );
+        let restore_id = ui.make_persistent_id(("papercraft_home_trash_list_restore_btn", idx));
+        let restore_resp = ui
+            .interact(restore_rect, restore_id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Restore this notebook to your library");
+        if ui.is_rect_visible(restore_rect) {
+            let p = ui.painter();
+            let pill_fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
+            let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
+            p.rect_filled(restore_rect, CornerRadius::same(7), pill_fill);
+            let text_g = p.layout_no_wrap(
+                "Restore".to_string(),
+                egui::FontId::proportional(11.5),
+                pill_fg,
+            );
+            p.galley(
+                pos2(
+                    restore_rect.center().x - text_g.size().x * 0.5,
+                    restore_rect.center().y - text_g.size().y * 0.5,
+                ),
+                text_g,
+                pill_fg,
+            );
+        }
+        if restore_resp.clicked() {
+            restore_clicked = true;
+        }
+        restore_rect.left() - 10.0
+    };
+
+    let cover_slot = Rect::from_center_size(
+        pos2(inner.left() + 19.0, rect.center().y),
+        Vec2::new(38.0, 42.0),
+    );
+    let text_left = cover_slot.right() + 10.0;
+    let info_w = (text_right - text_left).max(40.0);
+    let show_chips = !compact_list && info_w >= 140.0;
+    let info_rect = Rect::from_min_max(
+        pos2(inner.left(), inner.top()),
+        pos2(text_right, inner.bottom()),
+    );
+
+    if ui.is_rect_visible(rect) {
+        let mut content_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    inner.min,
+                    pos2(text_right, inner.bottom()),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
+        let cover_rect =
+            crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
+        paint_notebook_card_visual(
+            &mut content_ui,
+            &doc,
+            &app.session.prefs,
+            idx,
+            "home_trash_list_first_page",
+            cover_rect,
+            t.border,
+            app.frame_counter,
+        );
+        let cp = content_ui.painter();
+
+        let has_chips = show_chips && !doc.tags.is_empty();
+        let title_max_w = if has_chips {
+            (info_w * 0.6).max(60.0)
+        } else {
+            info_w.max(20.0)
+        };
+        let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
+        let title_galley = crate::library_folders::truncated_galley(
+            &content_ui,
+            &doc.title,
+            13.5,
+            title_color,
+            title_max_w,
+        );
+        let sub_galley = crate::library_folders::truncated_galley(
+            &content_ui,
+            &format!(
+                "{expiration}  •  {}  •  {}",
+                plural(doc.page_count(), "page", "pages"),
+                notebook_paper_kind_label(&doc),
+            ),
+            11.0,
+            t.text_muted,
+            info_w,
+        );
+        let stack_h = title_galley.size().y + 2.0 + sub_galley.size().y;
+        let text_top = rect.center().y - stack_h * 0.5;
+        let title_w = title_galley.size().x;
+        let title_h = title_galley.size().y;
+        cp.galley(pos2(text_left, text_top), title_galley, title_color);
+        cp.galley(
+            pos2(text_left, text_top + title_h + 2.0),
+            sub_galley,
+            t.text_muted,
+        );
+
+        if has_chips {
+            let mut chip_x = text_left + title_w + 6.0;
+            for tag in doc.tags.iter().take(3) {
+                let avail_chip_w = text_right - chip_x;
+                if avail_chip_w <= 20.0 {
+                    break;
+                }
+                let vis = folder_visual_colors(app.session.prefs.tag_color(tag), t);
+                let chip_galley = crate::library_folders::truncated_galley(
+                    &content_ui,
+                    &format!("#{tag}"),
+                    10.0,
+                    vis.selected_text,
+                    (avail_chip_w - 10.0).max(10.0),
+                );
+                let chip_w = chip_galley.size().x + 10.0;
+                let chip_h = chip_galley.size().y + 4.0;
+                let chip_rect = Rect::from_center_size(
+                    pos2(chip_x + chip_w * 0.5, text_top + title_h * 0.5),
+                    Vec2::new(chip_w, chip_h),
+                );
+                cp.rect_filled(chip_rect, CornerRadius::same(5), vis.soft_fill);
+                cp.galley(
+                    pos2(chip_rect.left() + 5.0, chip_rect.top() + 2.0),
+                    chip_galley,
+                    vis.selected_text,
+                );
+                chip_x += chip_w + 6.0;
+            }
+        }
+
+        let _ = crate::library_folders::paint_more_slot(
+            ui,
+            crate::library_folders::MoreSlot {
+                rect: more_rect,
+                radius: 6,
+                id: more_id,
+                visible: true,
+                hovered: more_resp.hovered() || more_menu_open,
+            },
+            t,
+        );
+    }
+
+    let info_resp = ui
+        .interact(info_rect, info_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "\"{}\" — {expiration} · Click for options",
+            doc.title
+        ));
+    let menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
+    egui::Popup::menu(&more_resp)
+        .width(menu_w)
+        .open_memory(
+            (more_resp.clicked() || info_resp.clicked()).then_some(egui::SetOpenCommand::Toggle),
+        )
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if draw_trash_context_menu(ui, t) {
+                restore_clicked = true;
+                ui.close();
+            }
+        });
+    egui::Popup::context_menu(&info_resp)
+        .width(menu_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if draw_trash_context_menu(ui, t) {
+                restore_clicked = true;
+                ui.close();
+            }
+        });
+
+    let hovered_now = ui.rect_contains_pointer(rect) || more_menu_open;
+    if hovered_now != was_hovered {
+        ui.ctx().data_mut(|d| d.insert_temp(hover_id, hovered_now));
+        ui.ctx().request_repaint();
+    }
+    if restore_clicked {
+        restore_trashed_notebook(app, idx);
+    }
+    rect
 }
 
 fn draw_trash_card(
@@ -3037,97 +3294,114 @@ fn draw_trash_card(
     idx: usize,
     card_w: f32,
     t: &Tokens,
-) -> Rect {
+) -> (Rect, Rect) {
     let Some(entry) = app.session.trashed_notebooks.get(idx).cloned() else {
-        return Rect::NOTHING;
+        return (Rect::NOTHING, Rect::NOTHING);
     };
     let doc = Arc::clone(&entry.doc);
+    let expiration = trash_expiration_label(entry.deleted_at_ms);
     let hover_id = ui.make_persistent_id(("papercraft_home_trash_hover", idx));
+    let open_id = ui.make_persistent_id(("papercraft_home_trash_open", idx));
+    let chevron_id = ui.make_persistent_id(("papercraft_home_trash_chevron", idx));
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), chevron_id.with("popup"))
+        || egui::Popup::is_id_open(ui.ctx(), open_id.with("popup"));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
-    let inner_w = (card_w - f32::from(CARD_MARGIN) * 2.0).max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, TRASH_CARD_HEIGHT), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(12), t.field_bg);
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(12),
-            Stroke::new(
-                crate::motion::lerp_f32(1.0, 1.4, hover_t),
-                crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t),
-            ),
-            StrokeKind::Inside,
-        );
-    }
 
-    let (top_rect, actions_rect) = split_card_body_and_footer(ui, rect, t);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
+    let caption_rect = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - NOTEBOOK_CAPTION_HEIGHT),
+        rect.max,
+    );
+    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), caption_rect.top() - 6.0));
+
     {
-        let mut body_ui = ui.new_child(
+        let mut showcase_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(top_rect)
+                .max_rect(showcase_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        body_ui.set_width(inner_w);
-        body_ui.spacing_mut().item_spacing.y = 0.0;
-        let (well_rect, _) = body_ui.allocate_exact_size(Vec2::new(inner_w, 116.0), Sense::hover());
-        let p = body_ui.painter();
-        p.rect_filled(well_rect, CornerRadius::same(8), t.toolbar_bg);
         let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
         let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(
-            well_rect.shrink2(Vec2::new(16.0, 10.0)),
+            showcase_rect,
             dims,
-            false,
-            0.0,
+            true,
+            hover_t * 3.0,
         );
-        paint_notebook_card_visual(
-            &mut body_ui,
-            &doc,
-            &app.session.prefs,
-            idx,
-            "home_trash_first_page",
-            cover_rect,
-            t.border,
-            app.frame_counter,
-        );
-        body_ui.add_space(8.0);
-        draw_card_title_and_meta(&mut body_ui, inner_w, &doc, 0.0, t.text_muted, t);
-        body_ui.add_space(4.0);
-        body_ui.add(
-            egui::Label::new(
-                RichText::new(trash_expiration_label(entry.deleted_at_ms))
-                    .size(10.5)
-                    .color(t.text_muted),
-            )
-            .truncate(),
-        );
-    }
-
-    let mut restore_clicked = false;
-    {
-        let mut footer_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(actions_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        if icon_button(&mut footer_ui, Icon::Undo, Some("Restore"), true, true, t)
-            .on_hover_text("Restore this notebook to your library")
-            .clicked()
-        {
-            restore_clicked = true;
+        if showcase_ui.is_rect_visible(showcase_rect) {
+            let border_col = crate::motion::lerp_color(t.border, t.accent, hover_t * 0.65);
+            let _ = paint_notebook_card_visual(
+                &mut showcase_ui,
+                &doc,
+                &app.session.prefs,
+                idx,
+                "home_trash_first_page",
+                cover_rect,
+                border_col,
+                app.frame_counter,
+            );
         }
     }
 
-    if restore_clicked
-        && app
-            .session
-            .execute("notebook.restore", &json!({ "index": idx }))
-            .is_ok()
-    {
-        crate::library_folders::set_scope(app, LibraryScope::All);
-        crate::sync_view_to_active_notebook(app);
+    let card_resp = ui
+        .interact(rect, open_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "\"{}\" — {expiration} · Click to restore",
+            doc.title
+        ));
+    let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
+    let caption = draw_grid_item_caption(
+        ui,
+        &GridCaptionSpec {
+            caption_rect,
+            title: &doc.title,
+            title_color,
+            subtitle: Some(&expiration),
+            sync_status: None,
+            badge_id: None,
+            chevron_id,
+            chevron_tooltip: "Deleted notebook actions: restore to your library",
+            touch_ergonomics: app.view.touch_ergonomics_active,
+            opacity: 1.0,
+        },
+        t,
+    );
+
+    let card_menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
+    let mut restore_clicked = false;
+    egui::Popup::menu(&caption.chevron_resp)
+        .width(card_menu_w)
+        .open_memory(
+            (caption.chevron_resp.clicked() || card_resp.clicked())
+                .then_some(egui::SetOpenCommand::Toggle),
+        )
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if draw_trash_context_menu(ui, t) {
+                restore_clicked = true;
+                ui.close();
+            }
+        });
+    egui::Popup::context_menu(&card_resp)
+        .width(card_menu_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if draw_trash_context_menu(ui, t) {
+                restore_clicked = true;
+                ui.close();
+            }
+        });
+
+    let hovered_now = ui.rect_contains_pointer(rect) || menu_open;
+    if hovered_now != was_hovered {
+        ui.ctx().data_mut(|d| d.insert_temp(hover_id, hovered_now));
+        ui.ctx().request_repaint();
     }
-    update_rect_hover(ui, hover_id, rect, was_hovered);
-    rect
+    if restore_clicked {
+        restore_trashed_notebook(app, idx);
+    }
+
+    (rect, caption.chevron_rect)
 }
 
 fn trash_expiration_label(deleted_at_ms: i64) -> String {
@@ -3153,8 +3427,8 @@ pub(crate) struct GridCaptionSpec<'a> {
     pub(crate) title: &'a str,
     pub(crate) title_color: Color32,
     pub(crate) subtitle: Option<&'a str>,
-    pub(crate) sync_status: EntitySyncStatus,
-    pub(crate) badge_id: egui::Id,
+    pub(crate) sync_status: Option<EntitySyncStatus>,
+    pub(crate) badge_id: Option<egui::Id>,
     pub(crate) chevron_id: egui::Id,
     pub(crate) chevron_tooltip: &'a str,
     pub(crate) touch_ergonomics: bool,
@@ -3225,16 +3499,17 @@ fn paint_caption_subtitle(
 }
 
 /// Paints a borderless centered Library grid item caption:
-/// `[sync dot] Title [⌄]` with an optional muted centered subtitle line below.
+/// `[sync dot] Title [⌄]` (or `Title [⌄]` when `sync_status` is `None`) with an optional muted centered subtitle line below.
 pub(crate) fn draw_grid_item_caption(
     ui: &mut egui::Ui,
     spec: &GridCaptionSpec<'_>,
     t: &Tokens,
 ) -> GridCaptionResponse {
-    let (status_label, _, _, _) =
-        crate::account_modal::notebook_status_badge_style(spec.sync_status, t);
-    let badge_size = INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
-    let badge_gap = 6.0_f32;
+    let (badge_size, badge_gap) = if spec.sync_status.is_some() {
+        (INLINE_NOTEBOOK_SYNC_BADGE_SIZE, 6.0_f32)
+    } else {
+        (0.0_f32, 0.0_f32)
+    };
     let chevron_side = 22.0_f32;
     let chevron_gap = 3.0_f32;
     let max_title_w =
@@ -3245,7 +3520,11 @@ pub(crate) fn draw_grid_item_caption(
     let group_w = badge_size + badge_gap + title_w + chevron_gap + chevron_side;
     let group_left = (spec.caption_rect.center().x - group_w * 0.5).max(spec.caption_rect.left());
     let title_left = group_left + badge_size + badge_gap;
-    let block_h = title_galley.size().y.max(badge_size).max(chevron_side);
+    let block_h = title_galley
+        .size()
+        .y
+        .max(INLINE_NOTEBOOK_SYNC_BADGE_SIZE)
+        .max(chevron_side);
     let row_top = spec.caption_rect.top();
     let title_top = row_top + (block_h - title_galley.size().y) * 0.5;
     let side_center_y = if centered_multiline {
@@ -3254,10 +3533,12 @@ pub(crate) fn draw_grid_item_caption(
         inline_title_optical_center_y(&title_galley, title_top)
     };
 
-    let badge_rect = Rect::from_center_size(
-        pos2(group_left + badge_size * 0.5, side_center_y),
-        Vec2::splat(badge_size),
-    );
+    let badge_rect = spec.sync_status.map(|_| {
+        Rect::from_center_size(
+            pos2(group_left + badge_size * 0.5, side_center_y),
+            Vec2::splat(badge_size),
+        )
+    });
     let chevron_rect = Rect::from_center_size(
         pos2(
             title_left + title_w + chevron_gap + chevron_side * 0.5,
@@ -3276,8 +3557,15 @@ pub(crate) fn draw_grid_item_caption(
         .interact(chevron_hit, spec.chevron_id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(spec.chevron_tooltip);
-    ui.interact(badge_rect, spec.badge_id, Sense::hover())
-        .on_hover_text(format!("Sync status: {status_label}"));
+    if let (Some(sync_status), Some(badge_rect)) = (spec.sync_status, badge_rect) {
+        let (status_label, _, _, _) =
+            crate::account_modal::notebook_status_badge_style(sync_status, t);
+        let badge_id = spec
+            .badge_id
+            .unwrap_or_else(|| spec.chevron_id.with("sync_badge"));
+        ui.interact(badge_rect, badge_id, Sense::hover())
+            .on_hover_text(format!("Sync status: {status_label}"));
+    }
 
     if ui.is_rect_visible(spec.caption_rect) {
         let mut paint_ui = ui.new_child(
@@ -3290,7 +3578,9 @@ pub(crate) fn draw_grid_item_caption(
             paint_ui.multiply_opacity(alpha);
         }
         let p = paint_ui.painter();
-        paint_notebook_sync_dot(p, badge_rect, spec.sync_status, t);
+        if let (Some(sync_status), Some(badge_rect)) = (spec.sync_status, badge_rect) {
+            paint_notebook_sync_dot(p, badge_rect, sync_status, t);
+        }
 
         let title_pos = if centered_multiline {
             pos2(title_left + title_w * 0.5, title_top)
@@ -3472,8 +3762,8 @@ fn draw_notebook_card(
             title: &doc.title,
             title_color,
             subtitle: Some(&subtitle),
-            sync_status: status,
-            badge_id,
+            sync_status: Some(status),
+            badge_id: Some(badge_id),
             chevron_id,
             chevron_tooltip: "Notebook actions: settings, export, favorite, move, or delete",
             touch_ergonomics: app.view.touch_ergonomics_active,
@@ -3537,107 +3827,6 @@ fn draw_notebook_card(
     apply_notebook_card_interaction(app, idx, &doc, interaction);
 
     (rect, caption.chevron_rect)
-}
-
-fn draw_card_title_and_meta(
-    ui: &mut egui::Ui,
-    inner_w: f32,
-    doc: &Document,
-    hover_t: f32,
-    folder_icon_color: Color32,
-    t: &Tokens,
-) {
-    let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
-    let page_count = doc.page_count();
-    let total_strokes = doc.total_stroke_count();
-    let paper_kind_label = doc
-        .with_resolved_page(0, |first_page| {
-            if first_page.pdf_backdrop.is_some() {
-                "PDF"
-            } else {
-                first_page.paper_template.label()
-            }
-        })
-        .unwrap_or_else(|| doc.paper_template.label());
-    let page_noun = if page_count == 1 { "page" } else { "pages" };
-    let stroke_info = match total_strokes {
-        0 => "Empty".to_string(),
-        1 => "1 stroke".to_string(),
-        n => format!("{n} strokes"),
-    };
-
-    ui.allocate_ui_with_layout(
-        Vec2::new(inner_w, 57.0),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.set_width(inner_w);
-            ui.set_max_width(inner_w);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner_w, 20.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |row| {
-                    row.set_max_width(inner_w);
-                    row.add(
-                        egui::Label::new(
-                            RichText::new(&doc.title)
-                                .size(14.0)
-                                .strong()
-                                .color(title_color),
-                        )
-                        .truncate(),
-                    );
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner_w, 17.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |row| {
-                    row.set_max_width(inner_w);
-                    row.spacing_mut().item_spacing.x = 4.0;
-                    if doc.folder_path.is_empty() {
-                        row.add(
-                            egui::Label::new(
-                                RichText::new(format!("{} cover", doc.cover.display_label()))
-                                    .size(10.5)
-                                    .color(t.text_muted),
-                            )
-                            .truncate(),
-                        );
-                    } else {
-                        let (icon_rect, _) =
-                            row.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-                        paint_icon(row.painter(), icon_rect, Icon::Folder, folder_icon_color);
-                        row.add(
-                            egui::Label::new(
-                                RichText::new(display_folder_path(&doc.folder_path))
-                                    .size(10.5)
-                                    .color(t.text_muted),
-                            )
-                            .truncate(),
-                        );
-                    }
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner_w, 16.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |row| {
-                    row.set_max_width(inner_w);
-                    row.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "{page_count} {page_noun} • {paper_kind_label} • {stroke_info}",
-                            ))
-                            .size(11.0)
-                            .color(t.text_muted),
-                        )
-                        .truncate(),
-                    );
-                },
-            );
-        },
-    );
 }
 
 fn rounded_rect_asym_outline_points(
@@ -3724,8 +3913,13 @@ fn paint_notebook_card_visual(
         border_col,
     );
     let face_rect = crate::cover_art::cover_face_rect(cover_rect);
+    let cover_scope = match first_page_scope {
+        "home_first_page" => Some("home_cover"),
+        "home_trash_first_page" => Some("home_trash_cover"),
+        _ => None,
+    };
     if doc.has_cover_page()
-        && first_page_scope == "home_first_page"
+        && let Some(scope) = cover_scope
         && doc
             .with_resolved_page(0, |p| p.has_annotations())
             .unwrap_or(false)
@@ -3735,6 +3929,7 @@ fn paint_notebook_card_visual(
             face_rect,
             doc,
             notebook_idx,
+            scope,
             frame_counter,
         );
     }
@@ -4315,6 +4510,51 @@ mod tests {
 
     #[test]
     fn trash_view_only_offers_restore_and_has_no_delete_button() {
+        fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        collect_text_rects(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn has_box_fill(shape: &egui::Shape, target: Rect, min_h: f32) -> bool {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.rect.width() >= target.width() - 4.0
+                        && r.rect.height() >= min_h
+                        && r.rect.height() <= target.height() + 4.0
+                        && (r.rect.top() - target.top()).abs() <= 4.0
+                        && r.fill.a() > 0 =>
+                {
+                    true
+                }
+                egui::Shape::Vec(items) => items.iter().any(|s| has_box_fill(s, target, min_h)),
+                _ => false,
+            }
+        }
+        fn count_sync_dots(shape: &egui::Shape, fg: Color32, bounds: Rect) -> usize {
+            match shape {
+                egui::Shape::Circle(c)
+                    if c.fill == fg
+                        && (c.radius - INLINE_SYNC_DOT_SIZE * 0.5).abs() <= 0.5
+                        && bounds.contains(c.center) =>
+                {
+                    1
+                }
+                egui::Shape::Vec(items) => items
+                    .iter()
+                    .map(|item| count_sync_dots(item, fg, bounds))
+                    .sum(),
+                _ => 0,
+            }
+        }
+
         let mut app = PaperCraftApp::default();
         app.session
             .execute(
@@ -4329,42 +4569,105 @@ mod tests {
 
         app.view.library_show_trash = true;
         let ctx = egui::Context::default();
-        let mut rendered = String::new();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut text_rects = Vec::new();
+        let mut last_shapes = Vec::new();
         let mut card_rect = Rect::NOTHING;
-        for _ in 0..2 {
-            let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
-                ..Default::default()
-            };
-            let out = ctx.run_ui(raw, |ui| {
-                crate::theme::apply_light_visuals(ui.ctx());
-                let m = show_inner(&mut app, ui);
-                card_rect = m.card_rects[0];
-            });
-            rendered.clear();
-            fn collect_text(shape: &egui::Shape, buf: &mut String) {
-                match shape {
-                    egui::Shape::Text(text) => {
-                        buf.push_str(text.galley.text());
-                        buf.push('\n');
-                    }
-                    egui::Shape::Vec(items) => {
-                        for s in items {
-                            collect_text(s, buf);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        let mut chevron_rect = Rect::NOTHING;
+        let mut content_rect = Rect::NOTHING;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let m = show_inner(&mut app, ui);
+                    card_rect = m.card_rects[0];
+                    chevron_rect = m.first_card_actions_rect;
+                    content_rect = m.content_rect;
+                },
+            );
+            text_rects.clear();
             for clipped in &out.shapes {
-                collect_text(&clipped.shape, &mut rendered);
+                collect_text_rects(&clipped.shape, &mut text_rects);
             }
+            last_shapes = std::mem::take(&mut out.shapes);
             out.drop_without_applying_deltas();
         }
 
+        let rendered: String = text_rects.iter().map(|(s, _)| format!("{s}\n")).collect();
+        let caption_rect = Rect::from_min_max(
+            pos2(
+                card_rect.left(),
+                card_rect.bottom() - NOTEBOOK_CAPTION_HEIGHT,
+            ),
+            card_rect.max,
+        );
+        let showcase_rect =
+            Rect::from_min_max(card_rect.min, pos2(card_rect.right(), caption_rect.top()));
+        let t = Tokens::light();
+        let (_, sync_fg, _, _) =
+            crate::account_modal::notebook_status_badge_style(EntitySyncStatus::LocalOnly, &t);
+
         assert!(
-            rendered.contains("Restore"),
-            "expected Restore button in Trash card, got:\n{rendered}"
+            (card_rect.height() - CARD_HEIGHT).abs() <= 0.5,
+            "expected Trash card height {CARD_HEIGHT}, got {}",
+            card_rect.height()
+        );
+        assert!(
+            !last_shapes
+                .iter()
+                .any(|c| has_box_fill(&c.shape, card_rect, CARD_HEIGHT - 8.0)
+                    || has_box_fill(&c.shape, caption_rect, 40.0)),
+            "Trash card and caption must render borderless directly on panel background"
+        );
+        assert!(
+            !text_rects
+                .iter()
+                .any(|(s, r)| s == "Sketchbook" && showcase_rect.contains(r.center())),
+            "Trash cover artwork must not stamp title text over the cover"
+        );
+        assert!(
+            text_rects
+                .iter()
+                .any(|(s, r)| s == "Sketchbook" && caption_rect.contains(r.center())),
+            "expected Trash notebook title inside caption area, got:\n{rendered}"
+        );
+        assert!(
+            text_rects
+                .iter()
+                .any(|(s, r)| caption_rect.contains(r.center())
+                    && (s.contains("days left to restore")
+                        || s.contains("day left to restore")
+                        || s == "Expires today")),
+            "expected expiration subtitle inside Trash caption, got:\n{rendered}"
+        );
+        assert!(
+            chevron_rect.is_positive() && caption_rect.contains(chevron_rect.center()),
+            "expected Trash caption chevron ({chevron_rect:?}) inside caption ({caption_rect:?})"
+        );
+        let sync_dots: usize = last_shapes
+            .iter()
+            .map(|c| count_sync_dots(&c.shape, sync_fg, caption_rect))
+            .sum();
+        assert_eq!(sync_dots, 0, "Trash cards must not draw a sync status dot");
+        assert!(
+            text_rects
+                .iter()
+                .any(|(s, r)| s == "Date" && content_rect.contains(r.center())),
+            "expected Sort control ('Date') in Trash header, got:\n{rendered}"
+        );
+        assert!(
+            !text_rects
+                .iter()
+                .any(|(s, r)| s == "New" && content_rect.contains(r.center())),
+            "Trash header must not expose the New button"
+        );
+        assert!(
+            rendered.contains("30 days"),
+            "expected 30-day retention notice in Trash header, got:\n{rendered}"
         );
         assert!(
             !rendered.contains("Delete forever"),
@@ -4375,27 +4678,83 @@ mod tests {
             "Trash subtitle must not mention manual permanent removal, got:\n{rendered}"
         );
 
-        // Clicking Restore returns the notebook to the active library.
-        let restore_pos = pos2(card_rect.left() + 48.0, card_rect.bottom() - 28.0);
-        for (pressed, time) in [(true, 0.1), (false, 0.2)] {
-            let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
-                time: Some(time),
-                events: vec![
-                    egui::Event::PointerMoved(restore_pos),
+        // Clicking the chevron opens the actions menu containing only Restore Notebook.
+        let chevron_pos = chevron_rect.center();
+        let mut menu_texts = Vec::new();
+        for (time, events) in [
+            (
+                0.10,
+                vec![
+                    egui::Event::PointerMoved(chevron_pos),
                     egui::Event::PointerButton {
-                        pos: restore_pos,
+                        pos: chevron_pos,
                         button: egui::PointerButton::Primary,
-                        pressed,
+                        pressed: true,
                         modifiers: egui::Modifiers::NONE,
                     },
                 ],
-                ..Default::default()
-            };
-            let out = ctx.run_ui(raw, |ui| {
-                crate::theme::apply_light_visuals(ui.ctx());
-                let _ = show_inner(&mut app, ui);
-            });
+            ),
+            (
+                0.14,
+                vec![egui::Event::PointerButton {
+                    pos: chevron_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+            (0.18, vec![]),
+        ] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            menu_texts.clear();
+            for clipped in &out.shapes {
+                collect_text_rects(&clipped.shape, &mut menu_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        let restore_rect = menu_texts
+            .iter()
+            .find(|(s, _)| s == "Restore Notebook")
+            .map(|(_, r)| *r)
+            .expect("expected Restore Notebook menu item in Trash chevron popup");
+        assert!(
+            !menu_texts.iter().any(|(s, _)| s.contains("Delete forever")),
+            "Trash menu must not offer permanent deletion, got {menu_texts:?}"
+        );
+
+        // Clicking Restore Notebook returns the notebook to the active library.
+        for (pressed, time) in [(true, 0.24), (false, 0.28)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(restore_rect.center()),
+                        egui::Event::PointerButton {
+                            pos: restore_rect.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
             out.drop_without_applying_deltas();
         }
         assert!(app.session.trashed_notebooks.is_empty());
@@ -4406,6 +4765,598 @@ mod tests {
                 .iter()
                 .any(|nb| nb.title == "Sketchbook")
         );
+    }
+
+    #[test]
+    fn trash_card_body_click_opens_restore_menu_and_restores() {
+        fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        collect_text_rects(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("notebook.create", &json!({ "title": "Archived Notes" }))
+            .unwrap();
+        app.session
+            .execute("notebook.delete", &json!({ "index": 1 }))
+            .unwrap();
+        app.view.library_show_trash = true;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut card_rect = Rect::NOTHING;
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    card_rect = show_inner(&mut app, ui).card_rects[0];
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+
+        // Click the upper cover showcase region of the Trash card.
+        let cover_pos = pos2(card_rect.center().x, card_rect.top() + 60.0);
+        let mut menu_texts = Vec::new();
+        for (time, events) in [
+            (
+                0.10,
+                vec![
+                    egui::Event::PointerMoved(cover_pos),
+                    egui::Event::PointerButton {
+                        pos: cover_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+            (
+                0.14,
+                vec![egui::Event::PointerButton {
+                    pos: cover_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+            (0.18, vec![]),
+        ] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            menu_texts.clear();
+            for clipped in &out.shapes {
+                collect_text_rects(&clipped.shape, &mut menu_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        let restore_rect = menu_texts
+            .iter()
+            .find(|(s, _)| s == "Restore Notebook")
+            .map(|(_, r)| *r)
+            .expect("clicking Trash card body should open Restore Notebook menu");
+        assert!(!menu_texts.iter().any(|(s, _)| s.contains("Delete forever")));
+
+        for (pressed, time) in [(true, 0.24), (false, 0.28)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(restore_rect.center()),
+                        egui::Event::PointerButton {
+                            pos: restore_rect.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.session.trashed_notebooks.is_empty());
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|nb| nb.title == "Archived Notes")
+        );
+    }
+
+    #[test]
+    fn trash_list_view_matches_library_rows_and_restores_across_widths() {
+        fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        collect_text_rects(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn count_sync_dots(shape: &egui::Shape, fg: Color32, bounds: Rect) -> usize {
+            match shape {
+                egui::Shape::Circle(c)
+                    if c.fill == fg
+                        && (c.radius - INLINE_SYNC_DOT_SIZE * 0.5).abs() <= 0.5
+                        && bounds.contains(c.center) =>
+                {
+                    1
+                }
+                egui::Shape::Vec(items) => items
+                    .iter()
+                    .map(|item| count_sync_dots(item, fg, bounds))
+                    .sum(),
+                _ => 0,
+            }
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({ "title": "Studio Sketch", "tags": ["art"] }),
+            )
+            .unwrap();
+        app.session
+            .execute("notebook.delete", &json!({ "index": 1 }))
+            .unwrap();
+        app.session.prefs.library_view_mode = LibraryViewMode::List;
+        app.view.library_show_trash = true;
+
+        let t = Tokens::light();
+        let (_, sync_fg, _, _) =
+            crate::account_modal::notebook_status_badge_style(EntitySyncStatus::LocalOnly, &t);
+
+        // Wide Trash list row: 64px height, no sync dot, tag chip, expiration subtitle, inline Restore pill.
+        let wide_ctx = egui::Context::default();
+        let wide_vp = Vec2::new(1280.0, 800.0);
+        let mut wide_row = Rect::NOTHING;
+        let mut wide_texts = Vec::new();
+        let mut wide_shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = wide_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, wide_vp)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    wide_row = show_inner(&mut app, ui).card_rects[0];
+                },
+            );
+            wide_texts.clear();
+            for c in &out.shapes {
+                collect_text_rects(&c.shape, &mut wide_texts);
+            }
+            wide_shapes = std::mem::take(&mut out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            (wide_row.height() - 64.0).abs() <= 0.5,
+            "expected Trash list row height 64px, got {}",
+            wide_row.height()
+        );
+        let wide_dots: usize = wide_shapes
+            .iter()
+            .map(|c| count_sync_dots(&c.shape, sync_fg, wide_row))
+            .sum();
+        assert_eq!(wide_dots, 0, "Trash list row must not draw a sync dot");
+        assert!(
+            wide_texts
+                .iter()
+                .any(|(s, r)| s == "#art" && wide_row.contains(r.center()))
+        );
+        assert!(wide_texts.iter().any(|(s, r)| wide_row.contains(r.center())
+            && (s.contains("days left to restore")
+                || s.contains("day left to restore")
+                || s.contains("Expires today"))));
+        let restore_pill_rect = wide_texts
+            .iter()
+            .find(|(s, r)| s == "Restore" && wide_row.contains(r.center()))
+            .map(|(_, r)| *r)
+            .expect("expected inline Restore pill on wide Trash list row");
+
+        // Clicking inline Restore pill restores the notebook directly.
+        for (pressed, time) in [(true, 0.1), (false, 0.15)] {
+            let out = wide_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, wide_vp)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(restore_pill_rect.center()),
+                        egui::Event::PointerButton {
+                            pos: restore_pill_rect.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.session.trashed_notebooks.is_empty());
+        assert!(!app.view.library_show_trash);
+
+        // Compact Trash list row (< 460px): hides inline Restore pill, keeps three-dot menu & Sort control.
+        let restored_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|n| n.title == "Studio Sketch")
+            .unwrap();
+        app.session
+            .execute("notebook.delete", &json!({ "index": restored_idx }))
+            .unwrap();
+        app.view.library_show_trash = true;
+        let compact_ctx = egui::Context::default();
+        let compact_vp = Vec2::new(400.0, 700.0);
+        let mut compact_row = Rect::NOTHING;
+        let mut compact_texts = Vec::new();
+        for _ in 0..2 {
+            let out = compact_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, compact_vp)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    compact_row = show_inner(&mut app, ui).card_rects[0];
+                },
+            );
+            compact_texts.clear();
+            for c in &out.shapes {
+                collect_text_rects(&c.shape, &mut compact_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            !compact_texts
+                .iter()
+                .any(|(s, r)| s == "Restore" && compact_row.contains(r.center())),
+            "compact Trash list row should hide inline Restore pill"
+        );
+        assert!(
+            compact_texts.iter().any(|(s, _)| s == "Date"),
+            "compact Trash view should still render Sort control in utility bar"
+        );
+
+        let more_pos = pos2(compact_row.right() - 12.0 - 13.0, compact_row.center().y);
+        let mut menu_texts = Vec::new();
+        for (time, events) in [
+            (
+                0.10,
+                vec![
+                    egui::Event::PointerMoved(more_pos),
+                    egui::Event::PointerButton {
+                        pos: more_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+            (
+                0.14,
+                vec![egui::Event::PointerButton {
+                    pos: more_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+            (0.18, vec![]),
+        ] {
+            let out = compact_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, compact_vp)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            menu_texts.clear();
+            for c in &out.shapes {
+                collect_text_rects(&c.shape, &mut menu_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        let restore_item = menu_texts
+            .iter()
+            .find(|(s, _)| s == "Restore Notebook")
+            .map(|(_, r)| *r)
+            .expect("compact Trash list three-dot menu must offer Restore Notebook");
+        assert!(!menu_texts.iter().any(|(s, _)| s.contains("Delete forever")));
+
+        for (pressed, time) in [(true, 0.24), (false, 0.28)] {
+            let out = compact_ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, compact_vp)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(restore_item.center()),
+                        egui::Event::PointerButton {
+                            pos: restore_item.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.session.trashed_notebooks.is_empty());
+    }
+
+    #[test]
+    fn trash_sorting_and_extended_search_work_deterministically() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Charlie Notes",
+                    "preset": "EngineeringGrid",
+                    "folder_path": "Work/Ops",
+                    "tags": ["infra"],
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Alpha Manual",
+                    "preset": "SketchBlank",
+                    "folder_path": "School/Bio",
+                    "tags": ["exam"],
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Beta Cornell",
+                    "preset": "LectureCornell",
+                    "folder_path": "Personal",
+                    "tags": ["reading"],
+                }),
+            )
+            .unwrap();
+        // Mark Alpha Manual as PDF-backed so Type sort separates it from plain notebooks.
+        let alpha_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.title == "Alpha Manual")
+            .unwrap();
+        Arc::make_mut(&mut app.session.notebooks[alpha_idx]).pdf_backdrop =
+            Some(papercraft_doc::PdfPageBackdrop {
+                pdf_index: 0,
+                page_index: 0,
+            });
+        for title in ["Charlie Notes", "Alpha Manual", "Beta Cornell"] {
+            let idx = app
+                .session
+                .notebooks
+                .iter()
+                .position(|d| d.title == title)
+                .unwrap();
+            app.session
+                .execute("notebook.delete", &json!({ "index": idx }))
+                .unwrap();
+        }
+        // Assign distinct deletion timestamps so Date sort order is strictly deterministic.
+        for entry in &mut app.session.trashed_notebooks {
+            entry.deleted_at_ms = match entry.doc.title.as_str() {
+                "Charlie Notes" => 1_000,
+                "Alpha Manual" => 3_000,
+                "Beta Cornell" => 2_000,
+                _ => 0,
+            };
+        }
+        let ordered = |app: &PaperCraftApp| -> Vec<String> {
+            matching_trash_indices(app)
+                .into_iter()
+                .map(|i| app.session.trashed_notebooks[i].doc.title.clone())
+                .collect()
+        };
+
+        app.session.prefs.library_sort_by = LibrarySortBy::ModifiedDate;
+        app.session.prefs.library_sort_ascending = false;
+        assert_eq!(
+            ordered(&app),
+            vec!["Alpha Manual", "Beta Cornell", "Charlie Notes"]
+        );
+        app.session.prefs.library_sort_ascending = true;
+        assert_eq!(
+            ordered(&app),
+            vec!["Charlie Notes", "Beta Cornell", "Alpha Manual"]
+        );
+
+        app.session.prefs.library_sort_by = LibrarySortBy::Name;
+        app.session.prefs.library_sort_ascending = true;
+        assert_eq!(
+            ordered(&app),
+            vec!["Alpha Manual", "Beta Cornell", "Charlie Notes"]
+        );
+        app.session.prefs.library_sort_ascending = false;
+        assert_eq!(
+            ordered(&app),
+            vec!["Charlie Notes", "Beta Cornell", "Alpha Manual"]
+        );
+
+        app.session.prefs.library_sort_by = LibrarySortBy::Type;
+        app.session.prefs.library_sort_ascending = true;
+        assert_eq!(
+            ordered(&app),
+            vec!["Charlie Notes", "Beta Cornell", "Alpha Manual"]
+        );
+        app.session.prefs.library_sort_ascending = false;
+        assert_eq!(
+            ordered(&app),
+            vec!["Alpha Manual", "Beta Cornell", "Charlie Notes"]
+        );
+
+        // Extended search matches title, folder path, paper template, and tag.
+        app.view.library_search = "bio".to_string();
+        assert_eq!(ordered(&app), vec!["Alpha Manual"]);
+        app.view.library_search = "cornell".to_string();
+        assert_eq!(ordered(&app), vec!["Beta Cornell"]);
+        app.view.library_search = "infra".to_string();
+        assert_eq!(ordered(&app), vec!["Charlie Notes"]);
+        app.view.library_search = "nonexistent".to_string();
+        assert!(ordered(&app).is_empty());
+    }
+
+    #[test]
+    fn trash_cards_adapt_aspect_ratios_and_render_cover_annotations_in_light_and_dark() {
+        let mut app = PaperCraftApp::default();
+        for (title, cover, w, h) in [
+            ("Portrait Trash", "RisographArch", 1200, 1600),
+            ("Square Trash", "SunburstWaves", 1400, 1400),
+            ("Landscape Trash", "BlueprintGrid", 1920, 1080),
+        ] {
+            app.session
+                .execute(
+                    "notebook.create",
+                    &json!({ "title": title, "cover": cover, "width": w, "height": h }),
+                )
+                .unwrap();
+        }
+        // Add an annotation directly on Page 1 (Cover) of Portrait Trash before deleting.
+        let p_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.title == "Portrait Trash")
+            .unwrap();
+        let mut annotated = (*app.session.notebooks[p_idx]).clone();
+        annotated.sync_active_to_pages();
+        let sid = annotated.alloc_stroke_id();
+        if let Some(cover_page) = annotated.pages.get_mut(0) {
+            cover_page.is_cover = true;
+            cover_page
+                .strokes
+                .push(Arc::new(papercraft_doc::InkStroke::new(
+                    sid,
+                    papercraft_doc::PenSettings::ball_pen(),
+                    vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                        100.0, 120.0, 0.7,
+                    )],
+                    vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                        240.0, 180.0, 0.7,
+                    )],
+                )));
+        }
+        app.session.notebooks[p_idx] = Arc::new(annotated);
+
+        for title in ["Portrait Trash", "Square Trash", "Landscape Trash"] {
+            let idx = app
+                .session
+                .notebooks
+                .iter()
+                .position(|d| d.title == title)
+                .unwrap();
+            app.session
+                .execute("notebook.delete", &json!({ "index": idx }))
+                .unwrap();
+        }
+        app.view.library_show_trash = true;
+
+        let ctx = egui::Context::default();
+        let vp = Vec2::new(1280.0, 900.0);
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
+            app.session.prefs.theme = theme;
+            let mut card_rects = Vec::new();
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_visuals(ui.ctx(), theme);
+                        card_rects = show_inner(&mut app, ui).card_rects;
+                    },
+                );
+                out.drop_without_applying_deltas();
+            }
+            assert_eq!(card_rects.len(), 3);
+            for rect in &card_rects {
+                assert!((rect.height() - CARD_HEIGHT).abs() <= 0.5);
+            }
+            let showcase = Rect::from_min_max(
+                card_rects[0].min,
+                pos2(
+                    card_rects[0].right(),
+                    card_rects[0].bottom() - NOTEBOOK_CAPTION_HEIGHT - 6.0,
+                ),
+            );
+            let p =
+                crate::cover_art::adaptive_notebook_cover_rect(showcase, (1200, 1600), true, 0.0);
+            let s =
+                crate::cover_art::adaptive_notebook_cover_rect(showcase, (1400, 1400), true, 0.0);
+            let l =
+                crate::cover_art::adaptive_notebook_cover_rect(showcase, (1920, 1080), true, 0.0);
+            assert!(p.height() > p.width());
+            assert!((s.width() - s.height()).abs() <= 2.0);
+            assert!(l.width() > l.height());
+        }
     }
 
     #[test]
