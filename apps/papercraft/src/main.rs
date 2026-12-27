@@ -110,6 +110,7 @@ fn absolutize_startup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 type RepaintWakerSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
+#[cfg(any(target_os = "windows", test))]
 fn fnv1a_64_with_offset(bytes: &[u8], offset: u64) -> u64 {
     const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
     let mut hash = offset;
@@ -120,6 +121,7 @@ fn fnv1a_64_with_offset(bytes: &[u8], offset: u64) -> u64 {
     hash
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn single_instance_key_for_library_dir(dir: Option<&Path>) -> String {
     let normalized = dir.map_or_else(
         || "default".to_string(),

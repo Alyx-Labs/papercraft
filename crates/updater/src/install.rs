@@ -792,6 +792,7 @@ pub fn build_msiexec_upgrade_args(msi_path: &Path, log_path: &Path) -> Vec<OsStr
     ]
 }
 
+#[cfg(target_os = "windows")]
 fn resolve_msiexec_path() -> PathBuf {
     if let Some(sys_root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
         let candidate = PathBuf::from(sys_root).join("System32").join("msiexec.exe");

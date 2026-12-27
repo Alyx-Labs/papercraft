@@ -189,11 +189,14 @@ fn map_egui_cursor_to_wayland(
 #[cfg(target_os = "linux")]
 pub fn attach_wayland_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut PlatformHooks) {
     use papercraft_ui_egui::stylus::{ConnectedStylusInfo, PenSample};
-    use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+    use raw_window_handle::{
+        HasDisplayHandle as _, HasWindowHandle as _, RawDisplayHandle, RawWindowHandle,
+    };
 
-    let (Ok(RawDisplayHandle::Wayland(display)), Ok(RawWindowHandle::Wayland(window))) =
-        (&cc.raw_display_handle, &cc.raw_window_handle)
-    else {
+    let (Ok(RawDisplayHandle::Wayland(display)), Ok(RawWindowHandle::Wayland(window))) = (
+        cc.display_handle().map(|h| h.as_raw()),
+        cc.window_handle().map(|h| h.as_raw()),
+    ) else {
         return;
     };
 
