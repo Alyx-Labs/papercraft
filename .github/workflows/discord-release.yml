@@ -25,6 +25,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
       || (github.event.release.tag_name != 'v0.9.1' && github.event.release.tag_name != 'v0.11.1' && github.event.release.tag_name != 'v0.11.2' && !github.event.release.prerelease && !github.event.release.draft)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:

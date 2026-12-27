@@ -3,6 +3,7 @@ name = "papercraft-paint"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Handwriting and drawing engine: 1-Euro, Pulled-String, EMA, Gaussian & StreamLine stabilizers, Catmull-Rom splines, pen physics, ribbon meshing, CPU rasterizer, and erasers"
 
 [dependencies]

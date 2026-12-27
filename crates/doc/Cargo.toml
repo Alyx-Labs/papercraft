@@ -3,6 +3,7 @@ name = "papercraft-doc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Pure-data document model for PaperCraft ink strokes, pens, stabilizers, pressure curves, and paper templates"
 
 [dependencies]

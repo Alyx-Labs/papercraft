@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -14,6 +18,7 @@ jobs:
   workspace-checks:
     name: Layers, Clippy & Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -32,11 +37,17 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --workspace
-      - name: Verify third-party licenses & FOSS compliance
+      - name: Install cargo-deny
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Verify third-party licenses, FOSS compliance & advisories
         if: runner.os == 'Linux'
         run: |
           cargo fetch --locked
           python3 -B .github/scripts/generate_third_party_licenses.py --check
+          cargo deny check
       - name: Setup .NET SDK for WiX
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4
@@ -62,6 +73,7 @@ jobs:
   web-wasm:
     name: WebAssembly & Trunk Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # Preserve target_features so wasm-bindgen can configure wasm-opt.
       CARGO_PROFILE_RELEASE_STRIP: none
@@ -85,8 +97,11 @@ jobs:
   release-scripts:
     name: Release & Signing Scripts
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Verify release version synchronization
+        run: python3 -B .github/scripts/prepare_release.py --check
       - name: Run release automation unit tests
         run: python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
       - name: Validate Android release metadata
@@ -100,6 +115,7 @@ jobs:
   macos-check:
     name: macOS Check (arm64 & x86_64)
     runs-on: xcode-27
+    timeout-minutes: 45
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:

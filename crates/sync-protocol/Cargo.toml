@@ -3,6 +3,7 @@ name = "papercraft-sync-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Shared wire protocol, DTOs, and validation for PaperCraft account and sync"
 
 [dependencies]

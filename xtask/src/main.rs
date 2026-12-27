@@ -15,7 +15,7 @@ mod windows_msi;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 fn is_workspace_root(dir: &Path) -> bool {
     dir.join("Cargo.toml").is_file() && dir.join("apps").join("papercraft-web").is_dir()
@@ -213,6 +213,36 @@ fn run_trunk(subcommand: &str, default_args: &[&str], extra_args: &[String]) -> 
     }
 }
 
+fn run_python_step(label: &str, args: &[&str]) -> Result<(), String> {
+    let root = workspace_root()?;
+    println!("==> {label}");
+    let candidates: [&str; 2] = if cfg!(windows) {
+        ["python", "python3"]
+    } else {
+        ["python3", "python"]
+    };
+    for bin in candidates {
+        match Command::new(bin)
+            .arg("-B")
+            .args(args)
+            .current_dir(&root)
+            .status()
+        {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => {
+                return Err(format!("{label} failed with status {status}"));
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!("failed to start `{bin}` for {label}: {err}"));
+            }
+        }
+    }
+    Err(format!(
+        "failed to find Python 3 (`python` or `python3`) for {label}"
+    ))
+}
+
 fn run_license_check() -> Result<(), String> {
     let root = workspace_root()?;
     let script = root
@@ -225,35 +255,118 @@ fn run_license_check() -> Result<(), String> {
             script.display()
         ));
     }
-    println!("==> Checking third-party licenses and FOSS compliance");
-    let candidates: [&str; 2] = if cfg!(windows) {
-        ["python", "python3"]
-    } else {
-        ["python3", "python"]
-    };
-    for bin in candidates {
-        match Command::new(bin)
-            .args([
-                "-B",
-                ".github/scripts/generate_third_party_licenses.py",
-                "--check",
-            ])
-            .current_dir(&root)
-            .status()
-        {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => {
-                return Err(format!(
-                    "third-party license check failed with status {status}"
-                ));
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            Err(err) => {
-                return Err(format!("failed to start `{bin}` for license check: {err}"));
-            }
+    run_python_step(
+        "Checking third-party licenses and FOSS compliance",
+        &[
+            ".github/scripts/generate_third_party_licenses.py",
+            "--check",
+        ],
+    )
+}
+
+fn run_wasm_checks() -> Result<(), String> {
+    run_cargo_step(
+        "Checking wasm32 target",
+        &[
+            "check",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-p",
+            "papercraft-web",
+            "--all-targets",
+        ],
+    )?;
+    run_cargo_step(
+        "Running Clippy for wasm32 target",
+        &[
+            "clippy",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-p",
+            "papercraft-web",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )
+}
+
+fn parse_release_check_args(args: &[String]) -> Result<bool, String> {
+    let mut strict = false;
+    for arg in args {
+        if arg == "--strict" {
+            strict = true;
+        } else {
+            return Err(format!(
+                "unknown flag `{arg}` for `release-check` (expected optional `--strict`)"
+            ));
         }
     }
-    Err("failed to find Python 3 (`python` or `python3`) for license check".to_string())
+    Ok(strict)
+}
+
+fn run_cargo_deny_check(strict: bool) -> Result<(), String> {
+    let available = Command::new("cargo")
+        .args(["deny", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if available {
+        return run_cargo_step(
+            "Checking dependency advisories, licenses, bans, and sources (cargo-deny)",
+            &["deny", "check"],
+        );
+    }
+    if strict {
+        return Err(
+            "`cargo-deny` is required with `--strict`; install it via `cargo install --locked cargo-deny`"
+                .to_string(),
+        );
+    }
+    println!(
+        "WARN: `cargo-deny` is not installed; skipping dependency advisory/ban check (install via `cargo install --locked cargo-deny` or pass `--strict` to require it)."
+    );
+    Ok(())
+}
+
+fn run_release_check(extra_args: &[String]) -> Result<(), String> {
+    let strict = parse_release_check_args(extra_args)?;
+    run_ci()?;
+    run_wasm_checks()?;
+    run_python_step(
+        "Running release & signing script unit tests",
+        &[
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            ".github/scripts",
+            "-p",
+            "test_*.py",
+            "-v",
+        ],
+    )?;
+    run_python_step(
+        "Checking release version synchronization",
+        &[".github/scripts/prepare_release.py", "--check"],
+    )?;
+    let images_dir = workspace_root()?.join("fastlane/metadata/android/en-US/images");
+    if images_dir.is_dir() {
+        run_python_step(
+            "Validating Android store metadata (strict)",
+            &[
+                ".github/scripts/android_release.py",
+                "validate-metadata",
+                "--strict",
+            ],
+        )?;
+    }
+    run_cargo_deny_check(strict)?;
+    println!("release-check ok");
+    Ok(())
 }
 
 fn run_ci() -> Result<(), String> {
@@ -303,6 +416,13 @@ fn main() -> ExitCode {
             }
         },
         Some("ci") => match run_ci() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("release-check") => match run_release_check(&rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("{err}");
@@ -360,13 +480,13 @@ fn main() -> ExitCode {
         },
         Some(other) => {
             eprintln!(
-                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, update-dev-server, windows-msi, android-check, android-apk, or android-aab)"
+                "unknown xtask command `{other}` (expected: layers, branding, ci, release-check, web, web-build, update-dev-server, windows-msi, android-check, android-apk, or android-aab)"
             );
             ExitCode::FAILURE
         }
         None => {
             eprintln!(
-                "usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server|windows-msi|android-check|android-apk|android-aab>"
+                "usage: cargo xtask <layers|branding|ci|release-check|web|web-build|update-dev-server|windows-msi|android-check|android-apk|android-aab>"
             );
             ExitCode::FAILURE
         }
@@ -475,5 +595,15 @@ mod tests {
         assert!(!is_forbidden_tracked_artifact(
             "crates/engine/tests/compatibility_simulation.rs"
         ));
+    }
+
+    #[test]
+    fn parse_release_check_args_handles_optional_strict_flag() {
+        assert_eq!(parse_release_check_args(&[]), Ok(false));
+        assert_eq!(
+            parse_release_check_args(&["--strict".to_string()]),
+            Ok(true)
+        );
+        assert!(parse_release_check_args(&["--unknown".to_string()]).is_err());
     }
 }

@@ -23,6 +23,7 @@ jobs:
   build:
     name: Build WebAssembly Bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # Preserve target_features so wasm-bindgen can configure wasm-opt.
       CARGO_PROFILE_RELEASE_STRIP: none
@@ -61,6 +62,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

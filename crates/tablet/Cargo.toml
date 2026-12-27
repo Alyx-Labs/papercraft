@@ -3,6 +3,7 @@ name = "papercraft-tablet"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Cross-platform pen tablet pressure, tilt, rotation, barrel button, and eraser-end input"
 
 # Only `src/windows.rs`, `src/macos.rs`, `src/android.rs`, and `src/wayland.rs` allow localized unsafe OS interop with SAFETY comments;

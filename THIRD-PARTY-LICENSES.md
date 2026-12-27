@@ -79,7 +79,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `resvg` | `0.45.1` | Upstream contributors | `Apache-2.0 OR MIT` | `papercraft-compose`, `workspace` | [github.com/linebender/resvg](https://github.com/linebender/resvg) |
 | `rustix` | `0.38.44`, `1.1.6` | Dan Gohman, Jakub Konka | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | `papercraft-tablet` | [github.com/bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) |
 | `serde` | `1.0.229` | Erick Tryzelaar, David Tolnay | `MIT OR Apache-2.0` | `papercraft-cli`, `papercraft-color`, `papercraft-doc`, `papercraft-engine`, `papercraft-format`, `papercraft-geom`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace` | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
-| `serde_json` | `1.0.154` | Upstream contributors | `MIT OR Apache-2.0` | `papercraft-cli`, `papercraft-engine`, `papercraft-format`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace`, `xtask` | [github.com/serde-rs/json](https://github.com/serde-rs/json) |
+| `serde_json` | `1.0.157` | Upstream contributors | `MIT OR Apache-2.0` | `papercraft-cli`, `papercraft-engine`, `papercraft-format`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace`, `xtask` | [github.com/serde-rs/json](https://github.com/serde-rs/json) |
 | `sha2` | `0.11.1` | RustCrypto Developers | `MIT OR Apache-2.0` | `papercraft-engine`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-updater`, `workspace`, `xtask` | [github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `thiserror` | `1.0.69`, `2.0.21` | David Tolnay | `MIT OR Apache-2.0` | `papercraft-engine`, `papercraft-format`, `papercraft-raster`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `workspace` | [github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
 | `tokio` | `1.54.1` | Tokio Contributors | `MIT` | `papercraft-server-cli`, `workspace` | [github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
@@ -572,7 +572,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `serde` | `1.0.229` | `MIT OR Apache-2.0` | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
-| `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | [github.com/serde-rs/json](https://github.com/serde-rs/json) |
+| `serde_json` | `1.0.157` | `MIT OR Apache-2.0` | [github.com/serde-rs/json](https://github.com/serde-rs/json) |
 | `serde_path_to_error` | `0.1.20` | `MIT OR Apache-2.0` | [github.com/dtolnay/path-to-error](https://github.com/dtolnay/path-to-error) |
 | `serde_repr` | `0.1.21` | `MIT OR Apache-2.0` | [github.com/dtolnay/serde-repr](https://github.com/dtolnay/serde-repr) |
 | `serde_urlencoded` | `0.7.1` | `MIT/Apache-2.0` | [github.com/nox/serde_urlencoded](https://github.com/nox/serde_urlencoded) |

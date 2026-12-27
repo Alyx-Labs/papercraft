@@ -3,6 +3,7 @@ name = "papercraft-compose"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Deterministic CPU page compositor rendering paper templates, ink strokes, and placed text"
 
 [dependencies]

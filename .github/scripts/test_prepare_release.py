@@ -314,6 +314,157 @@ class PrepareReleaseTests(unittest.TestCase):
             self.assertIn("\n  pull_request:", workflow)
             self.assertIn("\n  workflow_dispatch:", workflow)
 
+    def test_prepare_release_check_mode_validates_sync_and_catches_drift(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        tag, errors = module.check_release_sync(repo_root=repo_root)
+        self.assertTrue(tag.startswith("v"))
+        self.assertEqual(errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nversion = "0.17.2"\n', encoding="utf-8"
+            )
+            release_yml = root / ".github" / "workflows" / "release.yml"
+            release_yml.parent.mkdir(parents=True)
+            release_yml.write_text(
+                '          else\n            APP_VER="0.17.2"\n          fi\n',
+                encoding="utf-8",
+            )
+            readme = root / "README.md"
+            readme.write_text(
+                '<img alt="Release v0.17.2-beta" '
+                'src="https://img.shields.io/badge/release-v0.17.2--beta-10b981?style=flat-square">\n'
+                '[GitHub Releases (`v0.17.2-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest)\n',
+                encoding="utf-8",
+            )
+            ver_props = (
+                root / "apps" / "papercraft-android" / "android" / "version.properties"
+            )
+            ver_props.parent.mkdir(parents=True)
+            ver_props.write_text(
+                "VERSION_NAME=0.17.2\nVERSION_CODE=170299\n", encoding="utf-8"
+            )
+
+            module.prepare_release(
+                repo_root=root,
+                raw_version="0.18.0",
+                skip_cargo_lock=True,
+                write_changelog=False,
+            )
+            tag_out, errs = module.check_release_sync(
+                repo_root=root, expected_tag="v0.18.0"
+            )
+            self.assertEqual(tag_out, "v0.18.0")
+            self.assertEqual(errs, [])
+
+            _, tag_errs = module.check_release_sync(
+                repo_root=root, expected_tag="v0.18.1"
+            )
+            self.assertTrue(any("Expected tag" in err for err in tag_errs))
+
+            ver_props.write_text(
+                "VERSION_NAME=0.17.9\nVERSION_CODE=170999\n", encoding="utf-8"
+            )
+            _, props_errs = module.check_release_sync(repo_root=root)
+            self.assertTrue(any("VERSION_NAME" in err for err in props_errs))
+            self.assertTrue(any("VERSION_CODE" in err for err in props_errs))
+            ver_props.write_text(
+                "VERSION_NAME=0.18.0\nVERSION_CODE=180099\n", encoding="utf-8"
+            )
+
+            release_yml.write_text(
+                '          else\n            APP_VER="0.17.2"\n          fi\n',
+                encoding="utf-8",
+            )
+            _, app_ver_errs = module.check_release_sync(repo_root=root)
+            self.assertTrue(any("APP_VER" in err for err in app_ver_errs))
+            release_yml.write_text(
+                '          else\n            APP_VER="0.18.0"\n          fi\n',
+                encoding="utf-8",
+            )
+
+            readme.write_text(
+                '<img alt="Release v0.17.2-beta" '
+                'src="https://img.shields.io/badge/release-v0.17.2--beta-10b981?style=flat-square">\n'
+                '[GitHub Releases (`v0.17.2-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest)\n',
+                encoding="utf-8",
+            )
+            _, readme_errs = module.check_release_sync(repo_root=root)
+            self.assertTrue(any("README.md" in err for err in readme_errs))
+
+            # Prerelease skips README.md check.
+            module.prepare_release(
+                repo_root=root,
+                raw_version="0.18.0-rc.1",
+                skip_cargo_lock=True,
+                write_changelog=False,
+            )
+            pre_tag, pre_errs = module.check_release_sync(
+                repo_root=root, expected_tag="v0.18.0-rc.1"
+            )
+            self.assertEqual(pre_tag, "v0.18.0-rc.1")
+            self.assertEqual(pre_errs, [])
+
+    def test_release_workflow_runs_verify_gate_and_locked_builds(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        release_yml = (repo_root / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("\nconcurrency:\n", release_yml)
+        self.assertIn("cancel-in-progress: false", release_yml)
+        self.assertIn("cargo build --release --locked --target", release_yml)
+        self.assertIn("needs: [resolve, verify, desktop, web, android]", release_yml)
+
+        verify_idx = release_yml.index("\n  verify:")
+        desktop_idx = release_yml.index("\n  desktop:")
+        verify_block = release_yml[verify_idx:desktop_idx]
+        for expected in (
+            'prepare_release.py --check --expected-tag "${RELEASE_TAG}"',
+            "cargo fmt --all -- --check",
+            "cargo xtask layers",
+            "cargo clippy --locked --workspace --all-targets -- -D warnings",
+            "cargo test --locked --workspace",
+            "generate_third_party_licenses.py --check",
+            "cargo deny check",
+            'python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v',
+        ):
+            self.assertIn(expected, verify_block)
+
+    def test_all_workflows_declare_permissions_timeouts_and_safe_concurrency(self):
+        import re
+
+        repo_root = Path(__file__).resolve().parents[2]
+        workflows_dir = repo_root / ".github" / "workflows"
+        workflow_files = sorted(workflows_dir.glob("*.yml"))
+        self.assertEqual(len(workflow_files), 7)
+
+        for wf_path in workflow_files:
+            text = wf_path.read_text(encoding="utf-8")
+            self.assertIn("\npermissions:", text, msg=f"missing permissions in {wf_path.name}")
+            jobs_match = re.search(r"(?m)^jobs:\s*$", text)
+            self.assertIsNotNone(jobs_match, msg=f"missing jobs section in {wf_path.name}")
+            jobs_text = text[jobs_match.end() :]
+            job_starts = list(re.finditer(r"(?m)^  ([a-zA-Z0-9_-]+):\s*$", jobs_text))
+            self.assertGreater(len(job_starts), 0, msg=f"no jobs found in {wf_path.name}")
+            for i, match in enumerate(job_starts):
+                end = job_starts[i + 1].start() if i + 1 < len(job_starts) else len(jobs_text)
+                job_block = jobs_text[match.start() : end]
+                self.assertIn(
+                    "\n    timeout-minutes:",
+                    job_block,
+                    msg=f"job `{match.group(1)}` missing timeout-minutes in {wf_path.name}",
+                )
+
+            if wf_path.name in ("ci.yml", "android.yml"):
+                self.assertIn("\nconcurrency:", text, msg=f"missing concurrency in {wf_path.name}")
+                self.assertIn(
+                    "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                    text,
+                    msg=f"bad concurrency cancellation in {wf_path.name}",
+                )
+                self.assertNotIn("\n  push:", text, msg=f"unexpected push trigger in {wf_path.name}")
+
 
 if __name__ == "__main__":
     unittest.main()

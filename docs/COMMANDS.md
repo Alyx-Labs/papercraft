@@ -292,8 +292,14 @@ cargo build --release -p papercraft-cli
 ### 6.2 Workspace Verification & CI Checks
 
 ```powershell
-# Full CI check suite (layer boundaries, formatting, clippy, and all tests)
+# Full CI check suite (layer boundaries, formatting, clippy, workspace tests, and licenses)
 cargo xtask ci
+
+# Full pre-release verification suite (CI + wasm32 + release script tests + version sync + Android metadata + cargo-deny)
+cargo xtask release-check --strict
+
+# Dependency advisories, licenses, bans, and sources check
+cargo deny check
 
 # Check only architecture layer rules (L0 -> L6)
 cargo xtask layers

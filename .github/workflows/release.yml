@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   # Appended to public GitHub Release titles (e.g. "PaperCraft v0.11.1 Beta")
@@ -31,6 +35,7 @@ jobs:
   resolve:
     name: Resolve Release Tag
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
@@ -84,10 +89,51 @@ jobs:
           echo "is_prerelease=${is_pre}" >> "$GITHUB_OUTPUT"
           echo "release_title=${release_title}" >> "$GITHUB_OUTPUT"
 
+  verify:
+    name: Verify Quality, Tests, Licenses & Version Sync
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Verify release version synchronization
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: python3 -B .github/scripts/prepare_release.py --check --expected-tag "${RELEASE_TAG}"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Verify architecture layers
+        run: cargo xtask layers
+      - name: Run Clippy (workspace & wasm32)
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo check --locked --target wasm32-unknown-unknown -p papercraft-web --all-targets
+          cargo clippy --locked --target wasm32-unknown-unknown -p papercraft-web --all-targets --no-deps -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --locked --workspace
+      - name: Verify third-party licenses, FOSS compliance & advisories
+        run: |
+          cargo fetch --locked
+          python3 -B .github/scripts/generate_third_party_licenses.py --check
+          cargo deny check
+      - name: Run release & signing script unit tests
+        run: python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
+
   desktop:
     name: Build Desktop (${{ matrix.target }})
     needs: [resolve]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +181,7 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
           echo "SDKROOT=${sdk_path}" >> "$GITHUB_ENV"
       - name: Build GUI release binaries
-        run: cargo build --release --target ${{ matrix.target }} -p papercraft -p papercraft-server
+        run: cargo build --release --locked --target ${{ matrix.target }} -p papercraft -p papercraft-server
       - name: Verify macOS binary architectures
         if: runner.os == 'macOS'
         shell: bash
@@ -413,6 +459,7 @@ jobs:
     name: Build WebAssembly Bundle
     needs: [resolve]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # Preserve target_features so wasm-bindgen can configure wasm-opt,
       # including when rebuilding older tags that stripped symbols globally.
@@ -451,6 +498,7 @@ jobs:
     name: Build Android Release
     needs: [resolve]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -688,8 +736,9 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [resolve, desktop, web, android]
+    needs: [resolve, verify, desktop, web, android]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       actions: write
       contents: write
@@ -1093,6 +1142,7 @@ jobs:
     needs: [resolve, publish]
     if: needs.resolve.outputs.is_prerelease != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pages: write

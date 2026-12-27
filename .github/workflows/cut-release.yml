@@ -51,6 +51,7 @@ jobs:
   prepare:
     name: Prepare Verified Release Commit & Tag
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       tag: ${{ steps.tag_out.outputs.tag }}
       commit_oid: ${{ steps.verified_commit.outputs.commit_oid }}
@@ -137,10 +138,13 @@ jobs:
       - name: Validate formatting, architecture layers, and release scripts
         if: inputs.run_ci_checks
         shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
           cargo xtask layers
+          python3 -B .github/scripts/prepare_release.py --check --expected-tag "${RELEASE_TAG}"
           if [ -d fastlane/metadata/android/en-US/images ]; then
             python3 -B .github/scripts/android_release.py validate-metadata
           else

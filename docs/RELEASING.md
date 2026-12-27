@@ -15,8 +15,8 @@ A practical reference covering versioning, clean Git tags, CI/CD release channel
 |---|---|---|
 | **Push to `dev`** | *(none)* | No automatic workflows run on branch push; run [`.github/workflows/android.yml`](../.github/workflows/android.yml) via **Run workflow** (or open a PR) if you want an ephemeral debug-signed test APK artifact. Does **not** deploy Web or publish a Release. |
 | **Merge & push to `main` (no tag)** | *(none)* | No automatic workflows run on branch push; [`ci.yml`](../.github/workflows/ci.yml) and [`android.yml`](../.github/workflows/android.yml) run only on `pull_request` or manual `workflow_dispatch`. Does **not** deploy Web automatically (run [`pages.yml`](../.github/workflows/pages.yml) via **Run workflow** if you need a standalone Web deploy), create a GitHub Release, or notify Desktop/Server/Android updaters. |
-| **Push hyphenated tag (`vX.Y.Z-rc.1`)** | [`release.yml`](../.github/workflows/release.yml) | Builds all Desktop, Server, Web, and signed Android binaries as a GitHub **Pre-release**. Stable Desktop/Server `latest.json` feeds, GitHub Pages (`deploy_web`), Discord, F-Droid, Obtainium, and store uploads ignore pre-release tags. |
-| **Push clean SemVer tag (`vX.Y.Z`)** | [`release.yml`](../.github/workflows/release.yml) (incl. `deploy_web`), [`discord-release.yml`](../.github/workflows/discord-release.yml), optional [`android-store-publish.yml`](../.github/workflows/android-store-publish.yml) | Publishes Desktop, Server, Web (`papercraft-web.zip`), signed Android `.apk` (plus `.aab` & symbols artifact), `SHA256SUMS.txt`, `latest.json`, `android-latest.json`, then deploys `https://web.papercraft.ink/` and queues the Discord release announcement once every build and release upload succeeds. Auto-dispatch to Google Play / Galaxy Store runs only when `ENABLE_GOOGLE_PLAY_PUBLISH` or `ENABLE_GALAXY_STORE_PUBLISH` is set to `'true'`. |
+| **Push hyphenated tag (`vX.Y.Z-rc.1`)** | [`release.yml`](../.github/workflows/release.yml) | Runs the `verify` quality gate (version sync, `fmt`, `layers`, `clippy`, workspace tests, licenses, `cargo deny check`, and release script tests) in parallel with Desktop, Server, Web, and signed Android builds, then publishes a GitHub **Pre-release**. Stable Desktop/Server `latest.json` feeds, GitHub Pages (`deploy_web`), Discord, F-Droid, Obtainium, and store uploads ignore pre-release tags. |
+| **Push clean SemVer tag (`vX.Y.Z`)** | [`release.yml`](../.github/workflows/release.yml) (incl. `verify` & `deploy_web`), [`discord-release.yml`](../.github/workflows/discord-release.yml), optional [`android-store-publish.yml`](../.github/workflows/android-store-publish.yml) | Runs the `verify` quality gate alongside Desktop, Server, Web (`papercraft-web.zip`), and signed Android `.apk` (plus `.aab` & symbols artifact) builds, then publishes `SHA256SUMS.txt`, `latest.json`, `android-latest.json`, deploys `https://web.papercraft.ink/`, and queues the Discord release announcement once every build, check, and release upload succeeds. Auto-dispatch to Google Play / Galaxy Store runs only when `ENABLE_GOOGLE_PLAY_PUBLISH` or `ENABLE_GALAXY_STORE_PUBLISH` is set to `'true'`. |
 | **Run `Cut Verified Release` (`workflow_dispatch`)** | [`cut-release.yml`](../.github/workflows/cut-release.yml) → [`release.yml`](../.github/workflows/release.yml) | Bumps workspace versions (`Cargo.toml`, `Cargo.lock`, `version.properties`, `README.md`), commits via GitHub's native GraphQL `createCommitOnBranch` API (**Verified** by GitHub), creates/signs the `v*` tag, and dispatches the full release pipeline from the tag ref (which also deploys `https://web.papercraft.ink/` after publishing). Available from `main` and `dev` via the `target_branch` input. |
 
 ---
@@ -191,11 +191,9 @@ Run these steps locally from the repository root before merging `main` and pushi
    ```
 3. **Run full verification gates:**
    ```bash
-   cargo xtask ci
-   cargo check --target wasm32-unknown-unknown -p papercraft-web --all-targets
-   cargo clippy --target wasm32-unknown-unknown -p papercraft-web --all-targets --no-deps -- -D warnings
-   python -B -m unittest discover -s .github/scripts -p "test_*.py" -v
+   cargo xtask release-check --strict
    ```
+   *(Runs `cargo xtask ci`, `wasm32` `check`/`clippy`, `.github/scripts` unit tests, `prepare_release.py --check`, strict Android metadata validation, and `cargo deny check`.)*
 4. **Merge `dev` -> `main`, tag `vX.Y.Z`, and publish release notes** structured under `**Features**`, `**Improvements**`, and `**Bug Fixes**` (kept under Discord's 2000 UTF-16 character limit).
 
 ---

@@ -3,6 +3,7 @@ name = "papercraft-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Headless session state and JSON command registry for PaperCraft"
 
 [dependencies]

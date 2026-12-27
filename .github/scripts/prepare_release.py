@@ -270,6 +270,111 @@ def prepare_release(
     }
 
 
+def _parse_key_values(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def _check_version_properties(
+    ver_props: Path, version: str, expected_version_code: int
+) -> list[str]:
+    if not ver_props.is_file():
+        return []
+    props = _parse_key_values(ver_props)
+    errors: list[str] = []
+    if props.get("VERSION_NAME") != version:
+        errors.append(
+            f"{ver_props}: VERSION_NAME is {props.get('VERSION_NAME')!r}, expected {version!r}"
+        )
+    if props.get("VERSION_CODE") != str(expected_version_code):
+        errors.append(
+            f"{ver_props}: VERSION_CODE is {props.get('VERSION_CODE')!r}, expected {str(expected_version_code)!r}"
+        )
+    return errors
+
+
+def _check_release_workflow_fallback(release_yml: Path, core_version: str) -> list[str]:
+    if not release_yml.is_file():
+        return []
+    for line in release_yml.read_text(encoding="utf-8").splitlines():
+        match = RELEASE_YML_APP_VER_RE.match(line)
+        if match:
+            found = match.group(2)
+            if found != core_version:
+                return [
+                    f"{release_yml}: macOS fallback APP_VER is {found!r}, expected {core_version!r}"
+                ]
+            return []
+    return [f"{release_yml}: could not locate macOS fallback APP_VER"]
+
+
+def _check_readme_version(readme: Path, tag: str) -> list[str]:
+    if not readme.is_file():
+        return []
+    discord_mod = _load_sibling("discord_release")
+    core_version = tag[1:].split("-", 1)[0]
+    stage = discord_mod.release_stage_label(f"v{core_version}").lower()
+    display_tag = f"v{core_version}-{stage}" if stage else f"v{core_version}"
+    badge_tag = f"v{core_version}--{stage}" if stage else f"v{core_version}"
+    text = readme.read_text(encoding="utf-8")
+    errors: list[str] = []
+    expected_alt = f'alt="Release {display_tag}"'
+    expected_badge = f"badge/release-{badge_tag}-"
+    expected_link = (
+        f"[GitHub Releases (`{display_tag}`)]"
+        "(https://github.com/Alyx-Labs/papercraft/releases/latest)"
+    )
+    if expected_alt not in text:
+        errors.append(f"{readme}: missing release badge alt text `{expected_alt}`")
+    if expected_badge not in text:
+        errors.append(f"{readme}: missing release badge slug `{expected_badge}`")
+    if expected_link not in text:
+        errors.append(f"{readme}: missing release download link `{expected_link}`")
+    return errors
+
+
+def check_release_sync(
+    *,
+    repo_root: Path,
+    expected_tag: str | None = None,
+) -> tuple[str, list[str]]:
+    """Verify release version metadata across workspace files."""
+    android_mod = _load_sibling("android_release")
+    raw_version = android_mod.read_workspace_version(repo_root / "Cargo.toml")
+    version, core_version, is_pre = parse_clean_version(raw_version)
+    tag = f"v{version}"
+    expected_version_code = android_mod.version_code_from_semver(version)
+
+    errors: list[str] = []
+    if expected_tag is not None and expected_tag.strip() != tag:
+        errors.append(
+            f"Expected tag {expected_tag.strip()!r}, but Cargo.toml workspace version is {tag!r}"
+        )
+
+    ver_props = (
+        repo_root
+        / "apps"
+        / "papercraft-android"
+        / "android"
+        / "version.properties"
+    )
+    errors.extend(_check_version_properties(ver_props, version, expected_version_code))
+    errors.extend(
+        _check_release_workflow_fallback(
+            repo_root / ".github" / "workflows" / "release.yml", core_version
+        )
+    )
+    if not is_pre:
+        errors.extend(_check_readme_version(repo_root / "README.md", tag))
+    return tag, errors
+
+
 def _write_github_output(meta: dict[str, Any]) -> None:
     out_path = os.environ.get("GITHUB_OUTPUT", "")
     if not out_path:
@@ -290,12 +395,23 @@ def _write_github_output(meta: dict[str, Any]) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Bump and sync PaperCraft release version files."
+        description="Bump, sync, or verify PaperCraft release version files."
     )
     parser.add_argument(
         "--version",
-        required=True,
+        required=False,
+        default=None,
         help="Target SemVer version (e.g. 0.10.0 or 0.10.0-rc.3).",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify release version metadata is synchronized across workspace files.",
+    )
+    parser.add_argument(
+        "--expected-tag",
+        default=None,
+        help="Require Cargo.toml workspace version to match this tag (use with --check).",
     )
     parser.add_argument(
         "--repo-root",
@@ -328,8 +444,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parse_args(argv)
+        if args.check and args.version is not None:
+            print("Cannot combine --check with --version.", file=sys.stderr)
+            return 1
+        if not args.check and args.version is None:
+            print("Provide --version <semver> or --check.", file=sys.stderr)
+            return 1
+        if args.expected_tag is not None and not args.check:
+            print("--expected-tag can only be used with --check.", file=sys.stderr)
+            return 1
+
+        repo_root = Path(args.repo_root).resolve()
+        if args.check:
+            tag, errors = check_release_sync(
+                repo_root=repo_root,
+                expected_tag=args.expected_tag,
+            )
+            if errors:
+                for err in errors:
+                    print(f"Release version mismatch: {err}", file=sys.stderr)
+                return 1
+            print(f"Release version metadata is synchronized ({tag}).")
+            return 0
+
         meta = prepare_release(
-            repo_root=Path(args.repo_root).resolve(),
+            repo_root=repo_root,
             raw_version=args.version,
             skip_cargo_lock=args.skip_cargo_lock,
             write_changelog=args.write_fastlane_changelog,

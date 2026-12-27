@@ -3,10 +3,14 @@
 
 [advisories]
 version = 2
+ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "Linux-only desktop D-Bus client (ksni 0.3.7 / tray-icon 0.26.1 pins zbus ^5; upgrade to zbus 6 when ksni updates)" },
+]
 
 [licenses]
 version = 2
 confidence-threshold = 0.8
+unused-allowed-license = "allow"
 allow = [
     "MIT",
     "Apache-2.0",
@@ -27,6 +31,7 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
