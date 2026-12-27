@@ -761,6 +761,12 @@ fn main() -> ExitCode {
                 let Some((session, hooks)) = slot.take() else {
                     return Err("PaperCraft app state was already initialized.".into());
                 };
+                #[cfg(target_os = "linux")]
+                let hooks = {
+                    let mut hooks = hooks;
+                    unix_platform::attach_wayland_tablet_hooks(cc, &mut hooks);
+                    hooks
+                };
                 let mut app = PaperCraftApp::new(session, hooks);
                 app.init_wgpu(cc.wgpu_render_state.as_ref());
                 Ok(Box::new(app))

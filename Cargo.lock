@@ -3084,6 +3084,7 @@ dependencies = [
  "papercraft-tablet",
  "papercraft-ui-egui",
  "papercraft-updater",
+ "raw-window-handle",
  "winres",
  "zbus",
 ]
@@ -3300,6 +3301,10 @@ version = "0.16.2"
 dependencies = [
  "jni",
  "log",
+ "rustix 1.1.6",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

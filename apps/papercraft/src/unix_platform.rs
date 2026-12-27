@@ -120,6 +120,192 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
     (None, hooks)
 }
 
+#[cfg(target_os = "linux")]
+fn map_wayland_pen_event(
+    ev: papercraft_tablet::wayland_tablet::WaylandPenEvent,
+) -> papercraft_ui_egui::stylus::PlatformDirectPenEvent {
+    use papercraft_tablet::wayland_tablet::WaylandPenEvent;
+    use papercraft_ui_egui::stylus::PlatformDirectPenEvent;
+
+    match ev {
+        WaylandPenEvent::HoverMove { x, y } => PlatformDirectPenEvent::HoverMove { x, y },
+        WaylandPenEvent::Down { x, y } => PlatformDirectPenEvent::Down { x, y },
+        WaylandPenEvent::Move { x, y } => PlatformDirectPenEvent::Move { x, y },
+        WaylandPenEvent::Up { x, y } => PlatformDirectPenEvent::Up { x, y },
+        WaylandPenEvent::Cancel { x, y } => PlatformDirectPenEvent::Cancel { x, y },
+        WaylandPenEvent::HoverExit => PlatformDirectPenEvent::HoverExit,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn map_wayland_pointer_kind(
+    kind: papercraft_tablet::wayland_tablet::WaylandPointerKind,
+) -> papercraft_ui_egui::stylus::PointerDeviceKind {
+    use papercraft_tablet::wayland_tablet::WaylandPointerKind;
+    use papercraft_ui_egui::stylus::PointerDeviceKind;
+
+    match kind {
+        WaylandPointerKind::Unknown => PointerDeviceKind::Unknown,
+        WaylandPointerKind::Mouse => PointerDeviceKind::Mouse,
+        WaylandPointerKind::Pen => PointerDeviceKind::Pen,
+        WaylandPointerKind::Touch => PointerDeviceKind::Touch,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn map_egui_cursor_to_wayland(
+    icon: egui::CursorIcon,
+) -> papercraft_tablet::wayland_tablet::WaylandCursorShape {
+    use papercraft_tablet::wayland_tablet::WaylandCursorShape;
+
+    match icon {
+        egui::CursorIcon::None => WaylandCursorShape::None,
+        egui::CursorIcon::PointingHand => WaylandCursorShape::Pointer,
+        egui::CursorIcon::Text | egui::CursorIcon::VerticalText => WaylandCursorShape::Text,
+        egui::CursorIcon::Crosshair | egui::CursorIcon::Cell => WaylandCursorShape::Crosshair,
+        egui::CursorIcon::Grab => WaylandCursorShape::Grab,
+        egui::CursorIcon::Grabbing => WaylandCursorShape::Grabbing,
+        egui::CursorIcon::Move | egui::CursorIcon::AllScroll => WaylandCursorShape::Move,
+        egui::CursorIcon::ResizeHorizontal
+        | egui::CursorIcon::ResizeEast
+        | egui::CursorIcon::ResizeWest
+        | egui::CursorIcon::ResizeColumn => WaylandCursorShape::EwResize,
+        egui::CursorIcon::ResizeVertical
+        | egui::CursorIcon::ResizeNorth
+        | egui::CursorIcon::ResizeSouth
+        | egui::CursorIcon::ResizeRow => WaylandCursorShape::NsResize,
+        egui::CursorIcon::ResizeNwSe
+        | egui::CursorIcon::ResizeNorthWest
+        | egui::CursorIcon::ResizeSouthEast => WaylandCursorShape::NwseResize,
+        egui::CursorIcon::ResizeNeSw
+        | egui::CursorIcon::ResizeNorthEast
+        | egui::CursorIcon::ResizeSouthWest => WaylandCursorShape::NeswResize,
+        egui::CursorIcon::NotAllowed | egui::CursorIcon::NoDrop => WaylandCursorShape::NotAllowed,
+        _ => WaylandCursorShape::Default,
+    }
+}
+
+/// Attaches the guest Wayland `zwp_tablet_v2` monitor when running under a native Wayland window.
+#[cfg(target_os = "linux")]
+pub fn attach_wayland_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut PlatformHooks) {
+    use papercraft_ui_egui::stylus::{ConnectedStylusInfo, PenSample};
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
+    let (Ok(RawDisplayHandle::Wayland(display)), Ok(RawWindowHandle::Wayland(window))) =
+        (&cc.raw_display_handle, &cc.raw_window_handle)
+    else {
+        return;
+    };
+
+    let repaint_ctx = cc.egui_ctx.clone();
+    let monitor = match papercraft_tablet::wayland::Monitor::install(
+        display.display,
+        window.surface,
+        Arc::new(move || repaint_ctx.request_repaint()),
+    ) {
+        Ok(m) => {
+            log::info!("Installed Wayland zwp_tablet_v2 stylus monitor");
+            Arc::new(m)
+        }
+        Err(err) => {
+            log::warn!(
+                "Wayland zwp_tablet_v2 monitor unavailable, falling back to pointer input: {err}"
+            );
+            return;
+        }
+    };
+
+    let m_prepare = Arc::clone(&monitor);
+    hooks.prepare_platform_input = Some(Box::new(move || m_prepare.dispatch_pending()));
+
+    let m_events = Arc::clone(&monitor);
+    hooks.direct_pen_events = Some(Box::new(move || {
+        m_events
+            .drain_events()
+            .into_iter()
+            .map(map_wayland_pen_event)
+            .collect()
+    }));
+
+    let m_samples = Arc::clone(&monitor);
+    hooks.tablet_poll = Some(Box::new(move || {
+        m_samples
+            .drain_samples()
+            .into_iter()
+            .map(|s| PenSample {
+                pressure: s.pressure,
+                tilt_x: s.tilt_x,
+                tilt_y: s.tilt_y,
+                rotation: s.rotation,
+                eraser: s.eraser,
+                barrel: s.barrel,
+                barrel_secondary: s.barrel_secondary,
+                time_ms: s.time_ms,
+            })
+            .collect()
+    }));
+
+    // Explicit identity hook ensures touch contacts can never spoof a pen via fallback force.
+    hooks.pen_pointer_id = Some(Box::new(|| None));
+
+    let m_prox = Arc::clone(&monitor);
+    hooks.pen_in_proximity = Some(Box::new(move || m_prox.pen_in_proximity()));
+
+    let m_contact = Arc::clone(&monitor);
+    hooks.pen_in_contact = Some(Box::new(move || m_contact.pen_in_contact()));
+
+    let m_kind = Arc::clone(&monitor);
+    hooks.pointer_device_kind = Some(Box::new(move || {
+        map_wayland_pointer_kind(m_kind.pointer_device_kind())
+    }));
+
+    let m_end = Arc::clone(&monitor);
+    hooks.pen_end = Some(Box::new(move || m_end.pen_end()));
+
+    let m_barrel = Arc::clone(&monitor);
+    hooks.barrel_down = Some(Box::new(move || m_barrel.is_barrel_button_down()));
+
+    let m_sec_barrel = Arc::clone(&monitor);
+    hooks.secondary_barrel_down = Some(Box::new(move || {
+        m_sec_barrel.is_secondary_barrel_button_down()
+    }));
+
+    let m_barrel_press = Arc::clone(&monitor);
+    hooks.barrel_press_count = Some(Box::new(move || m_barrel_press.take_barrel_press_count()));
+
+    let m_sec_press = Arc::clone(&monitor);
+    hooks.secondary_barrel_press_count = Some(Box::new(move || {
+        m_sec_press.take_secondary_barrel_press_count()
+    }));
+
+    let m_dirty = Arc::clone(&monitor);
+    hooks.pen_devices_dirty = Some(Box::new(move || m_dirty.take_pen_devices_dirty()));
+
+    let m_devices = Arc::clone(&monitor);
+    hooks.connected_pen_devices = Some(Box::new(move || {
+        papercraft_tablet::linux::merge_pen_devices(
+            m_devices.connected_pen_devices(),
+            papercraft_tablet::linux::connected_pen_devices(),
+        )
+        .into_iter()
+        .map(|d| ConnectedStylusInfo {
+            name: d.name,
+            is_external: d.kind == papercraft_tablet::PenDeviceKind::External,
+        })
+        .collect()
+    }));
+
+    let m_blur = Arc::clone(&monitor);
+    hooks.on_window_focus_lost = Some(Box::new(move || m_blur.on_window_focus_lost()));
+
+    let m_cursor = Arc::clone(&monitor);
+    hooks.sync_tablet_cursor = Some(Box::new(move |icon| {
+        m_cursor.sync_cursor(map_egui_cursor_to_wayland(icon));
+    }));
+
+    hooks.on_platform_exit = Some(Box::new(move || monitor.shutdown()));
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn sanitize_print_job_title(raw: &str) -> String {
     let mut out = String::new();

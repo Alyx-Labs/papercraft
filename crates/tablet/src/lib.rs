@@ -17,6 +17,7 @@ pub mod android_ime;
 pub mod android_motion;
 pub mod appkit;
 pub mod linux;
+pub mod wayland_tablet;
 pub mod win_ink;
 pub mod win_print;
 pub mod xi;
@@ -25,6 +26,8 @@ pub mod xi;
 pub mod android;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

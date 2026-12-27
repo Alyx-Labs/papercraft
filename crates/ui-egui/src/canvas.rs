@@ -4325,7 +4325,7 @@ fn handle_pointer_canvas_event(
                 let start_xf = page_affine(app);
                 app.view.active_pointer_stroke = true;
                 app.view.active_touch_id = None;
-                let is_pen = app.stylus.is_pen_in_proximity();
+                let is_pen = app.stylus.is_pen_pointer_event();
                 let origin = if is_pen {
                     StrokeInputOrigin::Pen
                 } else if touch_device_active {
@@ -4834,7 +4834,7 @@ fn handle_text_canvas_press(
 }
 
 fn primary_press_is_pen(app: &PaperCraftApp, events: &[egui::Event]) -> bool {
-    if app.stylus.is_pen_in_proximity() {
+    if app.stylus.is_pen_pointer_event() {
         return true;
     }
     events.iter().any(|ev| match *ev {
@@ -5691,7 +5691,7 @@ fn handle_shape_input(
                 }
             }
             Some(_) => None,
-            None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_in_proximity())),
+            None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_pointer_event())),
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(app, ui, resp, screen_pos)
@@ -6182,7 +6182,7 @@ fn handle_ruler_input(
                 }
             }
             Some(_) => None,
-            None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_in_proximity())),
+            None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_pointer_event())),
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(app, ui, resp, screen_pos)
@@ -9034,7 +9034,7 @@ fn handle_selection_input(
                     pos,
                     modifiers,
                     None,
-                    app.stylus.is_pen_in_proximity(),
+                    app.stylus.is_pen_pointer_event(),
                 ) {
                     return;
                 }
@@ -33964,6 +33964,367 @@ mod tests {
         assert!(
             !sib_has_border,
             "sibling canvas sheet must not paint a border stroke"
+        );
+    }
+
+    fn find_text_rect_recursive(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<Rect> {
+        for clipped in shapes {
+            if let Shape::Text(ts) = &clipped.shape
+                && ts.galley.text().contains(needle)
+            {
+                return Some(ts.visual_bounding_rect());
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn wayland_direct_pen_taps_ui_and_draws_while_blocking_touchpad_and_touch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use crate::stylus::{ConnectedStylusInfo, PenSample, PlatformDirectPenEvent};
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+
+        let pen_prox = Arc::new(AtomicBool::new(false));
+        let pen_contact = Arc::new(AtomicBool::new(false));
+        let pen_events_q: Arc<Mutex<Vec<PlatformDirectPenEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let samples_q: Arc<Mutex<Vec<PenSample>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let devices_dirty = Arc::new(AtomicBool::new(true));
+        let p_prox = Arc::clone(&pen_prox);
+        let p_contact = Arc::clone(&pen_contact);
+        let p_events = Arc::clone(&pen_events_q);
+        let p_samples = Arc::clone(&samples_q);
+        let p_dirty = Arc::clone(&devices_dirty);
+        app.hooks.pen_pointer_id = Some(Box::new(|| None));
+        app.hooks.pen_in_proximity = Some(Box::new(move || p_prox.load(Ordering::Relaxed)));
+        app.hooks.pen_in_contact = Some(Box::new(move || p_contact.load(Ordering::Relaxed)));
+        app.hooks.direct_pen_events = Some(Box::new(move || {
+            p_events
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default()
+        }));
+        app.hooks.tablet_poll = Some(Box::new(move || {
+            p_samples
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default()
+        }));
+        app.hooks.pen_devices_dirty =
+            Some(Box::new(move || p_dirty.swap(false, Ordering::Relaxed)));
+        app.hooks.connected_pen_devices = Some(Box::new(|| {
+            vec![ConnectedStylusInfo {
+                name: "Wacom quicki2c-hid 056A:53F5 Pen".to_string(),
+                is_external: false,
+            }]
+        }));
+
+        // 1. Open Settings -> Pen tab and toggle "Draw with stylus only" using direct pen tap only.
+        app.view.inspector_open = true;
+        app.view.settings_tab = crate::SettingsTab::Pen;
+        let out_ui = run_editor_frame_with_hooks(&ctx, &mut app, 0.10, Vec::new());
+        let switch_rect = find_text_rect_recursive(&out_ui.shapes, "Draw with stylus only")
+            .expect("Draw with stylus only switch must render");
+        out_ui.drop_without_applying_deltas();
+
+        pen_prox.store(true, Ordering::Relaxed);
+        pen_events_q.lock().expect("lock").extend([
+            PlatformDirectPenEvent::Down {
+                x: switch_rect.center().x,
+                y: switch_rect.center().y,
+            },
+            PlatformDirectPenEvent::Up {
+                x: switch_rect.center().x,
+                y: switch_rect.center().y,
+            },
+        ]);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.12, Vec::new())
+            .drop_without_applying_deltas();
+        assert!(
+            app.session.prefs.stylus_only_drawing,
+            "direct Wayland pen tap must toggle UI switch"
+        );
+        assert!(app.is_stylus_connected());
+        assert_eq!(
+            app.stylus.connected_device_label(),
+            "Wacom quicki2c-hid 056A:53F5 Pen"
+        );
+
+        // 2. Draw a pressure-sensitive stroke while touchpad (wl_pointer) and touch palm fire simultaneously.
+        app.view.inspector_open = false;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.16, Vec::new())
+            .drop_without_applying_deltas();
+
+        pen_contact.store(true, Ordering::Relaxed);
+        pen_events_q.lock().expect("lock").extend([
+            PlatformDirectPenEvent::Down { x: 420.0, y: 260.0 },
+            PlatformDirectPenEvent::Move { x: 480.0, y: 270.0 },
+        ]);
+        samples_q.lock().expect("lock").extend([
+            PenSample {
+                pressure: 0.30,
+                ..Default::default()
+            },
+            PenSample {
+                pressure: 0.80,
+                ..Default::default()
+            },
+        ]);
+        let foreign_noise = vec![
+            egui::Event::PointerMoved(pos2(900.0, 600.0)),
+            egui::Event::PointerButton {
+                pos: pos2(900.0, 600.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: pos2(900.0, 600.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(77),
+                phase: egui::TouchPhase::Start,
+                pos: pos2(700.0, 500.0),
+                force: Some(0.9),
+            },
+        ];
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.18, foreign_noise)
+            .drop_without_applying_deltas();
+        assert!(app.session.live_stroke.is_some());
+
+        pen_contact.store(false, Ordering::Relaxed);
+        pen_events_q.lock().expect("lock").extend([
+            PlatformDirectPenEvent::Move { x: 540.0, y: 280.0 },
+            PlatformDirectPenEvent::Up { x: 540.0, y: 280.0 },
+        ]);
+        samples_q.lock().expect("lock").push(PenSample {
+            pressure: 0.55,
+            ..Default::default()
+        });
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.20, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        let stroke = &app.session.doc.strokes[0];
+        assert!(
+            stroke.raw_points.iter().any(|p| p.pressure < 0.5)
+                && stroke.raw_points.iter().any(|p| p.pressure > 0.65),
+            "stroke must preserve hardware pen pressure without foreign hijack"
+        );
+
+        // 3. Fast single-frame direct pen dot tap commits instead of being dropped as hover phantom.
+        pen_events_q.lock().expect("lock").extend([
+            PlatformDirectPenEvent::Down { x: 600.0, y: 320.0 },
+            PlatformDirectPenEvent::Up { x: 600.0, y: 320.0 },
+        ]);
+        samples_q.lock().expect("lock").push(PenSample {
+            pressure: 0.45,
+            ..Default::default()
+        });
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.25, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 2);
+
+        // 4. After pen exits proximity: mouse draws normally, and touch pans without drawing in stylus-only mode.
+        pen_prox.store(false, Ordering::Relaxed);
+        pen_events_q
+            .lock()
+            .expect("lock")
+            .push(PlatformDirectPenEvent::HoverExit);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.30, Vec::new())
+            .drop_without_applying_deltas();
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.35,
+            vec![
+                egui::Event::PointerMoved(pos2(450.0, 420.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(450.0, 420.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(pos2(510.0, 430.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(510.0, 430.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            3,
+            "mouse must keep drawing after pen exits proximity"
+        );
+
+        let pan_before = app.view.pan;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.40,
+            vec![egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(5),
+                phase: egui::TouchPhase::Start,
+                pos: pos2(500.0, 500.0),
+                force: Some(0.5),
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.42,
+            vec![egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(5),
+                phase: egui::TouchPhase::Move,
+                pos: pos2(560.0, 540.0),
+                force: Some(0.5),
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.44,
+            vec![egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(5),
+                phase: egui::TouchPhase::End,
+                pos: pos2(560.0, 540.0),
+                force: Some(0.5),
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            3,
+            "touch must not draw when stylus-only mode is enabled"
+        );
+        assert!(
+            (app.view.pan[0] - pan_before[0]).abs() > 10.0,
+            "touch drag must pan when stylus-only mode is enabled"
+        );
+    }
+
+    #[test]
+    fn wayland_direct_pen_barrel_shortcuts_and_inverted_eraser_work() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use crate::stylus::PlatformDirectPenEvent;
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = true;
+
+        let pen_prox = Arc::new(AtomicBool::new(true));
+        let pen_contact = Arc::new(AtomicBool::new(false));
+        let barrel = Arc::new(AtomicBool::new(false));
+        let barrel_presses = Arc::new(AtomicU32::new(0));
+        let inverted = Arc::new(AtomicBool::new(false));
+        let pen_events_q: Arc<Mutex<Vec<PlatformDirectPenEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let p_prox = Arc::clone(&pen_prox);
+        let p_contact = Arc::clone(&pen_contact);
+        let p_barrel = Arc::clone(&barrel);
+        let p_presses = Arc::clone(&barrel_presses);
+        let p_inv = Arc::clone(&inverted);
+        let p_events = Arc::clone(&pen_events_q);
+        app.hooks.pen_pointer_id = Some(Box::new(|| None));
+        app.hooks.pen_in_proximity = Some(Box::new(move || p_prox.load(Ordering::Relaxed)));
+        app.hooks.pen_in_contact = Some(Box::new(move || p_contact.load(Ordering::Relaxed)));
+        app.hooks.barrel_down = Some(Box::new(move || p_barrel.load(Ordering::Relaxed)));
+        app.hooks.barrel_press_count = Some(Box::new(move || p_presses.swap(0, Ordering::Relaxed)));
+        app.hooks.pen_end = Some(Box::new(move || Some(p_inv.load(Ordering::Relaxed))));
+        app.hooks.direct_pen_events = Some(Box::new(move || {
+            p_events
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default()
+        }));
+
+        // Barrel EraserHold switches to Eraser and restores pen on release.
+        app.session.prefs.stylus_buttons.barrel_button =
+            papercraft_doc::StylusButtonAction::EraserHold;
+        let orig_tool = app.session.active_tool;
+        barrel.store(true, Ordering::Relaxed);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.10, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.active_tool, ToolKind::Eraser);
+        barrel.store(false, Ordering::Relaxed);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.12, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.active_tool, orig_tool);
+
+        // Inverted eraser tip switches to Eraser and restores pen when flipped back.
+        inverted.store(true, Ordering::Relaxed);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.14, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.active_tool, ToolKind::Eraser);
+        inverted.store(false, Ordering::Relaxed);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.16, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.active_tool, orig_tool);
+
+        // Draw one stroke, then Undo via barrel button press count.
+        pen_contact.store(true, Ordering::Relaxed);
+        pen_events_q.lock().expect("lock").extend([
+            PlatformDirectPenEvent::Down { x: 420.0, y: 260.0 },
+            PlatformDirectPenEvent::Move { x: 480.0, y: 270.0 },
+            PlatformDirectPenEvent::Up { x: 480.0, y: 270.0 },
+        ]);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.20, Vec::new())
+            .drop_without_applying_deltas();
+        pen_contact.store(false, Ordering::Relaxed);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        app.session.prefs.stylus_buttons.barrel_button = papercraft_doc::StylusButtonAction::Undo;
+        barrel_presses.store(1, Ordering::Relaxed);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.24, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 0);
+
+        // PanCanvasHold pans the canvas on direct pen drag.
+        app.session.prefs.stylus_buttons.barrel_button =
+            papercraft_doc::StylusButtonAction::PanCanvasHold;
+        let pan_before = app.view.pan;
+        barrel.store(true, Ordering::Relaxed);
+        pen_contact.store(true, Ordering::Relaxed);
+        pen_events_q
+            .lock()
+            .expect("lock")
+            .push(PlatformDirectPenEvent::Down { x: 440.0, y: 300.0 });
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.28, Vec::new())
+            .drop_without_applying_deltas();
+        pen_events_q
+            .lock()
+            .expect("lock")
+            .push(PlatformDirectPenEvent::Move { x: 520.0, y: 340.0 });
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.30, Vec::new())
+            .drop_without_applying_deltas();
+        assert!(
+            (app.view.pan[0] - pan_before[0]).abs() > 10.0,
+            "barrel PanCanvasHold + direct pen drag must pan the canvas"
         );
     }
 }

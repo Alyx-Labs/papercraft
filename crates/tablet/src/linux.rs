@@ -50,6 +50,15 @@ pub fn classify_bus_type(hex_bus: &str) -> PenDeviceKind {
     }
 }
 
+/// Prefers live Wayland compositor tablet entries when present, falling back to sysfs discovery.
+#[must_use]
+pub fn merge_pen_devices(
+    wayland: Vec<ConnectedPenDevice>,
+    sysfs: Vec<ConnectedPenDevice>,
+) -> Vec<ConnectedPenDevice> {
+    if wayland.is_empty() { sysfs } else { wayland }
+}
+
 /// Lists connected hardware pen digitizers on Linux via `/sys/class/input`.
 #[cfg(target_os = "linux")]
 #[must_use]

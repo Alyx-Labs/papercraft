@@ -1457,7 +1457,12 @@ pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
 pub type ButtonPressCountFn = Box<dyn FnMut() -> u32>;
 pub type PenContactEventsFn = Box<dyn FnMut() -> Vec<stylus::PenContactEvent>>;
+pub type DirectPenEventsFn = Box<dyn FnMut() -> Vec<stylus::PlatformDirectPenEvent>>;
 pub type StylusPointEventsFn = Box<dyn FnMut() -> Vec<stylus::PlatformStylusPointEvent>>;
+pub type PreparePlatformInputFn = Box<dyn FnMut()>;
+pub type OnWindowFocusLostFn = Box<dyn FnMut()>;
+pub type SyncTabletCursorFn = Box<dyn FnMut(egui::CursorIcon)>;
+pub type OnPlatformExitFn = Box<dyn FnOnce()>;
 pub type ConnectedPenDevicesFn = Box<dyn FnMut() -> Vec<stylus::ConnectedStylusInfo>>;
 pub type PenDevicesDirtyFn = Box<dyn FnMut() -> bool>;
 pub type PickSavePathFn = Box<dyn FnMut(FileDialogKind, &str) -> Option<PathBuf>>;
@@ -1582,7 +1587,12 @@ pub struct PlatformHooks {
     pub barrel_tap_gesture_count: Option<ButtonPressCountFn>,
     pub secondary_barrel_tap_gesture_count: Option<ButtonPressCountFn>,
     pub pen_contact_events: Option<PenContactEventsFn>,
+    pub direct_pen_events: Option<DirectPenEventsFn>,
     pub stylus_point_events: Option<StylusPointEventsFn>,
+    pub prepare_platform_input: Option<PreparePlatformInputFn>,
+    pub on_window_focus_lost: Option<OnWindowFocusLostFn>,
+    pub sync_tablet_cursor: Option<SyncTabletCursorFn>,
+    pub on_platform_exit: Option<OnPlatformExitFn>,
     pub connected_pen_devices: Option<ConnectedPenDevicesFn>,
     pub pen_devices_dirty: Option<PenDevicesDirtyFn>,
     pub pick_save_path: Option<PickSavePathFn>,
@@ -6641,6 +6651,7 @@ impl PaperCraftApp {
         if ctx.output(|o| o.cursor_icon != egui::CursorIcon::None && o.cursor_image.is_some()) {
             ctx.set_cursor_image(None);
         }
+        self.sync_tablet_cursor(&ctx);
         self.sync_ui_scale_after_render(&ctx);
         self.forward_output_commands(&ctx);
         self.sync_writing_activity(&ctx);
@@ -6650,6 +6661,13 @@ impl PaperCraftApp {
         self.flush_web_cache_if_needed();
         if let Some(cb) = self.hooks.on_first_frame.take() {
             cb();
+        }
+    }
+
+    fn sync_tablet_cursor(&mut self, ctx: &egui::Context) {
+        if let Some(sync_cursor) = self.hooks.sync_tablet_cursor.as_mut() {
+            let icon = ctx.output(|o| o.cursor_icon);
+            sync_cursor(icon);
         }
     }
 
@@ -7107,6 +7125,26 @@ impl PaperCraftApp {
 
 impl eframe::App for PaperCraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(prepare) = self.hooks.prepare_platform_input.as_mut() {
+            prepare();
+        }
+        if raw_input
+            .events
+            .iter()
+            .any(|ev| matches!(ev, egui::Event::WindowFocused(false)))
+            && let Some(on_blur) = self.hooks.on_window_focus_lost.as_mut()
+        {
+            on_blur();
+        }
+        let has_direct_pen_hook = self.hooks.direct_pen_events.is_some();
+        let direct_pen_events = self
+            .hooks
+            .direct_pen_events
+            .as_mut()
+            .map_or_else(Vec::new, |poll| poll());
+        let direct_pen_has_live_events = direct_pen_events
+            .iter()
+            .any(|ev| !matches!(ev, stylus::PlatformDirectPenEvent::HoverExit));
         let os_pen_id = self.hooks.pen_pointer_id.as_ref().and_then(|f| f());
         let pen_in_proximity = self
             .hooks
@@ -7118,12 +7156,25 @@ impl eframe::App for PaperCraftApp {
             .pen_in_contact
             .as_ref()
             .map_or(os_pen_id.is_some(), |f| f());
+        let direct_pen_active = has_direct_pen_hook
+            && (pen_in_proximity
+                || pen_in_contact
+                || self.stylus.has_direct_pen_contact()
+                || direct_pen_has_live_events);
         let hover_pen_id = self.hooks.hover_pen_pointer_id.as_ref().and_then(|f| f());
-        let pointer_kind = self
+        let mut pointer_kind = self
             .hooks
             .pointer_device_kind
             .as_ref()
             .map_or(stylus::PointerDeviceKind::Unknown, |f| f());
+        if direct_pen_active {
+            pointer_kind = stylus::PointerDeviceKind::Pen;
+        } else if has_direct_pen_hook && pointer_kind == stylus::PointerDeviceKind::Unknown {
+            pointer_kind = stylus::infer_non_pen_pointer_kind(
+                &raw_input.events,
+                self.stylus.pointer_device_kind(),
+            );
+        }
         self.stylus.set_pointer_device_kind(pointer_kind);
         self.stylus.set_platform_contact_state(
             pen_in_contact,
@@ -7138,11 +7189,14 @@ impl eframe::App for PaperCraftApp {
             }
         }
         self.update_touch_ergonomics(&raw_input.events);
-        self.stylus.sanitize_raw_input_with_proximity(
+        self.stylus.sanitize_raw_input_for_platform(
             raw_input,
-            os_pen_id,
-            pen_in_proximity,
-            self.hooks.pen_pointer_id.is_some(),
+            stylus::RawInputSanitizeOptions {
+                os_pen_id,
+                pen_in_proximity,
+                has_pen_hook: self.hooks.pen_pointer_id.is_some() || has_direct_pen_hook,
+                suppress_foreign_pointer: direct_pen_active,
+            },
         );
         if let Some(poll) = self.hooks.tablet_poll.as_mut() {
             let samples = poll();
@@ -7155,6 +7209,15 @@ impl eframe::App for PaperCraftApp {
         if let Some(poll_contacts) = self.hooks.pen_contact_events.as_mut() {
             let contacts = poll_contacts();
             self.stylus.apply_pen_contact_events(raw_input, &contacts);
+        }
+        if has_direct_pen_hook {
+            let base_modifiers = ctx.input(|i| i.modifiers);
+            self.stylus.apply_direct_pen_events(
+                raw_input,
+                ctx.zoom_factor(),
+                base_modifiers,
+                &direct_pen_events,
+            );
         }
         if let Some(poll_points) = self.hooks.stylus_point_events.as_mut() {
             let point_events = poll_points();
@@ -7182,6 +7245,9 @@ impl eframe::App for PaperCraftApp {
     }
 
     fn on_exit(&mut self) {
+        if let Some(cleanup) = self.hooks.on_platform_exit.take() {
+            cleanup();
+        }
         self.cancel_active_pdf_export_silently();
         let handed_off = self.session.is_lock_released_for_handoff();
         if !handed_off {

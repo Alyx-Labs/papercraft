@@ -62,6 +62,27 @@ pub enum PlatformStylusPointEvent {
     HoverExit,
 }
 
+/// Direct surface-local stylus event emitted by a native tablet protocol (such as Wayland
+/// `zwp_tablet_v2`) when the windowing backend does not forward stylus input as pointer events.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlatformDirectPenEvent {
+    HoverMove { x: f32, y: f32 },
+    Down { x: f32, y: f32 },
+    Move { x: f32, y: f32 },
+    Up { x: f32, y: f32 },
+    Cancel { x: f32, y: f32 },
+    HoverExit,
+}
+
+/// Per-frame platform context passed to [`Stylus::sanitize_raw_input_for_platform`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawInputSanitizeOptions {
+    pub os_pen_id: Option<u64>,
+    pub pen_in_proximity: bool,
+    pub has_pen_hook: bool,
+    pub suppress_foreign_pointer: bool,
+}
+
 /// Per-contact input classification emitted by a platform backend ahead of windowing translation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatformTouchClass {
@@ -361,6 +382,10 @@ pub struct Stylus {
     emulated_primary_down_by_touch: Option<egui::TouchId>,
     promoted_barrel_button: Option<egui::PointerButton>,
     synthetic_contact_active: bool,
+    direct_pen_contact_active: bool,
+    direct_pen_contact_in_frame: bool,
+    direct_pen_active_in_frame: bool,
+    suppressed_foreign_buttons: u8,
     pen_in_proximity: bool,
     pen_in_contact: bool,
     platform_pen_contact_available: bool,
@@ -493,6 +518,7 @@ impl Stylus {
             || self.os_pen_id.is_some()
             || self.has_live_pen_touch()
             || self.synthetic_contact_active
+            || self.direct_pen_contact_active
     }
 
     #[must_use]
@@ -505,6 +531,20 @@ impl Stylus {
     #[must_use]
     pub fn has_synthetic_contact(&self) -> bool {
         self.synthetic_contact_active
+            || self.direct_pen_contact_active
+            || self.direct_pen_contact_in_frame
+    }
+
+    #[must_use]
+    pub fn has_direct_pen_contact(&self) -> bool {
+        self.direct_pen_contact_active
+    }
+
+    #[must_use]
+    pub fn is_pen_pointer_event(&self) -> bool {
+        self.is_pen_in_proximity()
+            || self.direct_pen_contact_active
+            || self.direct_pen_contact_in_frame
     }
 
     #[must_use]
@@ -720,7 +760,13 @@ impl Stylus {
         }
 
         // Pure mouse/non-touch clicks must not inherit stale stylus hover/contact samples.
-        if !saw_touch && saw_mouse_press && !hardware_from_feed && self.contacts.is_empty() {
+        if !saw_touch
+            && saw_mouse_press
+            && !hardware_from_feed
+            && !self.direct_pen_contact_in_frame
+            && !self.direct_pen_contact_active
+            && self.contacts.is_empty()
+        {
             self.prev_sample = None;
             self.feed.clear_latest();
             self.touch_force = None;
@@ -1658,6 +1704,65 @@ fn touch_tail_count(
     })
 }
 
+fn pointer_button_mask(button: egui::PointerButton) -> u8 {
+    match button {
+        egui::PointerButton::Primary => 1,
+        egui::PointerButton::Secondary => 2,
+        egui::PointerButton::Middle => 4,
+        egui::PointerButton::Extra1 => 8,
+        egui::PointerButton::Extra2 => 16,
+    }
+}
+
+/// Infers `Touch` or `Mouse` from a raw event batch when no direct pen stream is active,
+/// ignoring touch-paired synthetic pointer events.
+#[must_use]
+pub fn infer_non_pen_pointer_kind(
+    events: &[egui::Event],
+    prev: PointerDeviceKind,
+) -> PointerDeviceKind {
+    if events.iter().any(|ev| {
+        matches!(
+            ev,
+            egui::Event::Touch {
+                phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
+                ..
+            }
+        )
+    }) {
+        return PointerDeviceKind::Touch;
+    }
+    let mut i = 0;
+    while i < events.len() {
+        if let Some(touch_idx) = touch_prefix_index(events, i) {
+            i = touch_idx + 1;
+            continue;
+        }
+        match &events[i] {
+            egui::Event::Touch { pos, phase, .. } => {
+                i += 1 + touch_tail_count(events, i, *pos, *phase);
+            }
+            egui::Event::PointerMoved(_)
+            | egui::Event::PointerButton { .. }
+            | egui::Event::MouseWheel { .. } => return PointerDeviceKind::Mouse,
+            _ => i += 1,
+        }
+    }
+    if prev == PointerDeviceKind::Pen {
+        PointerDeviceKind::Unknown
+    } else {
+        prev
+    }
+}
+
+fn direct_pen_logical_pos(x: f32, y: f32, clean_zoom: f32) -> Option<egui::Pos2> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let pos = egui::pos2(x / clean_zoom, y / clean_zoom);
+    (pos.x.is_finite() && pos.y.is_finite()).then_some(pos)
+}
+
 fn batch_has_explicit_mouse_action(events: &[egui::Event]) -> bool {
     let mut i = 0;
     while i < events.len() {
@@ -1821,10 +1926,37 @@ impl Stylus {
         pen_in_proximity: bool,
         has_pen_hook: bool,
     ) {
+        self.sanitize_raw_input_for_platform(
+            raw_input,
+            RawInputSanitizeOptions {
+                os_pen_id,
+                pen_in_proximity,
+                has_pen_hook,
+                suppress_foreign_pointer: false,
+            },
+        );
+    }
+
+    /// Isolates stylus updates from resting palm touches and optionally suppresses foreign
+    /// `wl_pointer` events (touchpad, trackpoint, or compositor fallback) while a direct pen
+    /// protocol owns the stylus.
+    pub fn sanitize_raw_input_for_platform(
+        &mut self,
+        raw_input: &mut egui::RawInput,
+        opts: RawInputSanitizeOptions,
+    ) {
+        let RawInputSanitizeOptions {
+            os_pen_id,
+            pen_in_proximity,
+            has_pen_hook,
+            suppress_foreign_pointer,
+        } = opts;
         self.prune_ended_touches();
         self.frame_start_contact_seq = self.next_contact_seq;
         self.inject_synthetic_touches(raw_input);
         self.frame_emulated_non_pen_press_positions.clear();
+        self.direct_pen_contact_in_frame = false;
+        self.direct_pen_active_in_frame = false;
         let prev_os_pen_id = self.os_pen_id;
         let prev_pen_proximity = self.pen_in_proximity;
         self.platform_pen_identity_available = has_pen_hook;
@@ -1833,7 +1965,7 @@ impl Stylus {
             self.last_pen_touch_id = None;
         }
         self.pen_in_proximity = pen_in_proximity || os_pen_id.is_some();
-        if self.pen_in_proximity {
+        if self.pen_in_proximity || suppress_foreign_pointer {
             self.hardware_seen_in_session = true;
         }
 
@@ -1851,13 +1983,13 @@ impl Stylus {
             self.suppressed_proximity_touches.clear();
         }
 
-        if os_pen_id.is_none() && explicit_mouse {
+        if os_pen_id.is_none() && explicit_mouse && !suppress_foreign_pointer {
             self.last_pen_activity_s = None;
             if !batch_has_pen {
                 self.last_pen_touch_id = None;
             }
         }
-        if (os_pen_id.is_some() || batch_has_pen)
+        if (os_pen_id.is_some() || batch_has_pen || suppress_foreign_pointer)
             && let Some(t) = now_s
         {
             self.last_pen_activity_s = Some(t);
@@ -1870,8 +2002,12 @@ impl Stylus {
                 (now_s, self.last_pen_activity_s),
                 (Some(now), Some(last)) if now >= last && (now - last) <= POST_PEN_MOUSE_GRACE_S
             );
-        let suppress_mouse_moves = os_pen_id.is_some() || batch_has_pen || within_grace;
-        let pen_active_now = self.pen_in_proximity || self.has_live_pen_touch() || batch_has_pen;
+        let suppress_mouse_moves =
+            os_pen_id.is_some() || batch_has_pen || within_grace || suppress_foreign_pointer;
+        let pen_active_now = self.pen_in_proximity
+            || self.has_live_pen_touch()
+            || batch_has_pen
+            || suppress_foreign_pointer;
         let flags = SanitizeFrameFlags {
             os_pen_id,
             has_pen_hook,
@@ -1925,31 +2061,15 @@ impl Stylus {
                     }
                     i += 1 + tail_len;
                 }
-                egui::Event::PointerMoved(_) => {
-                    if !suppress_mouse_moves {
-                        out.push(old[i].clone());
-                        last_pointer_move_was_phantom_hover = false;
-                    }
-                    i += 1;
-                }
-                egui::Event::PointerGone => {
-                    if !self.pen_in_proximity {
-                        out.push(old[i].clone());
-                    }
-                    i += 1;
-                }
                 other => {
-                    if matches!(
+                    if let Some(is_phantom) = self.emit_sanitized_non_touch_event(
                         other,
-                        egui::Event::PointerButton {
-                            button: egui::PointerButton::Primary,
-                            pressed: false,
-                            ..
-                        }
+                        suppress_mouse_moves,
+                        suppress_foreign_pointer,
+                        &mut out,
                     ) {
-                        self.emulated_primary_down_by_touch = None;
+                        last_pointer_move_was_phantom_hover = is_phantom;
                     }
-                    out.push(other.clone());
                     i += 1;
                 }
             }
@@ -1957,6 +2077,7 @@ impl Stylus {
 
         if (prev_os_pen_id.is_some() || prev_pen_proximity)
             && !self.pen_in_proximity
+            && !suppress_foreign_pointer
             && !out.iter().any(|ev| matches!(ev, egui::Event::PointerGone))
             && (last_pointer_move_was_phantom_hover
                 || !out
@@ -1968,6 +2089,235 @@ impl Stylus {
 
         self.finalize_pen_frame_state(os_pen_id, has_pen_hook, &out);
         raw_input.events = out;
+    }
+
+    fn emit_sanitized_non_touch_event(
+        &mut self,
+        event: &egui::Event,
+        suppress_mouse_moves: bool,
+        suppress_foreign_pointer: bool,
+        out: &mut Vec<egui::Event>,
+    ) -> Option<bool> {
+        match event {
+            egui::Event::PointerMoved(_) => {
+                if suppress_mouse_moves {
+                    None
+                } else {
+                    out.push(event.clone());
+                    Some(false)
+                }
+            }
+            egui::Event::PointerGone => {
+                if !self.pen_in_proximity && !suppress_foreign_pointer {
+                    out.push(event.clone());
+                }
+                None
+            }
+            egui::Event::PointerButton {
+                button, pressed, ..
+            } => {
+                let bit = pointer_button_mask(*button);
+                if *pressed && suppress_foreign_pointer {
+                    self.suppressed_foreign_buttons |= bit;
+                    return None;
+                }
+                if !*pressed && (self.suppressed_foreign_buttons & bit) != 0 {
+                    self.suppressed_foreign_buttons &= !bit;
+                    return None;
+                }
+                if !*pressed
+                    && *button == egui::PointerButton::Primary
+                    && self.direct_pen_contact_active
+                {
+                    return None;
+                }
+                if !*pressed && *button == egui::PointerButton::Primary {
+                    self.emulated_primary_down_by_touch = None;
+                }
+                out.push(event.clone());
+                None
+            }
+            egui::Event::WindowFocused(false) => {
+                self.suppressed_foreign_buttons = 0;
+                out.push(event.clone());
+                None
+            }
+            other => {
+                out.push(other.clone());
+                None
+            }
+        }
+    }
+
+    /// Injects surface-local events from a direct native tablet protocol (such as Wayland
+    /// `zwp_tablet_v2`) as authoritative `egui` pointer updates and primary button contacts.
+    pub fn apply_direct_pen_events(
+        &mut self,
+        raw_input: &mut egui::RawInput,
+        zoom_factor: f32,
+        base_modifiers: egui::Modifiers,
+        events: &[PlatformDirectPenEvent],
+    ) {
+        let clean_zoom = if zoom_factor.is_finite() && zoom_factor > 0.0 {
+            zoom_factor
+        } else {
+            1.0
+        };
+        let modifiers = raw_input
+            .events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                egui::Event::ModifiersChanged(m) => Some(*m),
+                _ => None,
+            })
+            .unwrap_or(base_modifiers);
+        let has_terminal_event = events.iter().any(|ev| {
+            matches!(
+                ev,
+                PlatformDirectPenEvent::Up { .. }
+                    | PlatformDirectPenEvent::Cancel { .. }
+                    | PlatformDirectPenEvent::HoverExit
+            )
+        });
+        if self.direct_pen_contact_active
+            && !has_terminal_event
+            && raw_input
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::WindowFocused(false)))
+        {
+            let pos = self.last_pen_pos.unwrap_or(egui::Pos2::ZERO);
+            self.direct_pen_contact_active = false;
+            raw_input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            });
+        }
+        if events.is_empty() {
+            return;
+        }
+        for ev in events {
+            self.apply_one_direct_pen_event(raw_input, clean_zoom, modifiers, *ev);
+        }
+    }
+
+    fn apply_one_direct_pen_event(
+        &mut self,
+        raw_input: &mut egui::RawInput,
+        clean_zoom: f32,
+        modifiers: egui::Modifiers,
+        ev: PlatformDirectPenEvent,
+    ) {
+        match ev {
+            PlatformDirectPenEvent::HoverMove { x, y } => {
+                let Some(pos) = direct_pen_logical_pos(x, y, clean_zoom) else {
+                    return;
+                };
+                self.last_pen_pos = Some(pos);
+                self.direct_pen_active_in_frame = true;
+                self.pen_in_proximity = true;
+                if !self.direct_pen_contact_active {
+                    raw_input.events.push(egui::Event::PointerMoved(pos));
+                }
+            }
+            PlatformDirectPenEvent::Down { x, y } => {
+                let Some(pos) = direct_pen_logical_pos(x, y, clean_zoom) else {
+                    return;
+                };
+                self.last_pen_pos = Some(pos);
+                self.direct_pen_active_in_frame = true;
+                self.direct_pen_contact_in_frame = true;
+                self.pen_in_proximity = true;
+                if self.direct_pen_contact_active {
+                    raw_input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    });
+                }
+                self.direct_pen_contact_active = true;
+                raw_input.events.push(egui::Event::PointerMoved(pos));
+                raw_input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                });
+            }
+            PlatformDirectPenEvent::Move { x, y } => {
+                let Some(pos) = direct_pen_logical_pos(x, y, clean_zoom) else {
+                    return;
+                };
+                self.last_pen_pos = Some(pos);
+                self.direct_pen_active_in_frame = true;
+                if self.direct_pen_contact_active {
+                    self.direct_pen_contact_in_frame = true;
+                }
+                raw_input.events.push(egui::Event::PointerMoved(pos));
+            }
+            PlatformDirectPenEvent::Up { x, y } => {
+                let Some(pos) = direct_pen_logical_pos(x, y, clean_zoom) else {
+                    return;
+                };
+                self.last_pen_pos = Some(pos);
+                self.direct_pen_active_in_frame = true;
+                if self.direct_pen_contact_active {
+                    self.direct_pen_contact_in_frame = true;
+                    self.direct_pen_contact_active = false;
+                    raw_input.events.push(egui::Event::PointerMoved(pos));
+                    raw_input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    });
+                }
+            }
+            PlatformDirectPenEvent::Cancel { x, y } => {
+                let pos = direct_pen_logical_pos(x, y, clean_zoom)
+                    .or(self.last_pen_pos)
+                    .unwrap_or(egui::Pos2::ZERO);
+                self.direct_pen_active_in_frame = true;
+                if self.direct_pen_contact_active {
+                    self.direct_pen_contact_active = false;
+                    raw_input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    });
+                }
+            }
+            PlatformDirectPenEvent::HoverExit => {
+                if self.direct_pen_contact_active {
+                    let pos = self.last_pen_pos.unwrap_or(egui::Pos2::ZERO);
+                    self.direct_pen_contact_active = false;
+                    raw_input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    });
+                }
+                self.last_pen_pos = None;
+                if !self.pen_in_contact && self.os_pen_id.is_none() {
+                    self.pen_in_proximity = false;
+                }
+                let has_non_pen_move = raw_input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerMoved(_)));
+                let already_gone =
+                    matches!(raw_input.events.last(), Some(egui::Event::PointerGone));
+                if !already_gone && (!has_non_pen_move || self.direct_pen_active_in_frame) {
+                    raw_input.events.push(egui::Event::PointerGone);
+                }
+            }
+        }
     }
 
     fn finalize_pen_frame_state(
@@ -5807,5 +6157,249 @@ mod tests {
         );
         stylus.update_for_frame(3, &[], 1032.0);
         assert!(!stylus.telemetry.barrel_held);
+    }
+
+    #[test]
+    fn direct_pen_events_scale_by_zoom_factor_and_preserve_modifiers() {
+        let mut stylus = Stylus::default();
+        let mods = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let mut raw = egui::RawInput {
+            time: Some(1.0),
+            events: vec![egui::Event::ModifiersChanged(mods)],
+            ..Default::default()
+        };
+        stylus.apply_direct_pen_events(
+            &mut raw,
+            1.5,
+            egui::Modifiers::NONE,
+            &[
+                PlatformDirectPenEvent::HoverMove { x: 150.0, y: 300.0 },
+                PlatformDirectPenEvent::Down { x: 150.0, y: 300.0 },
+                PlatformDirectPenEvent::Move { x: 225.0, y: 375.0 },
+                PlatformDirectPenEvent::Up { x: 225.0, y: 375.0 },
+                PlatformDirectPenEvent::HoverExit,
+            ],
+        );
+        assert_eq!(
+            raw.events,
+            vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::PointerMoved(egui::pos2(100.0, 200.0)),
+                egui::Event::PointerMoved(egui::pos2(100.0, 200.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(100.0, 200.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: mods,
+                },
+                egui::Event::PointerMoved(egui::pos2(150.0, 250.0)),
+                egui::Event::PointerMoved(egui::pos2(150.0, 250.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(150.0, 250.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: mods,
+                },
+                egui::Event::PointerGone,
+            ]
+        );
+        assert!(stylus.has_synthetic_contact());
+        assert!(stylus.is_pen_pointer_event());
+        assert!(!stylus.has_direct_pen_contact());
+
+        // Hostile non-finite / invalid zoom falls back safely without panicking.
+        let mut raw_bad = egui::RawInput::default();
+        stylus.apply_direct_pen_events(
+            &mut raw_bad,
+            f32::NAN,
+            egui::Modifiers::NONE,
+            &[PlatformDirectPenEvent::HoverMove {
+                x: f32::INFINITY,
+                y: 10.0,
+            }],
+        );
+        assert!(raw_bad.events.is_empty());
+    }
+
+    #[test]
+    fn foreign_pointer_and_touch_are_suppressed_while_direct_pen_active_without_orphan_release() {
+        let mut stylus = Stylus::default();
+
+        // Touchpad/trackpoint press while direct pen is active is suppressed.
+        let mut raw1 = egui::RawInput {
+            time: Some(1.0),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(50.0, 50.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(2),
+                    id: egui::TouchId(99),
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(60.0, 60.0),
+                    force: Some(0.5),
+                },
+                egui::Event::PointerGone,
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_for_platform(
+            &mut raw1,
+            RawInputSanitizeOptions {
+                os_pen_id: None,
+                pen_in_proximity: true,
+                has_pen_hook: true,
+                suppress_foreign_pointer: true,
+            },
+        );
+        assert!(raw1.events.is_empty());
+
+        // After direct pen leaves proximity, the matching release of the suppressed touchpad click
+        // is swallowed so no orphan release leaks, while a fresh mouse click passes through.
+        let mut raw2 = egui::RawInput {
+            time: Some(1.5),
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: egui::pos2(50.0, 50.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(egui::pos2(80.0, 80.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(80.0, 80.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_for_platform(
+            &mut raw2,
+            RawInputSanitizeOptions {
+                os_pen_id: None,
+                pen_in_proximity: false,
+                has_pen_hook: true,
+                suppress_foreign_pointer: false,
+            },
+        );
+        assert_eq!(
+            raw2.events,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(80.0, 80.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(80.0, 80.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        );
+
+        // Pre-existing mouse button release passes through when pen only enters hover (no contact).
+        let mut raw3 = egui::RawInput {
+            time: Some(2.0),
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(80.0, 80.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_for_platform(
+            &mut raw3,
+            RawInputSanitizeOptions {
+                os_pen_id: None,
+                pen_in_proximity: true,
+                has_pen_hook: true,
+                suppress_foreign_pointer: true,
+            },
+        );
+        assert_eq!(raw3.events.len(), 1);
+    }
+
+    #[test]
+    fn infer_non_pen_pointer_kind_transitions_cleanly() {
+        let touch_ev = egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(5),
+            phase: egui::TouchPhase::Start,
+            pos: egui::pos2(20.0, 20.0),
+            force: None,
+        };
+        let paired_move = egui::Event::PointerMoved(egui::pos2(20.0, 20.0));
+        let paired_press = egui::Event::PointerButton {
+            pos: egui::pos2(20.0, 20.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(
+            infer_non_pen_pointer_kind(
+                &[touch_ev, paired_move, paired_press],
+                PointerDeviceKind::Pen
+            ),
+            PointerDeviceKind::Touch
+        );
+        assert_eq!(
+            infer_non_pen_pointer_kind(
+                &[egui::Event::PointerMoved(egui::pos2(40.0, 40.0))],
+                PointerDeviceKind::Touch
+            ),
+            PointerDeviceKind::Mouse
+        );
+        assert_eq!(
+            infer_non_pen_pointer_kind(&[], PointerDeviceKind::Pen),
+            PointerDeviceKind::Unknown
+        );
+        assert_eq!(
+            infer_non_pen_pointer_kind(&[], PointerDeviceKind::Mouse),
+            PointerDeviceKind::Mouse
+        );
+    }
+
+    #[test]
+    fn direct_pen_fast_tap_keeps_pressure_sample_alive() {
+        let mut stylus = Stylus::default();
+        let mut raw = egui::RawInput {
+            time: Some(0.5),
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_for_platform(
+            &mut raw,
+            RawInputSanitizeOptions {
+                os_pen_id: None,
+                pen_in_proximity: true,
+                has_pen_hook: true,
+                suppress_foreign_pointer: true,
+            },
+        );
+        stylus.feed.push(Some(PenSample {
+            pressure: 0.42,
+            ..Default::default()
+        }));
+        stylus.apply_direct_pen_events(
+            &mut raw,
+            1.0,
+            egui::Modifiers::NONE,
+            &[
+                PlatformDirectPenEvent::Down { x: 100.0, y: 120.0 },
+                PlatformDirectPenEvent::Up { x: 100.0, y: 120.0 },
+            ],
+        );
+        // Simulate a frame update where hardware_from_feed happened to be empty (e.g. non-pressure tool).
+        let _ = stylus.feed.drain();
+        stylus.update(&raw.events, 500.0);
+        let sample = stylus.sample().expect("direct pen tap must retain sample");
+        assert!((sample.pressure - 0.42).abs() < 1e-4);
     }
 }

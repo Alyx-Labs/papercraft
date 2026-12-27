@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Cross-platform pen tablet pressure, tilt, rotation, barrel button, and eraser-end input"
 
-# Only `src/windows.rs`, `src/macos.rs`, and `src/android.rs` allow localized unsafe OS interop with SAFETY comments;
-# all pure decoding (`win_ink`, `appkit`, `xi`, `android_motion`) and all other workspace crates stay safe.
+# Only `src/windows.rs`, `src/macos.rs`, `src/android.rs`, and `src/wayland.rs` allow localized unsafe OS interop with SAFETY comments;
+# all pure decoding (`win_ink`, `appkit`, `xi`, `android_motion`, `wayland_tablet`) and all other workspace crates stay safe.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -22,3 +22,9 @@ log.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "event", "pipe"] }
+wayland-backend = { version = "0.3", default-features = false, features = ["client_system", "dlopen"] }
+wayland-client = { version = "0.31", features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
