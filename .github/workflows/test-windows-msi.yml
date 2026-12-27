@@ -1,0 +1,56 @@
+name: Test Windows MSI Build
+
+on:
+  push:
+    branches:
+      - "test/msi*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-msi:
+    name: Build Windows MSI (Release)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+      - name: Build GUI release binaries
+        run: cargo build --release --target x86_64-pc-windows-msvc -p papercraft -p papercraft-server
+      - name: Setup .NET SDK for WiX
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.x"
+      - name: Install WiX Toolset v5
+        shell: pwsh
+        run: |
+          dotnet tool update --global wix --version 5.0.2
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$dotnetTools;$env:PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $dotnetTools
+          wix --version
+          wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      - name: Build and ICE-validate Windows MSI installers
+        shell: pwsh
+        run: |
+          cargo xtask windows-msi --skip-build --bin-dir "target/x86_64-pc-windows-msvc/release" --out-dir "target/msi-test"
+          Get-ChildItem "target/msi-test/*.msi" | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "$($_.Name)  $($_.Length) bytes  sha256=$hash"
+          }
+      - name: Upload MSI test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msi-test
+          path: target/msi-test/*.msi
+          if-no-files-found: error
+          retention-days: 7
