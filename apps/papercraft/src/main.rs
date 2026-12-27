@@ -743,6 +743,7 @@ fn main() -> ExitCode {
         let native_options = build_native_options(profile);
         let mut slot = Some((session, hooks));
         let setup_waker_slot = Arc::clone(&ipc_repaint_waker);
+        let diag_dir = library_dir.clone();
         let result = eframe::run_native(
             "PaperCraft",
             native_options,
@@ -767,6 +768,29 @@ fn main() -> ExitCode {
                     unix_platform::attach_wayland_tablet_hooks(cc, &mut hooks);
                     hooks
                 };
+                let texel_guard = papercraft_ui_egui::texel_guard::install_if_needed(
+                    &cc.egui_ctx,
+                    cc.wgpu_render_state.as_ref(),
+                );
+                let adapter_label = texel_guard.adapter_summary.as_deref().unwrap_or("none");
+                log::info!(
+                    "Graphics active: profile={}, adapter={}, texel_guard={} ({})",
+                    profile.id(),
+                    adapter_label,
+                    texel_guard.enabled,
+                    texel_guard.reason
+                );
+                append_diagnostic_log(
+                    diag_dir.as_deref(),
+                    "graphics_active",
+                    &format!(
+                        "profile={}, adapter={}, texel_guard={} ({})",
+                        profile.id(),
+                        adapter_label,
+                        texel_guard.enabled,
+                        texel_guard.reason
+                    ),
+                );
                 let mut app = PaperCraftApp::new(session, hooks);
                 app.init_wgpu(cc.wgpu_render_state.as_ref());
                 Ok(Box::new(app))

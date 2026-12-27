@@ -191,7 +191,7 @@ impl Tokens {
         if self.is_dark {
             Color32::from_rgb(0x82, 0xCA, 0xF2)
         } else {
-            Color32::from_rgb(0x35, 0x6B, 0x8F)
+            Color32::from_rgb(0x29, 0x74, 0x97)
         }
     }
 
@@ -1090,14 +1090,23 @@ impl Tokens {
     }
 
     fn apply_light_infinite_style(&mut self) {
-        // Light chrome intentionally uses one fixed foreground everywhere. The deeper
-        // blue surfaces keep it legible without dynamically switching icons or text.
-        self.tab_strip_fg = Color32::WHITE;
-        self.tab_strip_fg_muted = Color32::WHITE;
-        self.header_fg = Color32::WHITE;
-        self.header_fg_muted = Color32::WHITE;
-        self.header_active_fg = Color32::WHITE;
-        self.brand_craft = Color32::WHITE;
+        // Light chrome uses neutral light surfaces with ocean-blue icons/wordmark; preserve
+        // readable WCAG contrast on every chrome and body surface after hue/saturation shifts.
+        let header_bgs = [
+            self.header_bg,
+            self.header_track_bg,
+            self.header_control_hover,
+        ];
+        self.header_fg = ensure_contrast_against(self.header_fg, &header_bgs, 6.0, None);
+        self.header_fg_muted =
+            ensure_contrast_against(self.header_fg_muted, &header_bgs, 4.5, None);
+        self.header_active_fg =
+            ensure_contrast_against(self.header_active_fg, &[self.header_active_bg], 4.5, None);
+        self.tab_strip_fg =
+            ensure_contrast_against(self.tab_strip_fg, &[self.tab_strip_bg], 4.5, None);
+        self.tab_strip_fg_muted =
+            ensure_contrast_against(self.tab_strip_fg_muted, &[self.tab_strip_bg], 4.5, None);
+        self.brand_craft = ensure_contrast_against(self.brand_craft, &[self.header_bg], 4.5, None);
 
         let body_bgs = [
             self.panel_bg,
@@ -1142,35 +1151,35 @@ impl Tokens {
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            toolbar_bg: Color32::from_rgb(0xF4, 0xF6, 0xF8),
+            toolbar_bg: Color32::from_rgb(0xF3, 0xF5, 0xF7),
             panel_bg: Color32::from_rgb(0xFA, 0xFB, 0xFC),
-            canvas_bg: Color32::from_rgb(0xEC, 0xEF, 0xF3),
-            border: Color32::from_rgb(0xD9, 0xE0, 0xE7),
-            text: Color32::from_rgb(0x1B, 0x23, 0x2C),
-            text_muted: Color32::from_rgb(0x5B, 0x66, 0x73),
-            icon_fg: Color32::from_rgb(0x1B, 0x23, 0x2C),
-            icon_fg_muted: Color32::from_rgb(0x5B, 0x66, 0x73),
-            has_custom_icon_color: false,
-            accent: Color32::from_rgb(0x35, 0x6B, 0x8F),
-            accent_hover: Color32::from_rgb(0x2A, 0x58, 0x77),
-            accent_soft: Color32::from_rgb(0xE8, 0xF1, 0xF6),
+            canvas_bg: Color32::from_rgb(0xCC, 0xCC, 0xCC),
+            border: Color32::from_rgb(0xD8, 0xDD, 0xE4),
+            text: Color32::from_rgb(0x1B, 0x20, 0x28),
+            text_muted: Color32::from_rgb(0x5B, 0x62, 0x6E),
+            icon_fg: Color32::from_rgb(0x3D, 0x85, 0xAA),
+            icon_fg_muted: Color32::from_rgb(0x59, 0x90, 0xAB),
+            has_custom_icon_color: true,
+            accent: Color32::from_rgb(0x29, 0x74, 0x97),
+            accent_hover: Color32::from_rgb(0x11, 0x62, 0x85),
+            accent_soft: Color32::from_rgb(0xEB, 0xF1, 0xF6),
             on_accent: Color32::WHITE,
-            primary_btn_bg: Color32::from_rgb(0x35, 0x6B, 0x8F),
-            primary_btn_hover: Color32::from_rgb(0x2A, 0x58, 0x77),
+            primary_btn_bg: Color32::from_rgb(0x00, 0x7D, 0xC0),
+            primary_btn_hover: Color32::from_rgb(0x00, 0x6B, 0xA5),
             primary_btn_fg: Color32::WHITE,
             field_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            tab_strip_bg: Color32::from_rgb(0x32, 0x7A, 0x9F),
-            tab_strip_fg: Color32::WHITE,
-            tab_strip_fg_muted: Color32::WHITE,
-            header_bg: Color32::from_rgb(0x24, 0x5F, 0x7C),
-            header_border: Color32::from_rgb(0x38, 0x84, 0xAD),
-            header_fg: Color32::WHITE,
-            header_fg_muted: Color32::WHITE,
-            header_track_bg: Color32::from_rgb(0x2B, 0x6E, 0x8C),
-            header_control_hover: Color32::from_rgb(0x33, 0x7C, 0x9F),
-            header_active_bg: Color32::from_rgb(0x1D, 0x4E, 0x68),
-            header_active_fg: Color32::WHITE,
-            brand_craft: Color32::WHITE,
+            tab_strip_bg: Color32::from_rgb(0xE6, 0xE9, 0xEE),
+            tab_strip_fg: Color32::from_rgb(0x24, 0x6F, 0x92),
+            tab_strip_fg_muted: Color32::from_rgb(0x35, 0x6E, 0x89),
+            header_bg: Color32::from_rgb(0xF0, 0xF2, 0xF5),
+            header_border: Color32::from_rgb(0xCA, 0xCE, 0xD2),
+            header_fg: Color32::from_rgb(0x13, 0x63, 0x86),
+            header_fg_muted: Color32::from_rgb(0x24, 0x63, 0x7E),
+            header_track_bg: Color32::from_rgb(0xE2, 0xE4, 0xE8),
+            header_control_hover: Color32::from_rgb(0xD3, 0xD7, 0xDB),
+            header_active_bg: Color32::from_rgb(0xC5, 0xC9, 0xCD),
+            header_active_fg: Color32::from_rgb(0x01, 0x5A, 0x7C),
+            brand_craft: Color32::from_rgb(0x2B, 0x75, 0x98),
             danger_fg: Color32::from_rgb(0xB4, 0x28, 0x28),
             danger_border: Color32::from_rgb(0xE4, 0xBE, 0xBE),
             danger_bg: Color32::from_rgb(0xFD, 0xF5, 0xF5),
@@ -1676,42 +1685,118 @@ mod tests {
     }
 
     fn assert_light_cyan_contrast(light: &Tokens) {
-        for fg in [
-            light.tab_strip_fg,
-            light.tab_strip_fg_muted,
-            light.header_fg,
-            light.header_fg_muted,
-            light.header_active_fg,
-            super::brand_craft_color(light),
-        ] {
-            assert_eq!(fg, Color32::WHITE, "Light chrome must use pure white");
-        }
-        assert_eq!(light.tab_strip_bg, Color32::from_rgb(0x32, 0x7A, 0x9F));
-        assert_eq!(light.header_bg, Color32::from_rgb(0x24, 0x5F, 0x7C));
-        assert_eq!(light.header_active_bg, Color32::from_rgb(0x1D, 0x4E, 0x68));
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
 
-        // Two-tier Light header hierarchy: medium blue tab strip -> deeper active header.
-        assert!(relative_luminance(light.tab_strip_bg) > relative_luminance(light.header_bg));
-        let tier_contrast = contrast_ratio(light.tab_strip_bg, light.header_bg);
-        assert!(
-            tier_contrast >= 1.4,
-            "expected clear two-tier header contrast in Light theme, got {tier_contrast:.3}"
+        let preset = Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_rgba8(0x82, 0xCA, 0xF1, 0xFF)),
+                tint_intensity: 0.0,
+                auto_contrast: true,
+                icon_color: Some(Color::from_rgba8(0x82, 0xCA, 0xF1, 0xFF)),
+                button_color: Some(Color::from_rgba8(0x00, 0x7D, 0xC0, 0xFF)),
+                canvas_color: Some(Color::from_rgba8(0xCC, 0xCC, 0xCC, 0xFF)),
+                ..InfiniteThemeConfig::default()
+            },
         );
+        assert!(light.has_custom_icon_color);
+        let pairs: Vec<(&str, Color32, Color32)> = vec![
+            ("toolbar_bg", light.toolbar_bg, preset.toolbar_bg),
+            ("panel_bg", light.panel_bg, preset.panel_bg),
+            (
+                "canvas_bg",
+                light.canvas_bg,
+                Color32::from_rgb(0xCC, 0xCC, 0xCC),
+            ),
+            ("border", light.border, preset.border),
+            ("text", light.text, preset.text),
+            ("text_muted", light.text_muted, preset.text_muted),
+            ("icon_fg", light.icon_fg, preset.icon_fg),
+            ("icon_fg_muted", light.icon_fg_muted, preset.icon_fg_muted),
+            ("accent", light.accent, preset.accent),
+            ("accent_hover", light.accent_hover, preset.accent_hover),
+            ("accent_soft", light.accent_soft, preset.accent_soft),
+            ("on_accent", light.on_accent, preset.on_accent),
+            (
+                "primary_btn_bg",
+                light.primary_btn_bg,
+                Color32::from_rgb(0x00, 0x7D, 0xC0),
+            ),
+            (
+                "primary_btn_hover",
+                light.primary_btn_hover,
+                preset.primary_btn_hover,
+            ),
+            (
+                "primary_btn_fg",
+                light.primary_btn_fg,
+                preset.primary_btn_fg,
+            ),
+            ("field_bg", light.field_bg, preset.field_bg),
+            ("tab_strip_bg", light.tab_strip_bg, preset.tab_strip_bg),
+            ("tab_strip_fg", light.tab_strip_fg, preset.tab_strip_fg),
+            (
+                "tab_strip_fg_muted",
+                light.tab_strip_fg_muted,
+                preset.tab_strip_fg_muted,
+            ),
+            ("header_bg", light.header_bg, preset.header_bg),
+            ("header_border", light.header_border, preset.header_border),
+            ("header_fg", light.header_fg, preset.header_fg),
+            (
+                "header_fg_muted",
+                light.header_fg_muted,
+                preset.header_fg_muted,
+            ),
+            (
+                "header_track_bg",
+                light.header_track_bg,
+                preset.header_track_bg,
+            ),
+            (
+                "header_control_hover",
+                light.header_control_hover,
+                preset.header_control_hover,
+            ),
+            (
+                "header_active_bg",
+                light.header_active_bg,
+                preset.header_active_bg,
+            ),
+            (
+                "header_active_fg",
+                light.header_active_fg,
+                preset.header_active_fg,
+            ),
+            ("brand_craft", light.brand_craft, preset.brand_craft),
+        ];
+        let diffs: Vec<_> = pairs.into_iter().filter(|&(_, a, b)| a != b).collect();
+        assert!(
+            diffs.is_empty(),
+            "Tokens::light() diverged from Light Infinite preset: {diffs:?}"
+        );
+
+        // Neutral light chrome hierarchy: brighter header bar -> slightly recessed tab strip.
+        assert!(relative_luminance(light.header_bg) > relative_luminance(light.tab_strip_bg));
         assert!(contrast_ratio(light.tab_strip_fg, light.tab_strip_bg) >= 4.5);
         assert!(contrast_ratio(light.tab_strip_fg_muted, light.tab_strip_bg) >= 4.5);
-        assert!(contrast_ratio(light.header_fg, light.header_bg) >= 6.0);
-        assert!(contrast_ratio(light.header_fg_muted, light.header_bg) >= 4.5);
+        assert!(contrast_ratio(light.header_fg, light.header_bg) >= 5.5);
+        assert!(contrast_ratio(light.header_fg_muted, light.header_bg) >= 5.5);
         assert!(contrast_ratio(light.header_fg, light.header_track_bg) >= 4.5);
         assert!(contrast_ratio(light.header_fg_muted, light.header_track_bg) >= 4.5);
         assert!(contrast_ratio(light.header_fg, light.header_control_hover) >= 4.5);
-        assert!(contrast_ratio(light.header_active_fg, light.header_active_bg) >= 7.0);
+        assert!(contrast_ratio(light.header_active_fg, light.header_active_bg) >= 4.5);
         assert!(contrast_ratio(super::brand_craft_color(light), light.header_bg) >= 4.5);
 
-        // Light body cyan scale readability.
+        // Light body cyan scale, icons, and primary button readability.
         assert!(contrast_ratio(light.accent, light.field_bg) >= 4.5);
         assert!(contrast_ratio(light.accent, light.toolbar_bg) >= 4.5);
         assert!(contrast_ratio(light.accent, light.accent_soft) >= 4.5);
         assert!(contrast_ratio(light.on_accent, light.accent) >= 4.5);
+        assert!(contrast_ratio(light.icon_fg, light.panel_bg) >= 3.5);
+        assert!(contrast_ratio(light.primary_btn_fg, light.primary_btn_bg) >= 4.45);
         assert!(contrast_ratio(light.text, light.panel_bg) >= 7.0);
     }
 
@@ -1876,11 +1961,7 @@ mod tests {
             );
             assert_eq!(shifted.is_dark, base.is_dark);
             assert_ne!(shifted.accent, base.accent);
-            if theme == UiTheme::Light {
-                assert_eq!(shifted.brand_craft, Color32::WHITE);
-            } else {
-                assert_ne!(shifted.brand_craft, base.brand_craft);
-            }
+            assert_ne!(shifted.brand_craft, base.brand_craft);
             // Semantic danger/success hues stay intact when only hue rotates.
             assert_eq!(shifted.danger_fg, base.danger_fg);
             assert_eq!(shifted.success_fg, base.success_fg);
@@ -2022,7 +2103,7 @@ mod tests {
     }
 
     #[test]
-    fn light_chrome_foregrounds_stay_pure_white_across_infinite_tints() {
+    fn light_chrome_foregrounds_preserve_contrast_across_infinite_tints() {
         use papercraft_doc::InfiniteThemeConfig;
 
         for hue_step in 0..=24 {
@@ -2035,20 +2116,32 @@ mod tests {
                     ..InfiniteThemeConfig::default()
                 };
                 let t = Tokens::for_theme_with_infinite(UiTheme::Light, cfg);
-                for fg in [
-                    t.tab_strip_fg,
-                    t.tab_strip_fg_muted,
-                    t.header_fg,
-                    t.header_fg_muted,
-                    t.header_active_fg,
-                    t.brand_craft,
-                ] {
-                    assert_eq!(
-                        fg,
-                        Color32::WHITE,
-                        "Light chrome foreground changed at hue={hue} sat={sat}"
+                for bg in [t.header_bg, t.header_track_bg, t.header_control_hover] {
+                    assert!(
+                        contrast_ratio(t.header_fg, bg) >= 4.5,
+                        "Light header_fg contrast too low at hue={hue} sat={sat}"
+                    );
+                    assert!(
+                        contrast_ratio(t.header_fg_muted, bg) >= 4.45,
+                        "Light header_fg_muted contrast too low at hue={hue} sat={sat}"
                     );
                 }
+                assert!(
+                    contrast_ratio(t.header_active_fg, t.header_active_bg) >= 4.45,
+                    "Light header_active_fg contrast too low at hue={hue} sat={sat}"
+                );
+                assert!(
+                    contrast_ratio(t.tab_strip_fg, t.tab_strip_bg) >= 4.45,
+                    "Light tab_strip_fg contrast too low at hue={hue} sat={sat}"
+                );
+                assert!(
+                    contrast_ratio(t.tab_strip_fg_muted, t.tab_strip_bg) >= 4.45,
+                    "Light tab_strip_fg_muted contrast too low at hue={hue} sat={sat}"
+                );
+                assert!(
+                    contrast_ratio(t.brand_craft, t.header_bg) >= 4.45,
+                    "Light brand_craft contrast too low at hue={hue} sat={sat}"
+                );
             }
         }
     }

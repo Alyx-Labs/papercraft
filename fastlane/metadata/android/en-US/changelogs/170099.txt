@@ -1,0 +1,11 @@
+Features:
+- Per-user Windows .msi installers, dual-channel updater, and single-instance file handoff
+- Pure-Rust vector SVG and multi-page PDF export engine
+- Navigation history and Android predictive back support
+
+Improvements:
+- Refined Light theme contrast, typography scale, toggle rows, and App Scale card
+
+Bug Fixes:
+- Fix pixelated transparent icon backgrounds on Intel DX12 (#55)
+- Add Wayland zwp_tablet_v2 pen support and isolate non-pen input (#56)

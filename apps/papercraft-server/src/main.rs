@@ -352,6 +352,12 @@ fn main() -> ExitCode {
                         log::error!("wgpu uncaptured error: {err}");
                     }));
                 }
+                if graphics::install_dx12_texel_guard_if_needed(
+                    &cc.egui_ctx,
+                    cc.wgpu_render_state.as_ref(),
+                ) {
+                    log::info!("Enabled Intel DX12 transparent-texel upload guard");
+                }
                 controller.set_repaint_ctx(cc.egui_ctx.clone());
                 register_platform_hooks(&mut controller);
                 controller.sync_desktop_shortcut_on_startup_if_enabled();

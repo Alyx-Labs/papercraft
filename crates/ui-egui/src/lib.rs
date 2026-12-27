@@ -50,6 +50,7 @@ pub mod stylus;
 pub mod sync_worker;
 pub(crate) mod system_fonts;
 pub mod tab_strip;
+pub mod texel_guard;
 pub mod theme;
 pub(crate) mod time_format;
 pub mod toolbar;

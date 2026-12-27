@@ -4440,9 +4440,16 @@ pub(crate) fn account_card_surface(active: bool, t: &Tokens) -> (Color32, Color3
         let candidate = crate::motion::lerp_color(t.accent_soft, t.accent, 0.06);
         ensure_light_card_contrast(candidate, t.accent_soft, t)
     } else {
+        let active_candidate = crate::motion::lerp_color(t.accent_soft, t.accent, 0.06);
+        let active_fill = ensure_light_card_contrast(active_candidate, t.accent_soft, t);
         let soft_base = crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.88);
         let candidate = crate::motion::lerp_color(soft_base, t.accent, 0.03);
-        ensure_light_card_contrast(candidate, soft_base, t)
+        let resolved = ensure_light_card_contrast(candidate, soft_base, t);
+        if resolved == active_fill {
+            soft_base
+        } else {
+            resolved
+        }
     };
     let border = if active {
         t.accent.gamma_multiply(if t.is_dark { 0.55 } else { 0.65 })
@@ -7496,7 +7503,7 @@ pub(crate) const fn sync_status_colors(
     } else {
         match state {
             SyncConnectionState::SignedOut => (
-                Color32::from_rgb(0x5B, 0x66, 0x73),
+                Color32::from_rgb(0x5B, 0x62, 0x6E),
                 Color32::from_rgb(0xF1, 0xF5, 0xF9),
                 Color32::from_rgb(0xCB, 0xD5, 0xE1),
             ),
@@ -9908,9 +9915,18 @@ mod tests {
                 ..InfiniteThemeConfig::default()
             },
         );
+        let dark_header_light = crate::theme::Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#245F7C").unwrap()),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            },
+        );
         let default_light = crate::theme::Tokens::for_theme(UiTheme::Light);
 
-        for t in [&black_header_light, &default_light] {
+        for t in [&black_header_light, &dark_header_light] {
             let (_, nb_fg, nb_fill, _) =
                 super::notebook_status_badge_style(EntitySyncStatus::PendingPush, t);
             let (btn_fg, btn_fill, _) =
@@ -9929,6 +9945,15 @@ mod tests {
                     "icon {fg:?} must remain legible on fill {fill:?} for {state:?}"
                 );
             }
+        }
+        // On the neutral light header, status dots stay legible directly against header_bg.
+        for state in active_states {
+            let dot = super::header_status_dot_color(state, &default_light);
+            assert!(
+                crate::theme::wcag_contrast(dot, default_light.header_bg) >= 2.5,
+                "light-header sync dot {dot:?} must remain visible on {:?} for {state:?}",
+                default_light.header_bg
+            );
         }
 
         let yellow_header_light = crate::theme::Tokens::for_theme_with_infinite(

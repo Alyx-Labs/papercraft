@@ -4873,8 +4873,8 @@ mod tests {
         assert!(
             shapes
                 .iter()
-                .any(|c| has_accent_squircle(&c.shape, new_center, t.accent)),
-            "New button must be filled with the theme accent color"
+                .any(|c| has_accent_squircle(&c.shape, new_center, t.primary_btn_bg)),
+            "New button must be filled with the theme primary button color"
         );
         assert!(
             !shapes
@@ -7211,7 +7211,10 @@ mod tests {
         let brand_cyan = Color32::from_rgb(0x82, 0xCA, 0xF2);
         for (theme, expected_craft_color) in [
             (papercraft_doc::UiTheme::Dark, brand_cyan),
-            (papercraft_doc::UiTheme::Light, Color32::WHITE),
+            (
+                papercraft_doc::UiTheme::Light,
+                Color32::from_rgb(0x2B, 0x75, 0x98),
+            ),
         ] {
             let mut app = PaperCraftApp::default();
             app.session

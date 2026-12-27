@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="564" height="168" viewBox="0 0 564 168" role="img" aria-label="Download PaperCraft for Windows (.msi)">
+  <rect x="3" y="3" width="558" height="162" rx="22" ry="22" fill="#000000" stroke="#A6A6A6" stroke-width="6"/>
+  <g transform="translate(42,35)">
+    <rect x="0" y="0" width="44" height="44" rx="5" fill="#00A4EF"/>
+    <rect x="52" y="0" width="44" height="44" rx="5" fill="#00A4EF"/>
+    <rect x="0" y="52" width="44" height="44" rx="5" fill="#00A4EF"/>
+    <rect x="52" y="52" width="44" height="44" rx="5" fill="#00A4EF"/>
+  </g>
+  <text x="172" y="57" fill="#F2F2F2" font-family="Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif" font-size="32" font-weight="400" letter-spacing="1.2">DOWNLOAD .MSI</text>
+  <text x="168" y="132" fill="#FFFFFF" font-family="Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif" font-size="76" font-weight="600" letter-spacing="-1">Windows</text>
+</svg>

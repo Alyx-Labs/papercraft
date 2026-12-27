@@ -9,6 +9,95 @@ use eframe::wgpu;
 const GRAPHICS_ARG_PREFIX: &str = "--graphics=";
 const GRAPHICS_ARG_FLAG: &str = "--graphics";
 const SOFTWARE_ARG_FLAG: &str = "--software";
+const TEXEL_GUARD_ENV_VAR: &str = "PAPERCRAFT_TEXEL_GUARD";
+const INTEL_PCI_VENDOR_ID: u32 = 0x8086;
+const GUARD_TRANSPARENT_TEXEL: egui::Color32 = egui::Color32::from_rgba_premultiplied(0, 0, 0, 1);
+
+fn parse_texel_guard_env(raw: Option<&str>) -> Option<bool> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn should_enable_dx12_texel_guard(
+    backend: wgpu::Backend,
+    device_type: wgpu::DeviceType,
+    vendor: u32,
+    name: &str,
+    env_override: Option<bool>,
+) -> bool {
+    if let Some(forced) = env_override {
+        return forced;
+    }
+    backend == wgpu::Backend::Dx12
+        && device_type != wgpu::DeviceType::Cpu
+        && (vendor == INTEL_PCI_VENDOR_ID || name.to_ascii_lowercase().contains("intel"))
+}
+
+fn rewrite_transparent_texels_in_delta(delta: &mut egui::epaint::ImageDelta) -> bool {
+    let egui::epaint::ImageData::Color(arc_image) = &mut delta.image;
+    if !arc_image.pixels.contains(&egui::Color32::TRANSPARENT) {
+        return false;
+    }
+    let image = Arc::make_mut(arc_image);
+    for px in &mut image.pixels {
+        if *px == egui::Color32::TRANSPARENT {
+            *px = GUARD_TRANSPARENT_TEXEL;
+        }
+    }
+    true
+}
+
+#[derive(Default)]
+struct Dx12TransparentTexelGuardPlugin;
+
+impl egui::Plugin for Dx12TransparentTexelGuardPlugin {
+    fn debug_name(&self) -> &'static str {
+        "papercraft_server_dx12_texel_guard"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if output.textures_delta.set.is_empty() {
+            return;
+        }
+        for deltas in output.textures_delta.set.values_mut() {
+            for image_delta in deltas.iter_mut() {
+                let _ = rewrite_transparent_texels_in_delta(image_delta);
+            }
+        }
+    }
+}
+
+pub(crate) fn install_dx12_texel_guard_if_needed(
+    ctx: &egui::Context,
+    render_state: Option<&eframe::egui_wgpu::RenderState>,
+) -> bool {
+    let env_raw = std::env::var(TEXEL_GUARD_ENV_VAR).ok();
+    let env_override = parse_texel_guard_env(env_raw.as_deref());
+    let enabled = match env_override {
+        Some(forced) => forced,
+        None => render_state.is_some_and(|rs| {
+            let info = rs.adapter.get_info();
+            should_enable_dx12_texel_guard(
+                info.backend,
+                info.device_type,
+                info.vendor,
+                &info.name,
+                None,
+            )
+        }),
+    };
+    if enabled {
+        ctx.add_plugin(Dx12TransparentTexelGuardPlugin);
+    }
+    enabled
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GraphicsProfile {
@@ -423,5 +512,91 @@ mod tests {
         assert!(msg.contains("DirectX 12 (Hardware): no adapter"));
         assert!(msg.contains("--software"));
         assert!(msg.contains("papercraft-server-cli"));
+    }
+
+    #[test]
+    fn dx12_texel_guard_matches_intel_dx12_and_honors_env_override() {
+        assert_eq!(parse_texel_guard_env(Some("true")), Some(true));
+        assert_eq!(parse_texel_guard_env(Some(" 0 ")), Some(false));
+        assert_eq!(parse_texel_guard_env(Some("invalid")), None);
+        assert_eq!(parse_texel_guard_env(None), None);
+
+        assert!(should_enable_dx12_texel_guard(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) Iris(R) Xe Graphics",
+            None,
+        ));
+        assert!(should_enable_dx12_texel_guard(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            0,
+            "Intel(R) UHD Graphics 630",
+            None,
+        ));
+        assert!(!should_enable_dx12_texel_guard(
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) Iris(R) Xe Graphics",
+            None,
+        ));
+        assert!(!should_enable_dx12_texel_guard(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::DiscreteGpu,
+            0x10DE,
+            "NVIDIA GeForce GTX 1660 Ti",
+            None,
+        ));
+        assert!(!should_enable_dx12_texel_guard(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::Cpu,
+            0x1414,
+            "Microsoft Basic Render Driver",
+            None,
+        ));
+        assert!(should_enable_dx12_texel_guard(
+            wgpu::Backend::Gl,
+            wgpu::DeviceType::Other,
+            0x10DE,
+            "NVIDIA",
+            Some(true),
+        ));
+        assert!(!should_enable_dx12_texel_guard(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) Iris(R) Xe Graphics",
+            Some(false),
+        ));
+    }
+
+    #[test]
+    fn dx12_texel_guard_rewrites_only_exact_transparent_texels() {
+        let opaque = egui::Color32::from_rgb(36, 95, 124);
+        let shared = Arc::new(egui::epaint::ColorImage::new(
+            [2, 1],
+            vec![egui::Color32::TRANSPARENT, opaque],
+        ));
+        let orig = Arc::clone(&shared);
+        let mut delta = egui::epaint::ImageDelta::full(
+            egui::epaint::ImageData::Color(shared),
+            egui::TextureOptions::LINEAR,
+        );
+        assert!(rewrite_transparent_texels_in_delta(&mut delta));
+        let egui::epaint::ImageData::Color(after) = &delta.image;
+        assert!(!Arc::ptr_eq(&orig, after));
+        assert_eq!(orig.pixels[0], egui::Color32::TRANSPARENT);
+        assert_eq!(after.pixels, vec![GUARD_TRANSPARENT_TEXEL, opaque]);
+
+        let mut opaque_delta = egui::epaint::ImageDelta::full(
+            egui::epaint::ImageData::Color(Arc::new(egui::epaint::ColorImage::new(
+                [1, 1],
+                vec![opaque],
+            ))),
+            egui::TextureOptions::LINEAR,
+        );
+        assert!(!rewrite_transparent_texels_in_delta(&mut opaque_delta));
     }
 }
