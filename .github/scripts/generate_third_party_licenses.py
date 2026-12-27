@@ -21,6 +21,20 @@ GRADLE_DEP_RE = re.compile(
     r"""^\s*(?:implementation|api|compileOnly|runtimeOnly)\(\s*"([^":]+):([^":]+):([^"]+)"\s*\)""",
     re.MULTILINE,
 )
+ANDROID_FOSS_GRADLE_DEP_RE = re.compile(
+    r"""^\s*(implementation|api|compileOnly|runtimeOnly|fossImplementation|fossApi|fossCompileOnly|fossRuntimeOnly)\(\s*"([^":]+):([^":]+):([^"]+)"\s*\)""",
+    re.MULTILINE,
+)
+NON_FOSS_ANDROID_GRADLE_PREFIXES = (
+    "com.google.android.gms",
+    "com.google.firebase",
+    "com.google.android.play",
+    "com.android.billingclient",
+    "com.huawei.hms",
+    "com.facebook.android",
+    "com.appsflyer",
+    "io.sentry",
+)
 
 
 @dataclass(frozen=True)
@@ -310,6 +324,24 @@ def parse_android_gradle_deps(gradle_path: Path) -> list[tuple[str, str, str]]:
     return [(m.group(1), m.group(2), m.group(3)) for m in GRADLE_DEP_RE.finditer(text)]
 
 
+def check_android_foss_gradle_compliance(gradle_path: Path) -> list[str]:
+    """Flag non-FOSS Android SDKs in default or `foss*` Gradle configurations."""
+    if not gradle_path.is_file():
+        return []
+    text = gradle_path.read_text(encoding="utf-8")
+    errors: list[str] = []
+    for match in ANDROID_FOSS_GRADLE_DEP_RE.finditer(text):
+        config, group, artifact, version = match.groups()
+        for prefix in NON_FOSS_ANDROID_GRADLE_PREFIXES:
+            if group == prefix or group.startswith(f"{prefix}."):
+                errors.append(
+                    f"Android Gradle `{config}` dependency `{group}:{artifact}:{version}` "
+                    f"uses non-FOSS SDK `{prefix}` (not allowed in default/FOSS builds)"
+                )
+                break
+    return errors
+
+
 def _clean_authors(authors: tuple[str, ...]) -> str:
     if not authors:
         return "Upstream contributors"
@@ -541,9 +573,7 @@ def generate_for_repo(
         registry_src_dirs=registry_src_dirs,
         allow_cargo_metadata=allow_cargo_metadata,
     )
-    compliance_errors = check_license_compliance(resolved, repo_root / "deny.toml")
-    direct_roles = collect_direct_dependency_names(repo_root)
-    gradle_deps = parse_android_gradle_deps(
+    gradle_path = (
         repo_root
         / "apps"
         / "papercraft-android"
@@ -551,6 +581,10 @@ def generate_for_repo(
         / "app"
         / "build.gradle.kts"
     )
+    compliance_errors = check_license_compliance(resolved, repo_root / "deny.toml")
+    compliance_errors.extend(check_android_foss_gradle_compliance(gradle_path))
+    direct_roles = collect_direct_dependency_names(repo_root)
+    gradle_deps = parse_android_gradle_deps(gradle_path)
     content = render_third_party_licenses(
         repo_root=repo_root,
         lock_crates=lock_crates,
@@ -594,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         content, compliance_errors = generate_for_repo(repo_root)
         if compliance_errors:
-            print("License compliance failures against deny.toml:", file=sys.stderr)
+            print("License / FOSS compliance failures:", file=sys.stderr)
             for err in compliance_errors:
                 print(f"  - {err}", file=sys.stderr)
             return 1

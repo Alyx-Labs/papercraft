@@ -33,6 +33,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --workspace
+      - name: Verify third-party licenses & FOSS compliance
+        if: runner.os == 'Linux'
+        run: |
+          cargo fetch --locked
+          python3 -B .github/scripts/generate_third_party_licenses.py --check
       - name: Setup .NET SDK for WiX
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@v4

@@ -213,6 +213,49 @@ fn run_trunk(subcommand: &str, default_args: &[&str], extra_args: &[String]) -> 
     }
 }
 
+fn run_license_check() -> Result<(), String> {
+    let root = workspace_root()?;
+    let script = root
+        .join(".github")
+        .join("scripts")
+        .join("generate_third_party_licenses.py");
+    if !script.is_file() {
+        return Err(format!(
+            "missing license check script: {}",
+            script.display()
+        ));
+    }
+    println!("==> Checking third-party licenses and FOSS compliance");
+    let candidates: [&str; 2] = if cfg!(windows) {
+        ["python", "python3"]
+    } else {
+        ["python3", "python"]
+    };
+    for bin in candidates {
+        match Command::new(bin)
+            .args([
+                "-B",
+                ".github/scripts/generate_third_party_licenses.py",
+                "--check",
+            ])
+            .current_dir(&root)
+            .status()
+        {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => {
+                return Err(format!(
+                    "third-party license check failed with status {status}"
+                ));
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!("failed to start `{bin}` for license check: {err}"));
+            }
+        }
+    }
+    Err("failed to find Python 3 (`python` or `python3`) for license check".to_string())
+}
+
 fn run_ci() -> Result<(), String> {
     let count = layers::run()?;
     println!("layers ok ({count} workspace crates checked)");
@@ -229,6 +272,7 @@ fn run_ci() -> Result<(), String> {
         ],
     )?;
     run_cargo_step("Running workspace tests", &["test", "--workspace"])?;
+    run_license_check()?;
     println!("ci ok");
     Ok(())
 }

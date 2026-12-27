@@ -33,9 +33,35 @@ class GenerateThirdPartyLicensesTests(unittest.TestCase):
             )
         )
         self.assertFalse(module.is_license_expression_allowed("GPL-3.0-only", allowed))
+        self.assertFalse(module.is_license_expression_allowed("MPL-2.0", allowed))
         self.assertFalse(
             module.is_license_expression_allowed("MIT AND Proprietary-1.0", allowed)
         )
+
+    def test_android_foss_gradle_compliance_allows_foss_and_flavor_scoped_deps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gradle_file = Path(tmp) / "build.gradle.kts"
+            gradle_file.write_text(
+                'dependencies {\n'
+                '    implementation("androidx.appcompat:appcompat:1.7.0")\n'
+                '    fossImplementation("androidx.core:core-ktx:1.15.0")\n'
+                '    playImplementation("com.android.billingclient:billing:7.0.0")\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(module.check_android_foss_gradle_compliance(gradle_file), [])
+
+            gradle_file.write_text(
+                'dependencies {\n'
+                '    implementation("com.android.billingclient:billing:7.0.0")\n'
+                '    fossImplementation("com.google.android.gms:play-services-base:18.0.0")\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = module.check_android_foss_gradle_compliance(gradle_file)
+            self.assertEqual(len(errors), 2)
+            self.assertIn("com.android.billingclient:billing:7.0.0", errors[0])
+            self.assertIn("com.google.android.gms:play-services-base:18.0.0", errors[1])
 
     def test_generate_and_check_end_to_end_with_synthetic_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -111,6 +137,29 @@ class GenerateThirdPartyLicensesTests(unittest.TestCase):
             )
             self.assertEqual(len(bad_errors), 1)
             self.assertIn("bad-crate", bad_errors[0])
+
+            # Proprietary SDK in default Android Gradle configuration surfaces in generate_for_repo.
+            (
+                root
+                / "apps"
+                / "papercraft-android"
+                / "android"
+                / "app"
+                / "build.gradle.kts"
+            ).write_text(
+                'dependencies {\n'
+                '    implementation("androidx.appcompat:appcompat:1.7.0")\n'
+                '    implementation("com.android.billingclient:billing:7.0.0")\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            _, gradle_errors = module.generate_for_repo(
+                root,
+                registry_src_dirs=[reg],
+                allow_cargo_metadata=False,
+            )
+            self.assertEqual(len(gradle_errors), 2)
+            self.assertTrue(any("billingclient" in err for err in gradle_errors))
 
 
 if __name__ == "__main__":
