@@ -777,8 +777,8 @@ fn draw_preset_theme_preview(ui: &mut egui::Ui, preview: &Tokens, width: f32) {
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(7), preview.canvas_bg);
 
-    // Top chrome strip: brand mark, active tab pill, and trailing window controls.
-    let header_h = 18.0;
+    // Top tab strip + active tab pill merging into toolbar band (showing the exact contrast pair).
+    let header_h = 15.0;
     let header = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
     p.rect_filled(
         header,
@@ -788,30 +788,44 @@ fn draw_preset_theme_preview(ui: &mut egui::Ui, preview: &Tokens, width: f32) {
             sw: 0,
             se: 0,
         },
-        preview.header_bg,
+        preview.tab_strip_bg,
     );
     let brand = Rect::from_center_size(
         pos2(header.left() + 8.0, header.center().y),
-        Vec2::splat(7.0),
+        Vec2::splat(6.5),
     );
-    p.rect_filled(brand, CornerRadius::same(2), preview.accent);
+    p.rect_filled(brand, CornerRadius::same(2), preview.tab_strip_fg);
     let tab_w = (width * 0.40).clamp(24.0, 66.0);
     let tab = Rect::from_min_size(
         pos2(header.left() + 15.0, header.top() + 3.0),
-        Vec2::new(tab_w, header_h - 4.0),
+        Vec2::new(tab_w, header_h - 3.0),
     );
-    p.rect_filled(tab, CornerRadius::same(3), preview.toolbar_bg);
+    p.rect_filled(
+        tab,
+        CornerRadius {
+            nw: 3,
+            ne: 3,
+            sw: 0,
+            se: 0,
+        },
+        preview.header_bg,
+    );
     for i in 0..3 {
         p.circle(
             pos2(header.right() - 7.0 - i as f32 * 6.0, header.center().y),
             1.4,
-            preview.header_fg_muted,
+            preview.tab_strip_fg_muted,
             Stroke::NONE,
         );
     }
+    let toolbar_bar = Rect::from_min_max(
+        pos2(rect.left(), header.bottom()),
+        pos2(rect.right(), header.bottom() + 6.0),
+    );
+    p.rect_filled(toolbar_bar, CornerRadius::ZERO, preview.header_bg);
 
     // Left tool rail with the themed icon colors and primary button tint.
-    let body_top = header.bottom();
+    let body_top = toolbar_bar.bottom();
     let side_w = (width * 0.24).clamp(26.0, 42.0);
     let side = Rect::from_min_max(
         pos2(rect.left(), body_top),
@@ -3004,11 +3018,56 @@ mod auto_contrast_ui_tests {
         );
         assert!(find_text_rect_in_shapes(&shapes_modal, "New Theme Preset").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Toolbar").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Background").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Buttons").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_none());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
+    }
+
+    fn select_toolbar_tab_and_swatch(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        shapes_before: &[egui::epaint::ClippedShape],
+        ui_auto_contrast_y: f32,
+        time_s: &mut f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let tb_tab_r = find_all_text_rects_in_shapes(shapes_before, "Toolbar")
+            .into_iter()
+            .find(|r| r.center().x < 900.0)
+            .expect("Toolbar tab in centered modal");
+        let shapes_tb_tab = click_at(ctx, app, tb_tab_r.center(), time_s);
+        assert_eq!(
+            app.view.infinite_preset_editor.active_tab,
+            crate::infinite_preset_modal::PresetEditorTab::Toolbar
+        );
+        assert!(find_text_rect_in_shapes(&shapes_tb_tab, "Hex").is_some());
+        let tb_auto_contrast_y = find_exact_text_rect_in_shapes(&shapes_tb_tab, "Auto-contrast")
+            .expect("Auto-contrast on Toolbar tab")
+            .center()
+            .y;
+        assert!(
+            (tb_auto_contrast_y - ui_auto_contrast_y).abs() <= 0.5,
+            "switching UI Color -> Toolbar moved Auto-contrast from {ui_auto_contrast_y} to {tb_auto_contrast_y}"
+        );
+        let navy_tb = egui::Color32::from_rgb(0x0F, 0x17, 0x2A);
+        let navy_swatch_r = find_modal_swatch_rect(&shapes_tb_tab, navy_tb)
+            .expect("Midnight toolbar starter swatch");
+        let shapes_tb_picked = click_at(ctx, app, navy_swatch_r.center(), time_s);
+        assert!(app.view.infinite_preset_editor.toolbar_color_custom);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .toolbar_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#0F172A".to_string())
+        );
+        assert_eq!(Tokens::for_prefs(&app.session.prefs).header_bg, navy_tb);
+        assert_ne!(Tokens::for_prefs(&app.session.prefs).tab_strip_bg, navy_tb);
+        shapes_tb_picked
     }
 
     fn assert_modal_saves_custom_canvas_preset(
@@ -3039,7 +3098,10 @@ mod auto_contrast_ui_tests {
                 .center()
                 .y;
 
-        let bg_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Background")
+        let shapes_tb_picked =
+            select_toolbar_tab_and_swatch(ctx, app, &shapes_light_mode, ui_auto_contrast_y, time_s);
+
+        let bg_tab_r = find_text_rect_in_shapes(&shapes_tb_picked, "Background")
             .expect("Background tab in centered modal");
         let shapes_bg_tab = click_at(ctx, app, bg_tab_r.center(), time_s);
         assert!(find_text_rect_in_shapes(&shapes_bg_tab, "Hex").is_some());
@@ -3181,6 +3243,14 @@ mod auto_contrast_ui_tests {
         assert_eq!(saved.base_theme, UiTheme::Light);
         assert!(!saved.auto_contrast);
         assert_eq!(
+            saved.toolbar_color.map(papercraft_color::Color::to_hex),
+            Some("#0F172A".to_string())
+        );
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).header_bg,
+            egui::Color32::from_rgb(0x0F, 0x17, 0x2A)
+        );
+        assert_eq!(
             saved.background_color.map(papercraft_color::Color::to_hex),
             Some("#FAF5EC".to_string())
         );
@@ -3264,7 +3334,23 @@ mod auto_contrast_ui_tests {
         let shapes_switched = click_at(ctx, app, dracula_row_r.center(), time_s);
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         assert!(app.session.prefs.infinite_theme.auto_contrast);
-        assert!((app.session.prefs.infinite_theme.tint_intensity - 0.0).abs() < 1e-6);
+        assert!((app.session.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .toolbar_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#272B32".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .background_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#202329".to_string())
+        );
         assert_eq!(
             app.session
                 .prefs
@@ -3282,10 +3368,25 @@ mod auto_contrast_ui_tests {
             Some("#282A36".to_string())
         );
 
-        // Open New Preset modal, change live preview to Light + custom canvas backdrop, then click Cancel -> cleanly rolls back.
+        // Open New Preset modal from Dracula (which uses a neutral explicit toolbar_color),
+        // verify picking a UI Color updates the toolbar too, test Toolbar/Background/Canvas overrides,
+        // and verify Cancel rolls everything cleanly back to Dracula.
         let new_btn2 = find_text_rect_in_shapes(&shapes_switched, "New Preset").unwrap();
         let shapes_modal2 = click_at(ctx, app, new_btn2.center(), time_s);
-        let modal_lights2 = find_all_text_rects_in_shapes(&shapes_modal2, "Light");
+        let cobalt_ui = egui::Color32::from_rgb(0x25, 0x63, 0xEB);
+        let cobalt_ui_swatch_r = find_modal_swatch_rect(&shapes_modal2, cobalt_ui)
+            .expect("Cobalt Blue UI starter swatch");
+        let shapes_ui_picked = click_at(ctx, app, cobalt_ui_swatch_r.center(), time_s);
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).header_bg,
+            cobalt_ui,
+            "changing UI Color in a new preset from Dracula must update the toolbar too"
+        );
+        assert_ne!(
+            Tokens::for_prefs(&app.session.prefs).tab_strip_bg,
+            cobalt_ui
+        );
+        let modal_lights2 = find_all_text_rects_in_shapes(&shapes_ui_picked, "Light");
         let modal_light2 = modal_lights2
             .iter()
             .find(|r| r.center().x < 900.0)
@@ -3310,12 +3411,38 @@ mod auto_contrast_ui_tests {
         let shapes_preview_bg = click_at(ctx, app, cream_swatch_r2.center(), time_s);
         assert!(app.session.prefs.infinite_theme.background_color.is_some());
 
-        let cancel_r = find_text_rect_in_shapes(&shapes_preview_bg, "Cancel")
+        let tb_tab_r2 = find_all_text_rects_in_shapes(&shapes_preview_bg, "Toolbar")
+            .into_iter()
+            .find(|r| r.center().x < 900.0)
+            .expect("Toolbar tab inside second modal open");
+        let shapes_tb_tab2 = click_at(ctx, app, tb_tab_r2.center(), time_s);
+        let navy_tb2 = egui::Color32::from_rgb(0x0F, 0x17, 0x2A);
+        let navy_swatch_r2 = find_modal_swatch_rect(&shapes_tb_tab2, navy_tb2)
+            .expect("Midnight toolbar swatch on second modal open");
+        let shapes_preview_tb = click_at(ctx, app, navy_swatch_r2.center(), time_s);
+        assert!(app.session.prefs.infinite_theme.toolbar_color.is_some());
+
+        let cancel_r = find_text_rect_in_shapes(&shapes_preview_tb, "Cancel")
             .expect("Cancel button in modal footer");
         let shapes_canceled = click_at(ctx, app, cancel_r.center(), time_s);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
-        assert!(app.session.prefs.infinite_theme.background_color.is_none());
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .toolbar_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#272B32".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .background_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#202329".to_string())
+        );
         assert_eq!(
             app.session
                 .prefs

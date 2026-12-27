@@ -10279,10 +10279,12 @@ fn default_infinite_auto_contrast() -> bool {
 
 /// Studio UI appearance modifier layered atop [`UiTheme::Light`] or [`UiTheme::Dark`]
 /// (never affecting document paper, ink, or exports). Supports exact custom UI color
-/// theming (`custom_color` + `tint_intensity`), custom `background_color` for UI frame
-/// surfaces (panels, sidebars, cards, and modals), manual `icon_color`, manual `button_color`
-/// for primary action buttons, custom `canvas_color` for the workspace backdrop outside
-/// the page, `auto_contrast` toggle, and legacy hue/saturation adjustments.
+/// theming (`custom_color` + `tint_intensity`), custom `toolbar_color` for the toolbar
+/// and tab strip (with automatic lighter/darker contrast between them), custom
+/// `background_color` for UI frame surfaces (panels, sidebars, cards, and modals),
+/// manual `icon_color`, manual `button_color` for primary action buttons, custom
+/// `canvas_color` for the workspace backdrop outside the page, `auto_contrast` toggle,
+/// and legacy hue/saturation adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemeConfig {
@@ -10302,6 +10304,9 @@ pub struct InfiniteThemeConfig {
     /// When true (default), Infinite adjusts foregrounds, icons, and accents automatically for contrast.
     #[serde(default = "default_infinite_auto_contrast")]
     pub auto_contrast: bool,
+    /// Optional custom toolbar color (also derives the companion tab strip with automatic contrast).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolbar_color: Option<Color>,
     /// Optional custom UI background / frame surface color (panels, sidebars, cards, and modals).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<Color>,
@@ -10325,6 +10330,7 @@ impl Default for InfiniteThemeConfig {
             custom_color: None,
             tint_intensity: Self::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
+            toolbar_color: None,
             background_color: None,
             icon_color: None,
             button_color: None,
@@ -10395,6 +10401,7 @@ impl InfiniteThemeConfig {
             custom_color: self.custom_color.map(Self::sanitize_custom_color),
             tint_intensity: Self::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
+            toolbar_color: self.toolbar_color.map(Self::sanitize_custom_color),
             background_color: self.background_color.map(Self::sanitize_custom_color),
             icon_color: self.icon_color.map(Self::sanitize_custom_color),
             button_color: self.button_color.map(Self::sanitize_custom_color),
@@ -10410,6 +10417,7 @@ impl InfiniteThemeConfig {
         }
         let clean = self.sanitized();
         if clean.custom_color.is_some()
+            || clean.toolbar_color.is_some()
             || clean.background_color.is_some()
             || clean.icon_color.is_some()
             || clean.button_color.is_some()
@@ -10425,11 +10433,12 @@ impl InfiniteThemeConfig {
         hue_is_zero && sat_is_default
     }
 
-    /// True when custom color, background color, icon color, button color, canvas backdrop color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
+    /// True when custom color, toolbar color, background color, icon color, button color, canvas backdrop color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
     #[must_use]
     pub fn is_customized(self) -> bool {
         let clean = self.sanitized();
         clean.custom_color.is_some()
+            || clean.toolbar_color.is_some()
             || clean.background_color.is_some()
             || clean.icon_color.is_some()
             || clean.button_color.is_some()
@@ -10453,7 +10462,7 @@ pub fn sanitize_infinite_preset_name(raw: &str) -> String {
     sanitize_trimmed_text(raw, MAX_INFINITE_PRESET_NAME_LEN, "Custom Color")
 }
 
-/// Named user-saved Infinite theme preset storing UI color, base mode, surface tint, UI background color, icon color, primary button color, canvas backdrop color, and contrast mode.
+/// Named user-saved Infinite theme preset storing UI color, base mode, surface tint, toolbar/tab color, UI background color, icon color, primary button color, canvas backdrop color, and contrast mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemePreset {
@@ -10466,6 +10475,8 @@ pub struct InfiniteThemePreset {
     pub tint_intensity: f32,
     #[serde(default = "default_infinite_auto_contrast")]
     pub auto_contrast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolbar_color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10485,6 +10496,7 @@ impl Default for InfiniteThemePreset {
             color: Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
             tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
+            toolbar_color: None,
             background_color: None,
             icon_color: None,
             button_color: None,
@@ -10504,6 +10516,9 @@ impl InfiniteThemePreset {
             color: InfiniteThemeConfig::sanitize_custom_color(self.color),
             tint_intensity: InfiniteThemeConfig::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
+            toolbar_color: self
+                .toolbar_color
+                .map(InfiniteThemeConfig::sanitize_custom_color),
             background_color: self
                 .background_color
                 .map(InfiniteThemeConfig::sanitize_custom_color),
@@ -10530,6 +10545,7 @@ impl InfiniteThemePreset {
             custom_color: Some(clean.color),
             tint_intensity: clean.tint_intensity,
             auto_contrast: clean.auto_contrast,
+            toolbar_color: clean.toolbar_color,
             background_color: clean.background_color,
             icon_color: clean.icon_color,
             button_color: clean.button_color,
@@ -10552,6 +10568,11 @@ impl InfiniteThemePreset {
             .custom_color
             .is_some_and(|c| same_rgb(c, clean.color));
         let tint_matches = (clean_inf.tint_intensity - clean.tint_intensity).abs() < 0.5;
+        let toolbar_matches = match (clean_inf.toolbar_color, clean.toolbar_color) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_rgb(a, b),
+            _ => false,
+        };
         let background_matches = match (clean_inf.background_color, clean.background_color) {
             (None, None) => true,
             (Some(a), Some(b)) => same_rgb(a, b),
@@ -10575,6 +10596,7 @@ impl InfiniteThemePreset {
         color_matches
             && tint_matches
             && clean_inf.auto_contrast == clean.auto_contrast
+            && toolbar_matches
             && background_matches
             && icon_matches
             && button_matches
@@ -10611,6 +10633,58 @@ const REMOVED_STARTER_INFINITE_PRESET_IDS: &[&str] = &[
     "starter_catppuccin_mocha",
 ];
 
+/// Canonical default Light theme expressed with the exact same [`InfiniteThemePreset`]
+/// variables used by built-in Starter Presets and user-created custom presets.
+#[must_use]
+pub fn builtin_light_theme_preset() -> InfiniteThemePreset {
+    InfiniteThemePreset {
+        id: "builtin_light".to_string(),
+        name: "Light".to_string(),
+        base_theme: UiTheme::Light,
+        color: Color::from_rgba8(0x29, 0x74, 0x97, 0xFF),
+        tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
+        auto_contrast: true,
+        toolbar_color: Some(Color::from_rgba8(0xF0, 0xF2, 0xF5, 0xFF)),
+        background_color: Some(Color::from_rgba8(0xFA, 0xFB, 0xFC, 0xFF)),
+        icon_color: Some(Color::from_rgba8(0x82, 0xCA, 0xF1, 0xFF)),
+        button_color: Some(Color::from_rgba8(0x00, 0x7D, 0xC0, 0xFF)),
+        canvas_color: Some(Color::from_rgba8(0xCC, 0xCC, 0xCC, 0xFF)),
+    }
+}
+
+/// Canonical default Dark theme expressed with the exact same [`InfiniteThemePreset`]
+/// variables used by built-in Starter Presets and user-created custom presets.
+#[must_use]
+pub fn builtin_dark_theme_preset() -> InfiniteThemePreset {
+    InfiniteThemePreset {
+        id: "builtin_dark".to_string(),
+        name: "Dark".to_string(),
+        base_theme: UiTheme::Dark,
+        color: Color::from_rgba8(0x82, 0xCA, 0xF2, 0xFF),
+        tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
+        auto_contrast: true,
+        toolbar_color: Some(Color::from_rgba8(0x27, 0x2B, 0x32, 0xFF)),
+        background_color: Some(Color::from_rgba8(0x20, 0x23, 0x29, 0xFF)),
+        icon_color: None,
+        button_color: Some(Color::from_rgba8(0x82, 0xCA, 0xF2, 0xFF)),
+        canvas_color: Some(Color::from_rgba8(0x19, 0x1B, 0x20, 0xFF)),
+    }
+}
+
+fn neutral_toolbar_rgb(base_theme: UiTheme) -> [u8; 3] {
+    match base_theme {
+        UiTheme::Light => [0xF0, 0xF2, 0xF5],
+        UiTheme::Dark => [0x27, 0x2B, 0x32],
+    }
+}
+
+fn neutral_background_rgb(base_theme: UiTheme) -> [u8; 3] {
+    match base_theme {
+        UiTheme::Light => [0xFA, 0xFB, 0xFC],
+        UiTheme::Dark => [0x20, 0x23, 0x29],
+    }
+}
+
 fn starter_preset(
     id: &str,
     name: &str,
@@ -10619,14 +10693,17 @@ fn starter_preset(
     [ir, ig, ib]: [u8; 3],
     [cr, cg, cb]: [u8; 3],
 ) -> InfiniteThemePreset {
+    let [tr, tg, tb] = neutral_toolbar_rgb(base_theme);
+    let [bgr, bgg, bgb] = neutral_background_rgb(base_theme);
     InfiniteThemePreset {
         id: id.to_string(),
         name: name.to_string(),
         base_theme,
         color: Color::from_rgba8(ur, ug, ub, 0xFF),
-        tint_intensity: 0.0,
+        tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
         auto_contrast: true,
-        background_color: None,
+        toolbar_color: Some(Color::from_rgba8(tr, tg, tb, 0xFF)),
+        background_color: Some(Color::from_rgba8(bgr, bgg, bgb, 0xFF)),
         icon_color: Some(Color::from_rgba8(ir, ig, ib, 0xFF)),
         button_color: None,
         canvas_color: Some(Color::from_rgba8(cr, cg, cb, 0xFF)),
@@ -10638,7 +10715,7 @@ struct ColorfulStarterSpec {
     name: &'static str,
     base_theme: UiTheme,
     ui_rgb: [u8; 3],
-    tint_intensity: f32,
+    toolbar_rgb: Option<[u8; 3]>,
     icon_rgb: Option<[u8; 3]>,
     button_rgb: [u8; 3],
     canvas_rgb: [u8; 3],
@@ -10653,8 +10730,11 @@ fn colorful_starter_preset(spec: ColorfulStarterSpec) -> InfiniteThemePreset {
         name: spec.name.to_string(),
         base_theme: spec.base_theme,
         color: Color::from_rgba8(ur, ug, ub, 0xFF),
-        tint_intensity: spec.tint_intensity,
+        tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
         auto_contrast: true,
+        toolbar_color: spec
+            .toolbar_rgb
+            .map(|[r, g, b]| Color::from_rgba8(r, g, b, 0xFF)),
         background_color: None,
         icon_color: spec
             .icon_rgb
@@ -10731,7 +10811,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Sakura Mist",
             base_theme: UiTheme::Light,
             ui_rgb: [0xB7, 0x50, 0x6F],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0xC2, 0x38, 0x62],
             canvas_rgb: [0xFA, 0xDC, 0xE6],
@@ -10741,7 +10821,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Honey Latte",
             base_theme: UiTheme::Light,
             ui_rgb: [0x8E, 0x6C, 0x3A],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0x8C, 0x65, 0x2C],
             canvas_rgb: [0xF6, 0xE9, 0xCB],
@@ -10751,7 +10831,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Sage Mint",
             base_theme: UiTheme::Light,
             ui_rgb: [0x44, 0x7D, 0x62],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0x32, 0x79, 0x58],
             canvas_rgb: [0xD9, 0xEC, 0xE2],
@@ -10761,7 +10841,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Lilac Cloud",
             base_theme: UiTheme::Light,
             ui_rgb: [0x87, 0x61, 0xB1],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0x87, 0x52, 0xC2],
             canvas_rgb: [0xE9, 0xDF, 0xFB],
@@ -10772,7 +10852,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Amber Citrus",
             base_theme: UiTheme::Light,
             ui_rgb: [0xBF, 0x52, 0x06],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0xC7, 0x46, 0x05],
             canvas_rgb: [0xF5, 0x9E, 0x0B],
@@ -10782,7 +10862,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Emerald Pop",
             base_theme: UiTheme::Light,
             ui_rgb: [0x0B, 0x84, 0x4B],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0x08, 0x69, 0x3B],
             canvas_rgb: [0x12, 0xA8, 0x63],
@@ -10792,7 +10872,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Solar Cobalt",
             base_theme: UiTheme::Light,
             ui_rgb: [0x18, 0x67, 0xF2],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0xF5, 0x9E, 0x0B],
             canvas_rgb: [0x38, 0xBD, 0xF8],
@@ -10802,18 +10882,18 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Magenta Pop",
             base_theme: UiTheme::Light,
             ui_rgb: [0xD6, 0x10, 0x8D],
-            tint_intensity: 100.0,
+            toolbar_rgb: None,
             icon_rgb: None,
             button_rgb: [0xAE, 0x0B, 0x72],
             canvas_rgb: [0xEC, 0x2F, 0xA4],
         }),
-        // Standout vibrant Dark themes (distinct hues with glowing colored canvas backdrops).
+        // Standout vibrant Dark themes (distinct hues with deep tinted toolbars and glowing canvas backdrops).
         colorful_starter_preset(ColorfulStarterSpec {
             id: "starter_synthwave",
             name: "Synthwave",
             base_theme: UiTheme::Dark,
             ui_rgb: [0xD9, 0x46, 0xEF],
-            tint_intensity: 92.0,
+            toolbar_rgb: Some([0x39, 0x22, 0x41]),
             icon_rgb: Some([0x67, 0xE8, 0xF9]),
             button_rgb: [0xEC, 0x48, 0x99],
             canvas_rgb: [0x3B, 0x13, 0x66],
@@ -10823,7 +10903,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Sunset Ember",
             base_theme: UiTheme::Dark,
             ui_rgb: [0xF9, 0x73, 0x16],
-            tint_intensity: 90.0,
+            toolbar_rgb: Some([0x40, 0x27, 0x19]),
             icon_rgb: Some([0xFF, 0xED, 0xD5]),
             button_rgb: [0xEA, 0x58, 0x0C],
             canvas_rgb: [0x59, 0x22, 0x0F],
@@ -10833,7 +10913,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Lagoon Teal",
             base_theme: UiTheme::Dark,
             ui_rgb: [0x14, 0xB8, 0xA6],
-            tint_intensity: 90.0,
+            toolbar_rgb: Some([0x19, 0x32, 0x30]),
             icon_rgb: Some([0xCC, 0xFB, 0xF1]),
             button_rgb: [0x0D, 0x94, 0x88],
             canvas_rgb: [0x0E, 0x4C, 0x4A],
@@ -10843,7 +10923,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             name: "Cyber Lime",
             base_theme: UiTheme::Dark,
             ui_rgb: [0x84, 0xCC, 0x16],
-            tint_intensity: 86.0,
+            toolbar_rgb: Some([0x2B, 0x34, 0x1C]),
             icon_rgb: Some([0xEC, 0xFC, 0xCB]),
             button_rgb: [0x65, 0xA3, 0x0D],
             canvas_rgb: [0x2D, 0x47, 0x11],
@@ -14455,6 +14535,7 @@ mod tests {
         assert!(def.infinite_theme.custom_color.is_none());
         assert!((def.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(def.infinite_theme.auto_contrast);
+        assert!(def.infinite_theme.toolbar_color.is_none());
         assert!(def.infinite_theme.background_color.is_none());
         assert!(def.infinite_theme.icon_color.is_none());
         assert!(def.infinite_theme.button_color.is_none());
@@ -14465,6 +14546,7 @@ mod tests {
         let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
         assert_eq!(legacy.infinite_theme, InfiniteThemeConfig::default());
         assert!(legacy.infinite_theme.auto_contrast);
+        assert!(legacy.infinite_theme.toolbar_color.is_none());
         assert!(legacy.infinite_theme.background_color.is_none());
         assert!(legacy.infinite_theme.icon_color.is_none());
         assert!(legacy.infinite_theme.button_color.is_none());
@@ -14479,6 +14561,7 @@ mod tests {
             custom_color: Some(Color::new(2.0, f32::NAN, -0.5, 0.25)),
             tint_intensity: f32::NAN,
             auto_contrast: false,
+            toolbar_color: Some(Color::new(1.5, -0.3, f32::NAN, 0.2)),
             background_color: Some(Color::new(f32::NAN, 1.4, -0.2, 0.3)),
             icon_color: Some(Color::new(-1.0, 2.0, f32::INFINITY, 0.1)),
             button_color: Some(Color::new(0.9, -0.4, f32::INFINITY, 0.2)),
@@ -14491,6 +14574,7 @@ mod tests {
         assert!((cleaned.tint_intensity - 100.0).abs() < 1e-6);
         assert_eq!(cleaned.custom_color, Some(Color::new(1.0, 0.0, 0.0, 1.0)));
         assert!(!cleaned.auto_contrast);
+        assert_eq!(cleaned.toolbar_color, Some(Color::new(1.0, 0.0, 0.0, 1.0)));
         assert_eq!(
             cleaned.background_color,
             Some(Color::new(0.0, 1.0, 0.0, 1.0))
@@ -14508,6 +14592,7 @@ mod tests {
             custom_color: None,
             tint_intensity: 240.0,
             auto_contrast: true,
+            toolbar_color: None,
             background_color: None,
             icon_color: None,
             button_color: None,
@@ -14518,6 +14603,18 @@ mod tests {
         assert!((clamped.saturation_percent - 0.0).abs() < 1e-6);
         assert!((clamped.tint_intensity - 100.0).abs() < 1e-6);
         assert!(clamped.is_customized());
+
+        assert_single_color_override_flags();
+    }
+
+    fn assert_single_color_override_flags() {
+        let toolbar_only = InfiniteThemeConfig {
+            enabled: true,
+            toolbar_color: Some(Color::from_hex("#2563EB").expect("cobalt toolbar hex")),
+            ..InfiniteThemeConfig::default()
+        };
+        assert!(!toolbar_only.is_identity());
+        assert!(toolbar_only.is_customized());
 
         let background_only = InfiniteThemeConfig {
             enabled: true,
@@ -14546,6 +14643,7 @@ mod tests {
 
     fn assert_infinite_theme_roundtrip_and_presets() {
         let rose = Color::from_hex("#E11D48").expect("rose hex");
+        let tb_navy = Color::from_hex("#1E3A8A").expect("navy toolbar hex");
         let bg_cream = Color::from_hex("#FAF5EC").expect("warm cream hex");
         let icon_indigo = Color::from_hex("#312E81").expect("indigo hex");
         let button_crimson = Color::from_hex("#CD0909").expect("crimson hex");
@@ -14559,6 +14657,7 @@ mod tests {
                 custom_color: Some(rose),
                 tint_intensity: 75.0,
                 auto_contrast: false,
+                toolbar_color: Some(tb_navy),
                 background_color: Some(bg_cream),
                 icon_color: Some(icon_indigo),
                 button_color: Some(button_crimson),
@@ -14571,6 +14670,7 @@ mod tests {
                 color: Color::new(2.0, 0.25, -0.4, 0.3),
                 tint_intensity: 145.0,
                 auto_contrast: false,
+                toolbar_color: Some(Color::new(1.2, -0.1, 0.5, 0.2)),
                 background_color: Some(Color::new(-0.3, 1.2, 0.6, 0.4)),
                 icon_color: Some(Color::new(-0.2, 0.5, 1.5, 0.2)),
                 button_color: Some(Color::new(0.8, 1.6, -0.2, 0.4)),
@@ -14593,6 +14693,10 @@ mod tests {
         assert!((clean_presets[0].tint_intensity - 100.0).abs() < 1e-6);
         assert!(!clean_presets[0].auto_contrast);
         assert_eq!(
+            clean_presets[0].toolbar_color,
+            Some(Color::new(1.0, 0.0, 0.5, 1.0))
+        );
+        assert_eq!(
             clean_presets[0].background_color,
             Some(Color::new(0.0, 1.0, 0.6, 1.0))
         );
@@ -14610,6 +14714,9 @@ mod tests {
         );
         let active_cfg = clean_presets[0].to_infinite_config();
         assert!(clean_presets[0].matches_active(UiTheme::Light, active_cfg));
+        let mut mismatched_toolbar = active_cfg;
+        mismatched_toolbar.toolbar_color = None;
+        assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_toolbar));
         let mut mismatched_background = active_cfg;
         mismatched_background.background_color = None;
         assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_background));
@@ -14681,8 +14788,32 @@ mod tests {
         assert_eq!(names, vec!["My Studio"]);
         assert!(migrated.infinite_theme.enabled);
 
-        // Built-in Starter Presets keep the 8 original flat presets (0% tint) plus 12 distinct
-        // colorful themes: 4 soft pastel Light, 4 vivid Light (both white-icon), and 4 vibrant Dark.
+        assert_builtin_and_starter_presets();
+    }
+
+    fn assert_builtin_and_starter_presets() {
+        assert_builtin_presets();
+        assert_starter_presets_uniform();
+    }
+
+    fn assert_builtin_presets() {
+        // The default Light and Dark presets use the exact same unified variables as Starter
+        // and custom presets, with full 100% tint intensity (no 0% tint special cases).
+        let builtin_light = builtin_light_theme_preset();
+        let builtin_dark = builtin_dark_theme_preset();
+        assert_eq!(builtin_light.base_theme, UiTheme::Light);
+        assert_eq!(builtin_dark.base_theme, UiTheme::Dark);
+        for builtin in [&builtin_light, &builtin_dark] {
+            assert!((builtin.tint_intensity - 100.0).abs() < 1e-6);
+            assert!(builtin.toolbar_color.is_some());
+            assert!(builtin.background_color.is_some());
+            assert!(builtin.button_color.is_some());
+            assert!(builtin.canvas_color.is_some());
+            assert!(builtin.auto_contrast);
+        }
+    }
+
+    fn assert_starter_presets_uniform() {
         let starters = starter_infinite_theme_presets();
         let starter_names: Vec<&str> = starters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
@@ -14722,16 +14853,30 @@ mod tests {
                 "starter preset id `{}` collides with removed legacy id",
                 starter.id
             );
+            assert!(
+                (starter.tint_intensity - 100.0).abs() < 1e-6,
+                "starter preset `{}` should use unified 100% tint intensity",
+                starter.name
+            );
             if idx < 8 {
-                assert!((starter.tint_intensity - 0.0).abs() < 1e-6);
+                assert!(starter.toolbar_color.is_some());
+                assert!(starter.background_color.is_some());
+            } else if idx < 16 {
+                assert!(starter.toolbar_color.is_none());
+                assert!(starter.button_color.is_some());
+                assert!(starter.canvas_color.is_some());
             } else {
-                assert!(starter.tint_intensity >= 80.0);
+                assert!(starter.toolbar_color.is_some());
                 assert!(starter.button_color.is_some());
                 assert!(starter.canvas_color.is_some());
             }
             assert!(starter.auto_contrast);
             assert!(is_starter_infinite_preset_id(&starter.id));
         }
+        assert_onboarding_preset_fields();
+    }
+
+    fn assert_onboarding_preset_fields() {
         let onboard = onboarding_infinite_theme_preset();
         assert_eq!(onboard.id, BUILTIN_INFINITE_LIGHT_PINK_ID);
         assert_eq!(onboard.name, "Asuka");

@@ -255,8 +255,8 @@ impl ActiveModal {
             Self::InfinitePresetEditor => DialogSpec {
                 icon: Icon::Palette,
                 title: "New Theme Preset",
-                subtitle: "Customize UI colors, backgrounds, and canvas backdrop.",
-                width: 620.0,
+                subtitle: "Customize UI, toolbar, backgrounds, and canvas backdrop.",
+                width: 672.0,
                 min_body_height: 511.0,
             },
             Self::SaveSticker => DialogSpec {
@@ -1026,7 +1026,7 @@ fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec 
     }
     if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
         spec.title = "Edit Theme Preset";
-        spec.subtitle = "Update colors, backgrounds, buttons, or canvas backdrop.";
+        spec.subtitle = "Update UI, toolbar, backgrounds, buttons, or canvas backdrop.";
     }
     spec
 }
@@ -3692,6 +3692,10 @@ mod tests {
                 &|a| {
                     a.view.infinite_preset_editor.active_tab =
                         crate::infinite_preset_modal::PresetEditorTab::Ui;
+                },
+                &|a| {
+                    a.view.infinite_preset_editor.active_tab =
+                        crate::infinite_preset_modal::PresetEditorTab::Toolbar;
                 },
                 &|a| {
                     a.view.infinite_preset_editor.active_tab =

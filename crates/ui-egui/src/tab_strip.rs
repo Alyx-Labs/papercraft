@@ -575,7 +575,7 @@ struct TabSlot {
 
 fn inactive_tab_fg(hover_t: f32, muted_at_rest: bool, t: &Tokens) -> Color32 {
     let rest = if muted_at_rest {
-        if !t.is_dark && t.tab_strip_fg_muted == Color32::WHITE {
+        if t.tab_strip_fg_muted == Color32::WHITE {
             t.tab_strip_fg_muted.gamma_multiply(0.78)
         } else {
             t.tab_strip_fg_muted
@@ -629,10 +629,13 @@ fn draw_home_tab(
         t,
     );
     let home_fg = if style.on_home {
-        if t.is_dark && !t.has_custom_icon_color {
+        if t.is_dark
+            && !t.has_custom_icon_color
+            && crate::theme::wcag_contrast(t.accent, t.header_bg) >= 3.0
+        {
             t.accent
         } else {
-            t.header_fg
+            t.header_active_fg
         }
     } else {
         inactive_tab_fg(home_hover_t, true, t)

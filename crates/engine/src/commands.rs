@@ -1217,6 +1217,12 @@ struct SetThemeParams {
     #[serde(default)]
     infinite_auto_contrast: Option<bool>,
     #[serde(default)]
+    infinite_toolbar_color: Option<Color>,
+    #[serde(default)]
+    infinite_toolbar_color_hex: Option<String>,
+    #[serde(default)]
+    clear_infinite_toolbar_color: Option<bool>,
+    #[serde(default)]
     infinite_background_color: Option<Color>,
     #[serde(default)]
     infinite_background_color_hex: Option<String>,
@@ -1274,6 +1280,12 @@ struct SaveInfiniteThemePresetParams {
     tint_intensity: Option<f32>,
     #[serde(default)]
     auto_contrast: Option<bool>,
+    #[serde(default)]
+    toolbar_color: Option<Color>,
+    #[serde(default)]
+    toolbar_color_hex: Option<String>,
+    #[serde(default)]
+    clear_toolbar_color: Option<bool>,
     #[serde(default)]
     background_color: Option<Color>,
     #[serde(default)]
@@ -8428,6 +8440,9 @@ impl SetThemeParams {
             || self.clear_infinite_color.is_some()
             || self.infinite_tint_intensity.is_some()
             || self.infinite_auto_contrast.is_some()
+            || self.infinite_toolbar_color.is_some()
+            || self.infinite_toolbar_color_hex.is_some()
+            || self.clear_infinite_toolbar_color.is_some()
             || self.infinite_background_color.is_some()
             || self.infinite_background_color_hex.is_some()
             || self.clear_infinite_background_color.is_some()
@@ -8503,6 +8518,7 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
 
 struct ParsedInfiniteThemeColors {
     ui: Option<Color>,
+    toolbar: Option<Color>,
     background: Option<Color>,
     icon: Option<Color>,
     button: Option<Color>,
@@ -8545,6 +8561,14 @@ fn apply_infinite_theme_updates(
     }
     if let Some(auto_contrast) = p.infinite_auto_contrast {
         infinite.auto_contrast = auto_contrast;
+    }
+    if p.clear_infinite_toolbar_color == Some(true) {
+        infinite.toolbar_color = None;
+    }
+    if let Some(c) = colors.toolbar {
+        infinite.toolbar_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
     }
     if p.clear_infinite_background_color == Some(true) {
         infinite.background_color = None;
@@ -8602,7 +8626,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_background_color`, `infinite_background_color_hex`, `clear_infinite_background_color`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, `enabled_optional_toolbar_tools`, or `toolbar_tool_order`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_toolbar_color`, `infinite_toolbar_color_hex`, `clear_infinite_toolbar_color`, `infinite_background_color`, `infinite_background_color_hex`, `clear_infinite_background_color`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, `enabled_optional_toolbar_tools`, or `toolbar_tool_order`",
         ));
     }
     for (field, val) in [
@@ -8623,6 +8647,13 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "infinite_color_hex",
         p.infinite_color,
         p.infinite_color_hex.as_deref(),
+    )?;
+    let next_toolbar_color = validate_optional_theme_color(
+        id,
+        "infinite_toolbar_color",
+        "infinite_toolbar_color_hex",
+        p.infinite_toolbar_color,
+        p.infinite_toolbar_color_hex.as_deref(),
     )?;
     let next_background_color = validate_optional_theme_color(
         id,
@@ -8667,6 +8698,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         &p,
         ParsedInfiniteThemeColors {
             ui: next_ui_color,
+            toolbar: next_toolbar_color,
             background: next_background_color,
             icon: next_icon_color,
             button: next_button_color,
@@ -8783,6 +8815,12 @@ fn cmd_theme_save_infinite_preset(
         }
     };
 
+    let requested_toolbar_color = parse_optional_clearable_color(
+        id,
+        p.clear_toolbar_color,
+        p.toolbar_color,
+        p.toolbar_color_hex.as_deref(),
+    )?;
     let requested_background_color = parse_optional_clearable_color(
         id,
         p.clear_background_color,
@@ -8829,6 +8867,9 @@ fn cmd_theme_save_infinite_preset(
         if let Some(auto_c) = p.auto_contrast {
             existing.auto_contrast = auto_c;
         }
+        if let Some(tb_col) = requested_toolbar_color {
+            existing.toolbar_color = tb_col;
+        }
         if let Some(bg_col) = requested_background_color {
             existing.background_color = bg_col;
         }
@@ -8871,6 +8912,7 @@ fn cmd_theme_save_infinite_preset(
                 p.tint_intensity.unwrap_or(cur_inf.tint_intensity),
             ),
             auto_contrast: p.auto_contrast.unwrap_or(cur_inf.auto_contrast),
+            toolbar_color: requested_toolbar_color.unwrap_or(cur_inf.toolbar_color),
             background_color: requested_background_color.unwrap_or(cur_inf.background_color),
             icon_color: requested_icon_color.unwrap_or(cur_inf.icon_color),
             button_color: requested_button_color.unwrap_or(cur_inf.button_color),

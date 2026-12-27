@@ -66,7 +66,10 @@ pub use compatibility::ServerCompatibilityStatus;
 /// v16 adds `InfiniteThemeConfig::background_color` and `InfiniteThemePreset::background_color`
 /// so older v15 servers cannot silently drop custom UI background frame colors when re-serializing
 /// `studio_prefs`.
-pub const PROTOCOL_VERSION: u32 = 16;
+/// v17 adds `InfiniteThemeConfig::toolbar_color` and `InfiniteThemePreset::toolbar_color` so
+/// older v16 servers cannot silently drop custom toolbar/tab strip colors when re-serializing
+/// `studio_prefs`.
+pub const PROTOCOL_VERSION: u32 = 17;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

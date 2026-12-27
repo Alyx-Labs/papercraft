@@ -1,10 +1,11 @@
 //! Centered modal dialog for creating and editing custom Infinite theme presets.
 //!
-//! Keeps the Appearance sidebar uncluttered while giving users a focused, five-tab workspace
-//! (`UI Color`, `Background`, `Icon Color`, `Buttons`, and `Canvas`) to configure a preset's name,
-//! Light/Dark base mode, UI color, UI background/frame surfaces, direct icon color, primary
-//! button color, canvas backdrop color outside the page sheet, and Auto-contrast toggle with
-//! instant live preview and clean cancel rollback.
+//! Keeps the Appearance sidebar uncluttered while giving users a focused, six-tab workspace
+//! (`UI Color`, `Toolbar`, `Background`, `Icon Color`, `Buttons`, and `Canvas`) to configure a
+//! preset's name, Light/Dark base mode, UI color, toolbar/tab strip color (with automatic
+//! contrast between them), UI background/frame surfaces, direct icon color, primary button
+//! color, canvas backdrop color outside the page sheet, and Auto-contrast toggle with instant
+//! live preview and clean cancel rollback.
 
 use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
@@ -33,6 +34,17 @@ const UI_STARTER_COLORS: &[(&str, &str)] = &[
     ("Terracotta", "#D97706"),
     ("Emerald", "#059669"),
     ("Slate Graphite", "#475569"),
+];
+
+const TOOLBAR_STARTER_COLORS: &[(&str, &str)] = &[
+    ("Studio Light", "#F0F2F5"),
+    ("Charcoal", "#272B32"),
+    ("Midnight", "#0F172A"),
+    ("Ocean Teal", "#245F7C"),
+    ("Cobalt Blue", "#2563EB"),
+    ("Crimson Rose", "#E11D48"),
+    ("Emerald", "#059669"),
+    ("Royal Plum", "#7C3AED"),
 ];
 
 const BACKGROUND_STARTER_COLORS: &[(&str, &str)] = &[
@@ -88,6 +100,7 @@ const COLOR_PICKER_HEIGHT: f32 = 110.0;
 pub(crate) enum PresetEditorTab {
     #[default]
     Ui,
+    Toolbar,
     Background,
     Icon,
     Buttons,
@@ -106,6 +119,11 @@ pub struct InfinitePresetEditorDraft {
     pub(crate) synced_rgb: [u8; 3],
     pub(crate) tint_intensity: f32,
     pub(crate) auto_contrast: bool,
+    pub(crate) toolbar_color_custom: bool,
+    pub(crate) toolbar_color_edited: bool,
+    pub(crate) toolbar_hsv: [f32; 3],
+    pub(crate) toolbar_hex_draft: String,
+    pub(crate) toolbar_synced_rgb: [u8; 3],
     pub(crate) background_color_custom: bool,
     pub(crate) background_hsv: [f32; 3],
     pub(crate) background_hex_draft: String,
@@ -130,6 +148,8 @@ impl Default for InfinitePresetEditorDraft {
     fn default() -> Self {
         let seed = Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF);
         let [r, g, b, _] = seed.to_rgba8();
+        let tb_seed = Color::from_rgba8(0x27, 0x2B, 0x32, 0xFF);
+        let [tbr, tbg, tbb, _] = tb_seed.to_rgba8();
         let bg_seed = Color::from_rgba8(0x20, 0x23, 0x29, 0xFF);
         let [bgr, bgg, bgb, _] = bg_seed.to_rgba8();
         let icon_seed = WHITE_ICON_COLOR;
@@ -149,6 +169,11 @@ impl Default for InfinitePresetEditorDraft {
             synced_rgb: [r, g, b],
             tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
+            toolbar_color_custom: false,
+            toolbar_color_edited: false,
+            toolbar_hsv: tb_seed.to_hsv(),
+            toolbar_hex_draft: tb_seed.to_hex(),
+            toolbar_synced_rgb: [tbr, tbg, tbb],
             background_color_custom: false,
             background_hsv: bg_seed.to_hsv(),
             background_hex_draft: bg_seed.to_hex(),
@@ -180,6 +205,17 @@ impl InfinitePresetEditorDraft {
         Color::from_hsv(self.hsv[0], self.hsv[1], self.hsv[2], 1.0)
             .sanitized()
             .with_alpha(1.0)
+    }
+
+    pub(crate) fn current_toolbar_color(&self) -> Color {
+        Color::from_hsv(
+            self.toolbar_hsv[0],
+            self.toolbar_hsv[1],
+            self.toolbar_hsv[2],
+            1.0,
+        )
+        .sanitized()
+        .with_alpha(1.0)
     }
 
     pub(crate) fn current_background_color(&self) -> Color {
@@ -229,6 +265,9 @@ impl InfinitePresetEditorDraft {
             custom_color: Some(self.current_ui_color()),
             tint_intensity: InfiniteThemeConfig::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
+            toolbar_color: self
+                .toolbar_color_custom
+                .then(|| self.current_toolbar_color()),
             background_color: self
                 .background_color_custom
                 .then(|| self.current_background_color()),
@@ -240,6 +279,15 @@ impl InfinitePresetEditorDraft {
                 .canvas_color_custom
                 .then(|| self.current_canvas_color()),
         }
+    }
+
+    fn derived_toolbar_color(&self) -> Color {
+        let cfg = InfiniteThemeConfig {
+            toolbar_color: None,
+            ..self.to_infinite_config()
+        };
+        let derived = Tokens::for_theme_with_infinite(self.base_theme, cfg).header_bg;
+        Color::from_rgba8(derived.r(), derived.g(), derived.b(), 0xFF)
     }
 
     fn derived_background_color(&self) -> Color {
@@ -277,6 +325,14 @@ impl InfinitePresetEditorDraft {
         self.synced_rgb = [r, g, b];
     }
 
+    fn sync_toolbar_picker(&mut self, color: Color) {
+        let clean = InfiniteThemeConfig::sanitize_custom_color(color);
+        let [r, g, b, _] = clean.to_rgba8();
+        self.toolbar_hsv = clean.to_hsv();
+        self.toolbar_hex_draft = clean.to_hex();
+        self.toolbar_synced_rgb = [r, g, b];
+    }
+
     fn sync_background_picker(&mut self, color: Color) {
         let clean = InfiniteThemeConfig::sanitize_custom_color(color);
         let [r, g, b, _] = clean.to_rgba8();
@@ -307,6 +363,13 @@ impl InfinitePresetEditorDraft {
         self.canvas_hsv = clean.to_hsv();
         self.canvas_hex_draft = clean.to_hex();
         self.canvas_synced_rgb = [r, g, b];
+    }
+
+    fn sync_derived_toolbar_if_auto(&mut self) {
+        if !self.toolbar_color_custom {
+            let derived = self.derived_toolbar_color();
+            self.sync_toolbar_picker(derived);
+        }
     }
 
     fn sync_derived_background_if_auto(&mut self) {
@@ -365,8 +428,12 @@ fn seed_new_draft(app: &mut PaperCraftApp) {
         name: String::new(),
         focus_name_pending: true,
         base_theme: prev_theme,
-        tint_intensity: prev_inf.tint_intensity,
+        // Always start new presets at full tint so changing UI Color updates the toolbar and
+        // surfaces immediately even when launched from a neutral-chrome preset.
+        tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
         auto_contrast: prev_inf.auto_contrast,
+        toolbar_color_custom: prev_inf.toolbar_color.is_some(),
+        toolbar_color_edited: false,
         background_color_custom: prev_inf.background_color.is_some(),
         icon_color_touched: prev_inf.icon_color.is_some(),
         button_color_custom: prev_inf.button_color.is_some(),
@@ -375,6 +442,10 @@ fn seed_new_draft(app: &mut PaperCraftApp) {
         ..InfinitePresetEditorDraft::default()
     };
     draft.set_ui_color(seed_color);
+    let seed_toolbar = prev_inf
+        .toolbar_color
+        .unwrap_or_else(|| draft.derived_toolbar_color());
+    draft.sync_toolbar_picker(seed_toolbar);
     let seed_background = prev_inf
         .background_color
         .unwrap_or_else(|| draft.derived_background_color());
@@ -419,6 +490,8 @@ pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
         base_theme: clean.base_theme,
         tint_intensity: clean.tint_intensity,
         auto_contrast: clean.auto_contrast,
+        toolbar_color_custom: clean.toolbar_color.is_some(),
+        toolbar_color_edited: clean.toolbar_color.is_some(),
         background_color_custom: clean.background_color.is_some(),
         icon_color_touched: clean.icon_color.is_some(),
         button_color_custom: clean.button_color.is_some(),
@@ -427,6 +500,10 @@ pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
         ..InfinitePresetEditorDraft::default()
     };
     draft.set_ui_color(clean.color);
+    let seed_toolbar = clean
+        .toolbar_color
+        .unwrap_or_else(|| draft.derived_toolbar_color());
+    draft.sync_toolbar_picker(seed_toolbar);
     let seed_background = clean
         .background_color
         .unwrap_or_else(|| draft.derived_background_color());
@@ -463,6 +540,10 @@ pub(crate) fn restore_snapshot_if_pending(app: &mut PaperCraftApp) {
     match prev_inf.custom_color {
         Some(c) => payload["infinite_color"] = json!(c),
         None => payload["clear_infinite_color"] = json!(true),
+    }
+    match prev_inf.toolbar_color {
+        Some(c) => payload["infinite_toolbar_color"] = json!(c),
+        None => payload["clear_infinite_toolbar_color"] = json!(true),
     }
     match prev_inf.background_color {
         Some(c) => payload["infinite_background_color"] = json!(c),
@@ -501,6 +582,12 @@ fn apply_live_preview(app: &mut PaperCraftApp) {
         "infinite_icon_color": icon_color,
         "persist": false,
     });
+    if app.view.infinite_preset_editor.toolbar_color_custom {
+        payload["infinite_toolbar_color"] =
+            json!(app.view.infinite_preset_editor.current_toolbar_color());
+    } else {
+        payload["clear_infinite_toolbar_color"] = json!(true);
+    }
     if app.view.infinite_preset_editor.background_color_custom {
         payload["infinite_background_color"] =
             json!(app.view.infinite_preset_editor.current_background_color());
@@ -541,6 +628,14 @@ fn commit_preset(app: &mut PaperCraftApp) -> bool {
         )),
     );
     payload.insert("auto_contrast".to_string(), json!(draft.auto_contrast));
+    if draft.toolbar_color_custom {
+        payload.insert(
+            "toolbar_color".to_string(),
+            json!(draft.current_toolbar_color()),
+        );
+    } else {
+        payload.insert("clear_toolbar_color".to_string(), json!(true));
+    }
     if draft.background_color_custom {
         payload.insert(
             "background_color".to_string(),
@@ -662,6 +757,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         }
         app.view
             .infinite_preset_editor
+            .sync_derived_toolbar_if_auto();
+        app.view
+            .infinite_preset_editor
             .sync_derived_background_if_auto();
         app.view
             .infinite_preset_editor
@@ -674,12 +772,18 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 
     ui.add_space(12.0);
 
-    // Clean 5-tab switch: UI Color | Background | Icon Color | Buttons | Canvas
+    // Clean 6-tab switch: UI Color | Toolbar | Background | Icon Color | Buttons | Canvas
     let tab_options = [
         SwitchOption::new(
             Some(Icon::Palette),
             Some("UI Color"),
             "Choose the main studio color",
+            true,
+        ),
+        SwitchOption::new(
+            Some(Icon::PanelTop),
+            Some("Toolbar"),
+            "Pick the toolbar and tab strip color with automatic contrast between them",
             true,
         ),
         SwitchOption::new(
@@ -709,10 +813,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     ];
     let active_tab_idx = Some(match app.view.infinite_preset_editor.active_tab {
         PresetEditorTab::Ui => 0,
-        PresetEditorTab::Background => 1,
-        PresetEditorTab::Icon => 2,
-        PresetEditorTab::Buttons => 3,
-        PresetEditorTab::Canvas => 4,
+        PresetEditorTab::Toolbar => 1,
+        PresetEditorTab::Background => 2,
+        PresetEditorTab::Icon => 3,
+        PresetEditorTab::Buttons => 4,
+        PresetEditorTab::Canvas => 5,
     });
     let (clicked_tab, _) = segmented_switch(
         ui,
@@ -724,10 +829,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     );
     match clicked_tab {
         Some(0) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Ui,
-        Some(1) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Background,
-        Some(2) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Icon,
-        Some(3) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Buttons,
-        Some(4) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Canvas,
+        Some(1) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Toolbar,
+        Some(2) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Background,
+        Some(3) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Icon,
+        Some(4) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Buttons,
+        Some(5) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Canvas,
         _ => {}
     }
 
@@ -755,6 +861,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                             PresetEditorTab::Ui => {
                                 render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t)
                             }
+                            PresetEditorTab::Toolbar => render_toolbar_color_tab(
+                                ui,
+                                &mut app.view.infinite_preset_editor,
+                                t,
+                            ),
                             PresetEditorTab::Background => render_background_color_tab(
                                 ui,
                                 &mut app.view.infinite_preset_editor,
@@ -801,6 +912,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         app.view.infinite_preset_editor.auto_contrast = auto_contrast;
         app.view
             .infinite_preset_editor
+            .sync_derived_toolbar_if_auto();
+        app.view
+            .infinite_preset_editor
             .sync_derived_background_if_auto();
         app.view
             .infinite_preset_editor
@@ -839,7 +953,7 @@ fn render_ui_color_tab(
     let ui_hex_id = ui.make_persistent_id("infinite_preset_modal_ui_hex");
     draw_tab_description(
         ui,
-        "Sets the main studio color used for toolbars, sidebars, active highlights, and accents.",
+        "Sets the main studio color used for toolbars, tabs, sidebars, active highlights, and accents.",
         t,
     );
     let active_ui_col = draft.current_ui_color();
@@ -874,10 +988,193 @@ fn render_ui_color_tab(
     }
 
     if changed {
+        draft.tint_intensity = InfiniteThemeConfig::DEFAULT_TINT_INTENSITY;
+        if !draft.toolbar_color_edited {
+            draft.toolbar_color_custom = false;
+        }
+        draft.sync_derived_toolbar_if_auto();
         draft.sync_derived_background_if_auto();
         draft.sync_derived_button_if_auto();
         draft.sync_derived_canvas_if_auto();
     }
+    changed
+}
+
+fn render_toolbar_color_tab(
+    ui: &mut egui::Ui,
+    draft: &mut InfinitePresetEditorDraft,
+    t: &Tokens,
+) -> bool {
+    let mut changed = false;
+    let tb_hex_id = ui.make_persistent_id("infinite_preset_modal_toolbar_hex");
+
+    draw_tab_description(
+        ui,
+        "Sets the toolbar and tab strip color with automatic contrast so one stays lighter.",
+        t,
+    );
+
+    let active_tb_col = draft.current_toolbar_color();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        for &(label, hex) in TOOLBAR_STARTER_COLORS {
+            let Some(col) = Color::from_hex(hex) else {
+                continue;
+            };
+            let selected = draft.toolbar_color_custom && same_rgb(active_tb_col, col);
+            let tip = format!("{label} ({hex})");
+            if swatch_square(ui, Vec2::splat(26.0), col, selected, &tip, t).clicked() {
+                draft.sync_toolbar_picker(col);
+                draft.toolbar_color_custom = true;
+                draft.toolbar_color_edited = true;
+                changed = true;
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+    let mut sv_hue_changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let sv_w = (ui.available_width() - 26.0).max(88.0);
+        sv_hue_changed |= paint_sv_square_picker(
+            ui,
+            Vec2::new(sv_w, COLOR_PICKER_HEIGHT),
+            &mut draft.toolbar_hsv,
+            t,
+        );
+        sv_hue_changed |= paint_hue_bar_picker(
+            ui,
+            Vec2::new(18.0, COLOR_PICKER_HEIGHT),
+            true,
+            &mut draft.toolbar_hsv[0],
+            t,
+        );
+    });
+    if sv_hue_changed {
+        let picked = Color::from_hsv(
+            draft.toolbar_hsv[0],
+            draft.toolbar_hsv[1],
+            draft.toolbar_hsv[2],
+            1.0,
+        );
+        let [r, g, b, _] = picked.to_rgba8();
+        draft.toolbar_hex_draft = picked.to_hex();
+        draft.toolbar_synced_rgb = [r, g, b];
+        draft.toolbar_color_custom = true;
+        draft.toolbar_color_edited = true;
+        changed = true;
+    }
+
+    ui.add_space(7.0);
+    ui.horizontal(|ui| {
+        ui.set_height(26.0);
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let swatch_now = Color::from_hsv(
+            draft.toolbar_hsv[0],
+            draft.toolbar_hsv[1],
+            draft.toolbar_hsv[2],
+            1.0,
+        );
+        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        ui.painter()
+            .rect_filled(swatch_rect, CornerRadius::same(5), to_color32(swatch_now));
+        ui.painter().rect_stroke(
+            swatch_rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, t.border),
+            StrokeKind::Inside,
+        );
+
+        crate::theme::studio_row_label(
+            ui,
+            RichText::new("Hex").size(11.5).color(t.text_muted),
+            26.0,
+        );
+        let hex_resp = ui.add_sized(
+            [86.0, 26.0],
+            egui::TextEdit::singleline(&mut draft.toolbar_hex_draft)
+                .id(tb_hex_id)
+                .desired_width(82.0)
+                .char_limit(7)
+                .font(egui::TextStyle::Monospace)
+                .margin(Margin::symmetric(7, 3))
+                .align(egui::Align2::LEFT_CENTER),
+        );
+        crate::record_text_edit_snapshot(
+            ui.ctx(),
+            &hex_resp,
+            &draft.toolbar_hex_draft,
+            false,
+            false,
+        );
+        if hex_resp.changed()
+            && let Some(parsed) = Color::from_hex(draft.toolbar_hex_draft.trim())
+        {
+            let opaque = parsed.with_alpha(1.0);
+            let [r, g, b, _] = opaque.to_rgba8();
+            draft.toolbar_hsv = opaque.to_hsv();
+            draft.toolbar_synced_rgb = [r, g, b];
+            draft.toolbar_color_custom = true;
+            draft.toolbar_color_edited = true;
+            changed = true;
+        }
+        if hex_resp.lost_focus() {
+            draft.toolbar_hex_draft = Color::from_hsv(
+                draft.toolbar_hsv[0],
+                draft.toolbar_hsv[1],
+                draft.toolbar_hsv[2],
+                1.0,
+            )
+            .to_hex();
+        }
+        if draft.toolbar_color_custom {
+            let btn_label = "Use UI Color";
+            let galley = ui.painter().layout_no_wrap(
+                btn_label.to_string(),
+                crate::theme::ui_button_font(11.5),
+                t.text_muted,
+            );
+            let btn_size = Vec2::new((galley.size().x + 18.0).max(88.0), 24.0);
+            let right_gap = (ui.available_width() - btn_size.x - 7.0).max(0.0);
+            if right_gap > 0.0 {
+                ui.add_space(right_gap);
+            }
+            let (btn_rect, reset_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+            let hov = crate::motion::hover_factor(
+                ui.ctx(),
+                reset_resp.id.with("hov"),
+                reset_resp.hovered(),
+            );
+            let fill =
+                crate::motion::lerp_color(t.secondary_btn_bg(), t.secondary_btn_hover_bg(), hov);
+            let fg = crate::motion::lerp_color(t.text_muted, t.text, hov);
+            ui.painter()
+                .rect_filled(btn_rect, CornerRadius::same(7), fill);
+            ui.painter().rect_stroke(
+                btn_rect,
+                CornerRadius::same(7),
+                Stroke::new(1.0, t.control_border()),
+                StrokeKind::Inside,
+            );
+            let text_pos = pos2(
+                btn_rect.center().x - galley.size().x * 0.5,
+                btn_rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, fg);
+            if reset_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Let the toolbar and tab strip follow the main UI Color again")
+                .clicked()
+            {
+                draft.toolbar_color_custom = false;
+                draft.toolbar_color_edited = false;
+                draft.sync_derived_toolbar_if_auto();
+                changed = true;
+            }
+        }
+    });
+
     changed
 }
 
@@ -1187,7 +1484,7 @@ fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tok
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(8), preview.canvas_bg);
 
-    // Mini top chrome header bar
+    // Mini top tab strip bar (uses tab_strip_bg / tab_strip_fg; active tab merges into header_bg)
     let header_h = 24.0;
     let header_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
     p.rect_filled(
@@ -1198,22 +1495,22 @@ fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tok
             sw: 0,
             se: 0,
         },
-        preview.header_bg,
+        preview.tab_strip_bg,
     );
 
-    // Header icons tinted with preview.header_fg
+    // Tab strip icons tinted with preview.tab_strip_fg
     let mut hx = header_rect.left() + 10.0;
     for icon in [Icon::Home, Icon::Folder] {
         let ir = Rect::from_center_size(pos2(hx + 6.0, header_rect.center().y), Vec2::splat(12.0));
-        paint_icon(p, ir, icon, preview.header_fg);
+        paint_icon(p, ir, icon, preview.tab_strip_fg);
         hx += 18.0;
     }
 
-    // Active tab pill inside header
+    // Active tab pill merges into the toolbar using preview.header_bg / preview.header_fg
     let tab_galley = p.layout_no_wrap(
         preset_label.to_string(),
         FontId::proportional(10.5),
-        preview.text,
+        preview.header_fg,
     );
     let tab_w = (tab_galley.size().x + 18.0).clamp(56.0, (width * 0.45).max(56.0));
     let tab_rect = Rect::from_min_size(
@@ -1228,7 +1525,7 @@ fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tok
             sw: 0,
             se: 0,
         },
-        preview.toolbar_bg,
+        preview.header_bg,
     );
     p.with_clip_rect(tab_rect.shrink2(Vec2::new(6.0, 0.0)))
         .galley(
@@ -1237,18 +1534,26 @@ fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tok
                 tab_rect.center().y - tab_galley.size().y * 0.5,
             ),
             tab_galley,
-            preview.text,
+            preview.header_fg,
         );
 
-    // Right header settings icon
+    // Right tab strip settings icon
     let gear_rect = Rect::from_center_size(
         pos2(header_rect.right() - 14.0, header_rect.center().y),
         Vec2::splat(12.0),
     );
-    paint_icon(p, gear_rect, Icon::Settings, preview.header_fg);
+    paint_icon(p, gear_rect, Icon::Settings, preview.tab_strip_fg);
+
+    // Mini toolbar band bridging directly from the active tab
+    let bar_h = 8.0;
+    let bar_rect = Rect::from_min_max(
+        pos2(rect.left(), header_rect.bottom()),
+        pos2(rect.right(), header_rect.bottom() + bar_h),
+    );
+    p.rect_filled(bar_rect, CornerRadius::ZERO, preview.header_bg);
 
     // Mini left panel strip
-    let body_top = header_rect.bottom();
+    let body_top = bar_rect.bottom();
     let sidebar_w = (width * 0.30).clamp(84.0, 148.0);
     let side_rect = Rect::from_min_max(
         pos2(rect.left(), body_top),

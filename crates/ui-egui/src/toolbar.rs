@@ -1648,7 +1648,7 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
 
     let icon_color = if !spec.supported {
         t.header_fg_muted.gamma_multiply(0.55)
-    } else if !t.is_dark && t.header_fg == Color32::WHITE {
+    } else if t.header_fg == Color32::WHITE {
         let quiet = t.header_fg.gamma_multiply(0.92);
         let hovered_fg = crate::motion::lerp_color(quiet, t.header_fg, hover_t);
         crate::motion::lerp_color(hovered_fg, t.header_active_fg, select_t)

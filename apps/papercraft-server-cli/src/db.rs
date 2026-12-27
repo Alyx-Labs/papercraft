@@ -2965,6 +2965,7 @@ mod tests {
         .to_string();
         let legacy_row: StoredPrefsRow =
             from_json(&legacy_row_json).expect("legacy StoredPrefsRow should deserialize");
+        assert!(legacy_row.prefs.infinite_theme.toolbar_color.is_none());
         assert!(legacy_row.prefs.infinite_theme.background_color.is_none());
 
         let temp = TempDbDir::new("infinite_background_prefs");
@@ -2983,6 +2984,13 @@ mod tests {
             )
             .expect("register user");
 
+        let navy = serde_json::from_value(serde_json::json!({
+            "r": 0x1E as f32 / 255.0,
+            "g": 0x3A as f32 / 255.0,
+            "b": 0x8A as f32 / 255.0,
+            "a": 1.0
+        }))
+        .expect("navy color");
         let blush = serde_json::from_value(serde_json::json!({
             "r": 0xFC as f32 / 255.0,
             "g": 0xE7 as f32 / 255.0,
@@ -3016,6 +3024,7 @@ mod tests {
             infinite_theme: InfiniteThemeConfig {
                 enabled: true,
                 custom_color: Some(violet),
+                toolbar_color: Some(navy),
                 background_color: Some(blush),
                 ..InfiniteThemeConfig::default()
             },
@@ -3024,6 +3033,7 @@ mod tests {
                 name: "Cream Studio".to_string(),
                 base_theme: UiTheme::Light,
                 color: teal,
+                toolbar_color: Some(teal),
                 background_color: Some(cream),
                 ..InfiniteThemePreset::default()
             }],
@@ -3054,11 +3064,16 @@ mod tests {
             .pull_changes(&auth.user.user_id, 0)
             .expect("pull studio prefs");
         let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
+        assert_eq!(remote_prefs.prefs.infinite_theme.toolbar_color, Some(navy));
         assert_eq!(
             remote_prefs.prefs.infinite_theme.background_color,
             Some(blush)
         );
         assert_eq!(remote_prefs.prefs.infinite_theme_presets.len(), 1);
+        assert_eq!(
+            remote_prefs.prefs.infinite_theme_presets[0].toolbar_color,
+            Some(teal)
+        );
         assert_eq!(
             remote_prefs.prefs.infinite_theme_presets[0].background_color,
             Some(cream)
