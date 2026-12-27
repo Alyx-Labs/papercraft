@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use papercraft_ui_egui::{AsyncFileEvent, FileDialogKind, PickedOpenFile};
@@ -5,6 +6,11 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+thread_local! {
+    static SAVE_PICKER_IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
+    static BLOB_DOWNLOAD_NEXT_DELAY_MS: Cell<i32> = const { Cell::new(0) };
+}
 
 const WEB_CACHE_STORAGE_KEY: &str = "papercraft_workspace_v1";
 const LEGACY_WEB_CACHE_STORAGE_KEY: &str = "badnotescraft_workspace_v1";
@@ -75,31 +81,44 @@ pub fn trigger_save_bytes(
     events: SharedFileEvents,
     ctx: SharedEguiCtx,
 ) {
-    if let Some(promise) = try_start_save_picker(kind, default_name) {
+    if bytes.is_empty() {
+        push_file_event(
+            &events,
+            &ctx,
+            AsyncFileEvent::Error("Export produced empty data (0 bytes).".to_string()),
+        );
+        return;
+    }
+    let picker_busy = SAVE_PICKER_IN_FLIGHT.with(Cell::get);
+    if !picker_busy && let Some(promise) = try_start_save_picker(kind, default_name) {
+        SAVE_PICKER_IN_FLIGHT.with(|flag| flag.set(true));
         let fallback_name = default_name.to_string();
         spawn_local(async move {
-            match JsFuture::from(promise).await {
-                Ok(handle) => match write_bytes_to_handle(&handle, &bytes).await {
-                    Ok(()) => push_file_event(
-                        &events,
-                        &ctx,
-                        AsyncFileEvent::Saved {
-                            message: format!("Saved `{fallback_name}` ({} bytes).", bytes.len()),
-                        },
-                    ),
-                    Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
-                },
+            let outcome = JsFuture::from(promise).await;
+            SAVE_PICKER_IN_FLIGHT.with(|flag| flag.set(false));
+            match outcome {
+                Ok(handle) => {
+                    let display_name = js_sys::Reflect::get(&handle, &JsValue::from_str("name"))
+                        .ok()
+                        .and_then(|v| v.as_string())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(fallback_name);
+                    match write_bytes_to_handle(&handle, &bytes).await {
+                        Ok(()) => push_file_event(
+                            &events,
+                            &ctx,
+                            AsyncFileEvent::Saved {
+                                message: format!("Saved `{display_name}` ({} bytes).", bytes.len()),
+                            },
+                        ),
+                        Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+                    }
+                }
                 Err(err) => {
                     if is_user_abort_error(&err) {
                         push_file_event(&events, &ctx, AsyncFileEvent::Cancelled);
                     } else {
-                        trigger_blob_download_and_notify(
-                            kind,
-                            &fallback_name,
-                            &bytes,
-                            &events,
-                            &ctx,
-                        );
+                        schedule_blob_download_and_notify(kind, &fallback_name, bytes, events, ctx);
                     }
                 }
             }
@@ -107,7 +126,7 @@ pub fn trigger_save_bytes(
         return;
     }
 
-    trigger_blob_download_and_notify(kind, default_name, &bytes, &events, &ctx);
+    schedule_blob_download_and_notify(kind, default_name, bytes, events, ctx);
 }
 
 pub fn trigger_open_file(kind: FileDialogKind, events: SharedFileEvents, ctx: SharedEguiCtx) {
@@ -445,7 +464,20 @@ fn build_open_picker_options(
     Ok(opts.into())
 }
 
+async fn abort_writable(writable: &JsValue) {
+    if let Ok(abort_val) = js_sys::Reflect::get(writable, &JsValue::from_str("abort"))
+        && let Ok(abort_fn) = abort_val.dyn_into::<js_sys::Function>()
+        && let Ok(promise_val) = abort_fn.call0(writable)
+        && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
+    {
+        let _ = JsFuture::from(promise).await;
+    }
+}
+
 async fn write_bytes_to_handle(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Export produced empty data (0 bytes).".to_string());
+    }
     let create_writable = js_sys::Reflect::get(handle, &JsValue::from_str("createWritable"))
         .map_err(|e| format_js_error("createWritable unavailable", &e))?
         .dyn_into::<js_sys::Function>()
@@ -459,33 +491,41 @@ async fn write_bytes_to_handle(handle: &JsValue, bytes: &[u8]) -> Result<(), Str
         .await
         .map_err(|e| format_js_error("failed opening file writer", &e))?;
 
-    let write_fn = js_sys::Reflect::get(&writable, &JsValue::from_str("write"))
-        .map_err(|e| format_js_error("writer.write unavailable", &e))?
-        .dyn_into::<js_sys::Function>()
-        .map_err(|_| "writer.write is not a function".to_string())?;
-    let uint8 = js_sys::Uint8Array::from(bytes);
-    let write_promise = write_fn
-        .call1(&writable, &uint8)
-        .map_err(|e| format_js_error("writer.write failed", &e))?
-        .dyn_into::<js_sys::Promise>()
-        .map_err(|_| "writer.write did not return a Promise".to_string())?;
-    JsFuture::from(write_promise)
-        .await
-        .map_err(|e| format_js_error("failed writing file bytes", &e))?;
+    let write_res: Result<(), String> = async {
+        let write_fn = js_sys::Reflect::get(&writable, &JsValue::from_str("write"))
+            .map_err(|e| format_js_error("writer.write unavailable", &e))?
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| "writer.write is not a function".to_string())?;
+        let uint8 = js_sys::Uint8Array::from(bytes);
+        let write_promise = write_fn
+            .call1(&writable, &uint8)
+            .map_err(|e| format_js_error("writer.write failed", &e))?
+            .dyn_into::<js_sys::Promise>()
+            .map_err(|_| "writer.write did not return a Promise".to_string())?;
+        JsFuture::from(write_promise)
+            .await
+            .map_err(|e| format_js_error("failed writing file bytes", &e))?;
 
-    let close_fn = js_sys::Reflect::get(&writable, &JsValue::from_str("close"))
-        .map_err(|e| format_js_error("writer.close unavailable", &e))?
-        .dyn_into::<js_sys::Function>()
-        .map_err(|_| "writer.close is not a function".to_string())?;
-    let close_promise = close_fn
-        .call0(&writable)
-        .map_err(|e| format_js_error("writer.close failed", &e))?
-        .dyn_into::<js_sys::Promise>()
-        .map_err(|_| "writer.close did not return a Promise".to_string())?;
-    JsFuture::from(close_promise)
-        .await
-        .map_err(|e| format_js_error("failed closing file writer", &e))?;
-    Ok(())
+        let close_fn = js_sys::Reflect::get(&writable, &JsValue::from_str("close"))
+            .map_err(|e| format_js_error("writer.close unavailable", &e))?
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| "writer.close is not a function".to_string())?;
+        let close_promise = close_fn
+            .call0(&writable)
+            .map_err(|e| format_js_error("writer.close failed", &e))?
+            .dyn_into::<js_sys::Promise>()
+            .map_err(|_| "writer.close did not return a Promise".to_string())?;
+        JsFuture::from(close_promise)
+            .await
+            .map_err(|e| format_js_error("failed closing file writer", &e))?;
+        Ok(())
+    }
+    .await;
+
+    if write_res.is_err() {
+        abort_writable(&writable).await;
+    }
+    write_res
 }
 
 async fn read_handle_bytes(handle: &JsValue) -> Result<(String, Vec<u8>), String> {
@@ -516,6 +556,68 @@ async fn read_web_file_bytes(file: &web_sys::File) -> Result<(String, Vec<u8>), 
     Ok((name, bytes))
 }
 
+fn schedule_blob_download_and_notify(
+    kind: FileDialogKind,
+    filename: &str,
+    bytes: Vec<u8>,
+    events: SharedFileEvents,
+    ctx: SharedEguiCtx,
+) {
+    let delay_ms = BLOB_DOWNLOAD_NEXT_DELAY_MS.with(|slot| {
+        let cur = slot.get();
+        slot.set(cur.saturating_add(150).min(15_000));
+        cur
+    });
+    if delay_ms <= 0 {
+        trigger_blob_download_and_notify(kind, filename, &bytes, &events, &ctx);
+        if let Some(window) = web_sys::window() {
+            let release_cb = Closure::once_into_js(|| {
+                BLOB_DOWNLOAD_NEXT_DELAY_MS.with(|slot| {
+                    slot.set(slot.get().saturating_sub(150));
+                });
+            });
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                release_cb.as_ref().unchecked_ref(),
+                150,
+            );
+        } else {
+            BLOB_DOWNLOAD_NEXT_DELAY_MS.with(|slot| {
+                slot.set(slot.get().saturating_sub(150));
+            });
+        }
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        trigger_blob_download_and_notify(kind, filename, &bytes, &events, &ctx);
+        return;
+    };
+    let name_owned = filename.to_string();
+    let cb_events = Arc::clone(&events);
+    let cb_ctx = Arc::clone(&ctx);
+    let cb = Closure::once_into_js(move || {
+        trigger_blob_download_and_notify(kind, &name_owned, &bytes, &cb_events, &cb_ctx);
+        BLOB_DOWNLOAD_NEXT_DELAY_MS.with(|slot| {
+            slot.set(slot.get().saturating_sub(150));
+        });
+    });
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(),
+            delay_ms,
+        )
+        .is_err()
+    {
+        BLOB_DOWNLOAD_NEXT_DELAY_MS.with(|slot| {
+            slot.set(slot.get().saturating_sub(150));
+        });
+        push_file_event(
+            &events,
+            &ctx,
+            AsyncFileEvent::Error("Could not schedule browser download.".to_string()),
+        );
+    }
+}
+
 fn trigger_blob_download_and_notify(
     kind: FileDialogKind,
     filename: &str,
@@ -536,6 +638,9 @@ fn trigger_blob_download_and_notify(
 }
 
 fn trigger_blob_download(filename: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("Export produced empty data (0 bytes).".to_string());
+    }
     let window = web_sys::window().ok_or_else(|| "browser window unavailable".to_string())?;
     let document = window
         .document()
@@ -566,7 +671,7 @@ fn trigger_blob_download(filename: &str, mime: &str, bytes: &[u8]) -> Result<(),
     let _ = body.append_child(&anchor);
     anchor.click();
     anchor.remove();
-    // Defer revoking the Blob URL briefly so Safari/Firefox finish streaming large 25+ MB PDFs.
+    // Defer revoking the Blob URL so Safari/Firefox/mobile finish streaming large backups and PDFs.
     let url_to_revoke = url.clone();
     let revoke_cb = Closure::once_into_js(move || {
         let _ = web_sys::Url::revoke_object_url(&url_to_revoke);
@@ -574,7 +679,7 @@ fn trigger_blob_download(filename: &str, mime: &str, bytes: &[u8]) -> Result<(),
     if window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             revoke_cb.as_ref().unchecked_ref(),
-            10_000,
+            60_000,
         )
         .is_err()
     {
@@ -589,7 +694,22 @@ fn trigger_input_file_picker(
     ctx: SharedEguiCtx,
     allow_multiple: bool,
 ) {
-    let accept = format!(".{}", kind.extension());
+    let accept = match kind {
+        // Leave `accept` empty for custom archive formats so iOS Safari and Android browsers
+        // never gray out `.pcraftpkg` / `.ncraftpkg` / `.pcraft` / `.pcraftstickers` files.
+        FileDialogKind::Pcraft | FileDialogKind::Package | FileDialogKind::StickerPack => {
+            String::new()
+        }
+        FileDialogKind::Pdf | FileDialogKind::Png | FileDialogKind::Svg => {
+            let mut parts: Vec<String> = kind
+                .open_extensions()
+                .iter()
+                .map(|ext| format!(".{ext}"))
+                .collect();
+            parts.push(kind.mime_type().to_string());
+            parts.join(",")
+        }
+    };
     trigger_input_accept_picker(&accept, events, ctx, allow_multiple);
 }
 
@@ -612,13 +732,22 @@ fn trigger_input_accept_picker(
         return;
     };
     input.set_type("file");
-    input.set_accept(accept);
+    if !accept.is_empty() {
+        input.set_accept(accept);
+    }
     if allow_multiple {
         input.set_multiple(true);
     }
     let _ = input.set_attribute("style", "display:none");
 
     let input_ref = input.clone();
+    let cancel_events = Arc::clone(&events);
+    let cancel_ctx = Arc::clone(&ctx);
+    let cancel_input_ref = input.clone();
+    let on_cancel = Closure::once_into_js(move || {
+        cancel_input_ref.remove();
+        push_file_event(&cancel_events, &cancel_ctx, AsyncFileEvent::Cancelled);
+    });
     let on_change = Closure::once_into_js(move || {
         let Some(file_list) = input_ref.files() else {
             input_ref.remove();
@@ -672,6 +801,13 @@ fn trigger_input_accept_picker(
     });
 
     input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+    let cancel_opts = web_sys::AddEventListenerOptions::new();
+    cancel_opts.set_once(true);
+    let _ = input.add_event_listener_with_callback_and_add_event_listener_options(
+        "cancel",
+        on_cancel.as_ref().unchecked_ref(),
+        &cancel_opts,
+    );
     if let Some(body) = document.body() {
         let _ = body.append_child(&input);
     }

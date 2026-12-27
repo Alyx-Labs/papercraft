@@ -3933,7 +3933,7 @@ fn draw_home_pdf_error_alert(
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_button(ui, Icon::Close, None, false, true, t)
-                        .on_hover_text("Dismiss PDF import error")
+                        .on_hover_text("Dismiss error")
                         .clicked()
                     {
                         dismiss = true;

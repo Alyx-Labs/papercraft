@@ -12,6 +12,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use papercraft_tablet::Sample;
 use papercraft_tablet::android_ime::AndroidTextEditEvent;
@@ -28,11 +30,69 @@ use papercraft_ui_egui::{
 };
 
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 256 * 1024;
+static NEXT_EXPORT_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Resolves the app-private local library folder under Android `internal_data_path`.
 #[must_use]
 pub fn android_storage_dir(internal_data_path: Option<&Path>) -> Option<PathBuf> {
     internal_data_path.map(|base| base.join("library"))
+}
+
+/// Resolves the persistent app-private staging directory for pending Android SAF exports.
+#[must_use]
+pub fn android_pending_export_dir(internal_data_path: &Path) -> PathBuf {
+    internal_data_path.join("pending_exports")
+}
+
+/// Atomically writes `bytes` to a unique `.bin` file inside `staging_dir` so Android SAF can
+/// stream exports directly from disk without allocating a JVM `ByteArray`.
+pub fn stage_android_export_file(staging_dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("export data is empty (0 bytes)".to_string());
+    }
+    fs::create_dir_all(staging_dir)
+        .map_err(|err| format!("failed to prepare export staging directory: {err}"))?;
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    for _ in 0..8 {
+        let seq = NEXT_EXPORT_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stem = format!("pending_export_{pid}_{seq}_{nanos}");
+        let tmp_path = staging_dir.join(format!("{stem}.tmp"));
+        let final_path = staging_dir.join(format!("{stem}.bin"));
+        let mut file = match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+        {
+            Ok(f) => f,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("failed to create export staging file: {err}")),
+        };
+        if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("failed to write export staging file: {err}"));
+        }
+        drop(file);
+        if let Err(err) = fs::rename(&tmp_path, &final_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("failed to finalize export staging file: {err}"));
+        }
+        let actual_len = fs::metadata(&final_path)
+            .map_err(|err| {
+                let _ = fs::remove_file(&final_path);
+                format!("failed to verify staged export file: {err}")
+            })?
+            .len();
+        if actual_len != bytes.len() as u64 {
+            let _ = fs::remove_file(&final_path);
+            return Err("staged export file size mismatch".to_string());
+        }
+        return Ok(final_path);
+    }
+    Err("could not allocate a unique export staging filename".to_string())
 }
 
 /// Returns comma-separated MIME filters accepted by Android Storage Access Framework `OpenDocument`.
@@ -286,10 +346,11 @@ mod android_entry {
     use winit::platform::android::activity::AndroidApp;
 
     use super::{
-        android_storage_dir, append_diagnostic_log, is_compact_phone_dp, is_safe_external_url,
-        map_android_insets, map_file_event, map_pointer_kind, map_stylus_point_event,
-        map_tablet_sample, map_text_edit_event, map_touch_transition, mime_type_for_save_kind,
-        mime_types_for_dialog_kind, sanitize_android_filename, sanitize_android_print_job_name,
+        android_pending_export_dir, android_storage_dir, append_diagnostic_log,
+        is_compact_phone_dp, is_safe_external_url, map_android_insets, map_file_event,
+        map_pointer_kind, map_stylus_point_event, map_tablet_sample, map_text_edit_event,
+        map_touch_transition, mime_type_for_save_kind, mime_types_for_dialog_kind,
+        sanitize_android_filename, sanitize_android_print_job_name, stage_android_export_file,
     };
 
     fn install_panic_logger(storage_dir: Option<PathBuf>) {
@@ -302,7 +363,10 @@ mod android_entry {
         }));
     }
 
-    fn build_platform_hooks(ime_app: AndroidApp) -> PlatformHooks {
+    fn build_platform_hooks(
+        ime_app: AndroidApp,
+        export_staging_dir: Option<PathBuf>,
+    ) -> PlatformHooks {
         let show_ime_app = ime_app.clone();
         let hide_ime_app = ime_app;
         PlatformHooks {
@@ -415,10 +479,32 @@ mod android_entry {
                 papercraft_tablet::android::open_image_picker();
                 None
             })),
-            save_bytes_dialog: Some(Box::new(|kind, default_name, bytes| {
+            save_bytes_dialog: Some(Box::new(move |kind, default_name, bytes| {
+                if bytes.is_empty() {
+                    papercraft_tablet::android::report_file_error(
+                        "Error: Export produced empty data (0 bytes).".to_string(),
+                    );
+                    return;
+                }
                 let mime = mime_type_for_save_kind(kind);
                 let file_name = sanitize_android_filename(default_name, kind.extension());
-                papercraft_tablet::android::save_document_bytes(mime, &file_name, &bytes);
+                if let Some(ref staging_dir) = export_staging_dir {
+                    match stage_android_export_file(staging_dir, &bytes) {
+                        Ok(staged_path) => {
+                            let path_str = staged_path.to_string_lossy();
+                            papercraft_tablet::android::save_staged_document(
+                                mime, &file_name, &path_str,
+                            );
+                        }
+                        Err(err) => {
+                            papercraft_tablet::android::report_file_error(format!(
+                                "Error: Failed to stage export ({err})"
+                            ));
+                        }
+                    }
+                } else {
+                    papercraft_tablet::android::save_document_bytes(mime, &file_name, &bytes);
+                }
             })),
             poll_file_events: Some(Box::new(|| {
                 papercraft_tablet::android::poll_file_events()
@@ -473,7 +559,11 @@ mod android_entry {
     #[allow(unsafe_code)]
     #[unsafe(no_mangle)]
     pub fn android_main(app: AndroidApp) {
-        let storage_dir = android_storage_dir(app.internal_data_path().as_deref());
+        let internal_data_path = app.internal_data_path();
+        let storage_dir = android_storage_dir(internal_data_path.as_deref());
+        let export_staging_dir = internal_data_path
+            .as_deref()
+            .map(android_pending_export_dir);
         install_panic_logger(storage_dir.clone());
 
         if let Err(err) =
@@ -486,7 +576,7 @@ mod android_entry {
             Some(dir) => Session::open_local_library(dir),
             None => Session::default(),
         };
-        let hooks = build_platform_hooks(app.clone());
+        let hooks = build_platform_hooks(app.clone(), export_staging_dir);
         let mut native_options = eframe::NativeOptions {
             android_app: Some(app),
             ..Default::default()
@@ -858,5 +948,80 @@ mod tests {
             checked >= 10,
             "expected at least 10 JNI calls checked, found {checked}"
         );
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stage_android_export_file_writes_atomically_and_rejects_empty() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = TempDirGuard(std::env::temp_dir().join(format!(
+            "papercraft_android_stage_export_{}_{}",
+            std::process::id(),
+            nanos
+        )));
+        let staging_dir = android_pending_export_dir(&dir.0);
+
+        let err = stage_android_export_file(&staging_dir, b"").unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+        assert!(!staging_dir.exists());
+
+        let payload = b"PCPK\x01\x00\x00\x00backup-data";
+        let staged = stage_android_export_file(&staging_dir, payload).unwrap();
+        assert_eq!(staged.extension().and_then(|e| e.to_str()), Some("bin"));
+        assert_eq!(fs::read(&staged).unwrap(), payload);
+
+        let entries: Vec<String> = fs::read_dir(&staging_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].ends_with(".bin"), "{entries:?}");
+    }
+
+    #[test]
+    fn main_activity_kotlin_matches_rust_jni_contract_and_uses_safe_saf_write() {
+        let kotlin =
+            include_str!("../android/app/src/main/java/ink/papercraft/app/MainActivity.kt");
+        let rust_jni = include_str!("../../../crates/tablet/src/android.rs");
+
+        for chunk in rust_jni.split("env.call_method(").skip(1) {
+            let call_block = chunk.split(")?;").next().unwrap_or(chunk);
+            let name = extract_quoted_after(call_block, "jni_str!(\"").expect("jni method name");
+            let needle = format!("fun {name}(");
+            assert!(
+                kotlin.contains(&needle),
+                "missing Kotlin method `{needle}` for Rust JNI call"
+            );
+        }
+
+        let mut externals = 0usize;
+        for line in kotlin.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("private external fun ") {
+                let name = rest.split('(').next().expect("external fun name").trim();
+                let needle = format!("jni_str!(\"{name}\")");
+                assert!(
+                    rust_jni.contains(&needle),
+                    "missing Rust NativeMethod registration for Kotlin `{name}`"
+                );
+                externals += 1;
+            }
+        }
+        assert!(
+            externals >= 10,
+            "expected >= 10 external funs, got {externals}"
+        );
+        assert!(kotlin.contains("CreateDocumentWithMimeContract"));
+        assert!(!kotlin.contains("CreateDocument(\"*/*\")"));
+        assert!(kotlin.contains("\"wt\""));
     }
 }

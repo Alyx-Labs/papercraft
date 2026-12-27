@@ -648,13 +648,92 @@ fn run_stdout_bytes(program: &str, args: &[&str], max_bytes: usize) -> Option<Ve
     Some(out.stdout)
 }
 
-fn run_unix_dialog_output(program: &str, args: &[&str]) -> Option<PathBuf> {
-    let out = Command::new(program).args(args).output().ok()?;
+#[derive(Debug, PartialEq, Eq)]
+enum UnixDialogOutcome<T> {
+    Selected(T),
+    Cancelled,
+    Unavailable,
+}
+
+fn run_unix_dialog(program: &str, args: &[&str]) -> UnixDialogOutcome<PathBuf> {
+    let out = match Command::new(program).args(args).output() {
+        Ok(o) => o,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return UnixDialogOutcome::Unavailable;
+        }
+        Err(_) => return UnixDialogOutcome::Unavailable,
+    };
     if !out.status.success() {
-        return None;
+        return UnixDialogOutcome::Cancelled;
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!text.is_empty()).then(|| PathBuf::from(text))
+    if text.is_empty() {
+        UnixDialogOutcome::Cancelled
+    } else {
+        UnixDialogOutcome::Selected(PathBuf::from(text))
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn zenity_rejected_confirm_overwrite(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("confirm-overwrite")
+        && (lower.contains("unknown option")
+            || lower.contains("invalid option")
+            || lower.contains("not supported")
+            || lower.contains("unrecognized"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_zenity_save_dialog(start: &str, filter: &str) -> UnixDialogOutcome<PathBuf> {
+    let args_with_flag = [
+        "--file-selection",
+        "--save",
+        "--confirm-overwrite",
+        "--filename",
+        start,
+        filter,
+    ];
+    let out = match Command::new("zenity").args(args_with_flag).output() {
+        Ok(o) => o,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return UnixDialogOutcome::Unavailable;
+        }
+        Err(_) => return UnixDialogOutcome::Unavailable,
+    };
+    if out.status.success() {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return if text.is_empty() {
+            UnixDialogOutcome::Cancelled
+        } else {
+            UnixDialogOutcome::Selected(PathBuf::from(text))
+        };
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if zenity_rejected_confirm_overwrite(&stderr) {
+        return run_unix_dialog(
+            "zenity",
+            &["--file-selection", "--save", "--filename", start, filter],
+        );
+    }
+    UnixDialogOutcome::Cancelled
+}
+
+fn ensure_save_extension(path: PathBuf, ext: &str) -> PathBuf {
+    let clean_ext = ext.trim().trim_start_matches('.');
+    if clean_ext.is_empty() || path.extension().is_some() {
+        return path;
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return path;
+    };
+    if file_name.trim().is_empty() {
+        return path;
+    }
+    let mut updated = file_name.to_string();
+    updated.push('.');
+    updated.push_str(clean_ext);
+    path.with_file_name(updated)
 }
 
 fn parse_multi_path_dialog_output(stdout: &[u8]) -> Vec<PathBuf> {
@@ -666,13 +745,23 @@ fn parse_multi_path_dialog_output(stdout: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn run_unix_multi_dialog_output(program: &str, args: &[&str]) -> Option<Vec<PathBuf>> {
-    let out = Command::new(program).args(args).output().ok()?;
+fn run_unix_multi_dialog(program: &str, args: &[&str]) -> UnixDialogOutcome<Vec<PathBuf>> {
+    let out = match Command::new(program).args(args).output() {
+        Ok(o) => o,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return UnixDialogOutcome::Unavailable;
+        }
+        Err(_) => return UnixDialogOutcome::Unavailable,
+    };
     if !out.status.success() {
-        return None;
+        return UnixDialogOutcome::Cancelled;
     }
     let paths = parse_multi_path_dialog_output(&out.stdout);
-    (!paths.is_empty()).then_some(paths)
+    if paths.is_empty() {
+        UnixDialogOutcome::Cancelled
+    } else {
+        UnixDialogOutcome::Selected(paths)
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -754,36 +843,40 @@ fn pick_save_path_unix(
     default_name: &str,
     initial_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let args = build_macos_save_dialog_args(kind.filter_label(), default_name, initial_dir);
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_unix_dialog_output("osascript", &arg_refs)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let start = initial_dir
-            .unwrap_or_else(|| Path::new("."))
-            .join(default_name)
-            .to_string_lossy()
-            .into_owned();
-        let filter = format!("--file-filter=*.{}", kind.extension());
-        run_unix_dialog_output(
-            "zenity",
-            &[
-                "--file-selection",
-                "--save",
-                "--confirm-overwrite",
-                "--filename",
-                &start,
-                &filter,
-            ],
-        )
-        .or_else(|| {
-            let kfilter = format!("*.{}|{}", kind.extension(), kind.filter_label());
-            run_unix_dialog_output("kdialog", &["--getsavefilename", &start, &kfilter])
-        })
-    }
+    let existing_dir = initial_dir.filter(|p| p.exists());
+    let chosen = {
+        #[cfg(target_os = "macos")]
+        {
+            let args =
+                build_macos_save_dialog_args(kind.filter_label(), default_name, existing_dir);
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            match run_unix_dialog("osascript", &arg_refs) {
+                UnixDialogOutcome::Selected(p) => Some(p),
+                UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let start = existing_dir
+                .unwrap_or_else(|| Path::new("."))
+                .join(default_name)
+                .to_string_lossy()
+                .into_owned();
+            let filter = format!("--file-filter=*.{}", kind.extension());
+            match run_zenity_save_dialog(&start, &filter) {
+                UnixDialogOutcome::Selected(p) => Some(p),
+                UnixDialogOutcome::Cancelled => None,
+                UnixDialogOutcome::Unavailable => {
+                    let kfilter = format!("*.{}|{}", kind.extension(), kind.filter_label());
+                    match run_unix_dialog("kdialog", &["--getsavefilename", &start, &kfilter]) {
+                        UnixDialogOutcome::Selected(p) => Some(p),
+                        UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+                    }
+                }
+            }
+        }
+    }?;
+    Some(ensure_save_extension(chosen, kind.extension()))
 }
 
 fn pick_open_path_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Option<PathBuf> {
@@ -800,11 +893,15 @@ fn pick_open_path_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Opti
             "POSIX path of (choose file with prompt \"Open {}\" of type {{{type_list}}})",
             kind.filter_label(),
         );
-        run_unix_dialog_output("osascript", &["-e", &script])
+        match run_unix_dialog("osascript", &["-e", &script]) {
+            UnixDialogOutcome::Selected(p) => Some(p),
+            UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let dir_str = initial_dir
+            .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let glob_list = exts
@@ -813,14 +910,20 @@ fn pick_open_path_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Opti
             .collect::<Vec<_>>()
             .join(" ");
         let filter = format!("--file-filter={} | {glob_list}", kind.filter_label());
-        run_unix_dialog_output(
+        match run_unix_dialog(
             "zenity",
             &["--file-selection", "--filename", &dir_str, &filter],
-        )
-        .or_else(|| {
-            let kfilter = format!("{glob_list}|{}", kind.filter_label());
-            run_unix_dialog_output("kdialog", &["--getopenfilename", &dir_str, &kfilter])
-        })
+        ) {
+            UnixDialogOutcome::Selected(p) => Some(p),
+            UnixDialogOutcome::Cancelled => None,
+            UnixDialogOutcome::Unavailable => {
+                let kfilter = format!("{glob_list}|{}", kind.filter_label());
+                match run_unix_dialog("kdialog", &["--getopenfilename", &dir_str, &kfilter]) {
+                    UnixDialogOutcome::Selected(p) => Some(p),
+                    UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+                }
+            }
+        }
     }
 }
 
@@ -831,11 +934,15 @@ fn pick_open_paths_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Vec
         let dir_arg = initial_dir.filter(|p| p.exists());
         let args = build_macos_multi_open_dialog_args(kind.filter_label(), exts, dir_arg);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_unix_multi_dialog_output("osascript", &arg_refs).unwrap_or_default()
+        match run_unix_multi_dialog("osascript", &arg_refs) {
+            UnixDialogOutcome::Selected(paths) => paths,
+            UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => Vec::new(),
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let dir_str = initial_dir
+            .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let glob_list = exts
@@ -844,7 +951,7 @@ fn pick_open_paths_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Vec
             .collect::<Vec<_>>()
             .join(" ");
         let filter = format!("--file-filter={} | {glob_list}", kind.filter_label());
-        run_unix_multi_dialog_output(
+        match run_unix_multi_dialog(
             "zenity",
             &[
                 "--file-selection",
@@ -854,21 +961,26 @@ fn pick_open_paths_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Vec
                 &dir_str,
                 &filter,
             ],
-        )
-        .or_else(|| {
-            let kfilter = format!("{glob_list}|{}", kind.filter_label());
-            run_unix_multi_dialog_output(
-                "kdialog",
-                &[
-                    "--multiple",
-                    "--separate-output",
-                    "--getopenfilename",
-                    &dir_str,
-                    &kfilter,
-                ],
-            )
-        })
-        .unwrap_or_default()
+        ) {
+            UnixDialogOutcome::Selected(paths) => paths,
+            UnixDialogOutcome::Cancelled => Vec::new(),
+            UnixDialogOutcome::Unavailable => {
+                let kfilter = format!("{glob_list}|{}", kind.filter_label());
+                match run_unix_multi_dialog(
+                    "kdialog",
+                    &[
+                        "--multiple",
+                        "--separate-output",
+                        "--getopenfilename",
+                        &dir_str,
+                        &kfilter,
+                    ],
+                ) {
+                    UnixDialogOutcome::Selected(paths) => paths,
+                    UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => Vec::new(),
+                }
+            }
+        }
     }
 }
 
@@ -878,23 +990,32 @@ fn pick_open_image_path_unix(initial_dir: Option<&Path>) -> Option<PathBuf> {
         let _ = initial_dir;
         let script =
             "POSIX path of (choose file with prompt \"Insert Image\" of type {\"public.image\"})";
-        run_unix_dialog_output("osascript", &["-e", script])
+        match run_unix_dialog("osascript", &["-e", script]) {
+            UnixDialogOutcome::Selected(p) => Some(p),
+            UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let dir_str = initial_dir
+            .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let filter = "--file-filter=Image Files | *.png *.svg *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff *.tga *.qoi";
-        run_unix_dialog_output(
+        match run_unix_dialog(
             "zenity",
             &["--file-selection", "--filename", &dir_str, filter],
-        )
-        .or_else(|| {
-            let kfilter =
-                "*.png *.svg *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff *.tga *.qoi|Image Files";
-            run_unix_dialog_output("kdialog", &["--getopenfilename", &dir_str, kfilter])
-        })
+        ) {
+            UnixDialogOutcome::Selected(p) => Some(p),
+            UnixDialogOutcome::Cancelled => None,
+            UnixDialogOutcome::Unavailable => {
+                let kfilter = "*.png *.svg *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff *.tga *.qoi|Image Files";
+                match run_unix_dialog("kdialog", &["--getopenfilename", &dir_str, kfilter]) {
+                    UnixDialogOutcome::Selected(p) => Some(p),
+                    UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+                }
+            }
+        }
     }
 }
 
@@ -1228,5 +1349,51 @@ mod tests {
             portal_request_path(":1.9", "---"),
             "/org/freedesktop/portal/desktop/request/1_9/papercraft_print"
         );
+    }
+
+    #[test]
+    fn unix_save_dialog_helpers_handle_zenity4_and_missing_extensions() {
+        assert!(zenity_rejected_confirm_overwrite(
+            "Unknown option --confirm-overwrite"
+        ));
+        assert!(zenity_rejected_confirm_overwrite(
+            "zenity: unrecognized option '--confirm-overwrite'"
+        ));
+        assert!(zenity_rejected_confirm_overwrite(
+            "Option --confirm-overwrite is not supported"
+        ));
+        assert!(!zenity_rejected_confirm_overwrite(""));
+        assert!(!zenity_rejected_confirm_overwrite("Gtk-WARNING: theme"));
+
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/MyBackup"), "pcraftpkg"),
+            PathBuf::from("/tmp/MyBackup.pcraftpkg")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/MyBackup.pcraftpkg"), "pcraftpkg"),
+            PathBuf::from("/tmp/MyBackup.pcraftpkg")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/MyBackup.pdf"), "pcraftpkg"),
+            PathBuf::from("/tmp/MyBackup.pdf")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/MyBackup"), ".pcraft"),
+            PathBuf::from("/tmp/MyBackup.pcraft")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/"), "pcraftpkg"),
+            PathBuf::from("/")
+        );
+
+        let missing_dir = Path::new("/definitely/missing/papercraft_dir");
+        assert!(!missing_dir.exists());
+        let mac_args = build_macos_save_dialog_args(
+            "Backup",
+            "out.pcraftpkg",
+            missing_dir.exists().then_some(missing_dir),
+        );
+        assert_eq!(mac_args.len(), 5);
+        assert!(!mac_args.iter().any(|a| a.contains("definitely/missing")));
     }
 }

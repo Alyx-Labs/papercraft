@@ -1868,13 +1868,11 @@ struct DesktopPdfWorkerArgs<'a> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_pdf_file_bytes(dest: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("Failed to prepare export folder: {err}"))?;
+    if bytes.is_empty() {
+        return Err("PDF export produced empty data (0 bytes).".to_string());
     }
-    std::fs::write(dest, bytes).map_err(|err| format!("Failed to write PDF file: {err}"))
+    papercraft_sync::write_bytes_atomic(dest, bytes)
+        .map_err(|err| format!("Failed to write PDF file: {err}"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2405,10 +2403,13 @@ impl PaperCraftApp {
                 if self.view.active_modal == Some(modal::ActiveModal::Export) {
                     modal::close(self);
                 }
+                self.view.pdf_import_error = None;
                 true
             }
             Err(err) => {
-                self.session.last_export_status = Some(err.to_string());
+                let msg = err.to_string();
+                self.session.last_export_status = Some(msg.clone());
+                self.view.pdf_import_error = Some(msg);
                 false
             }
         }
@@ -2433,10 +2434,13 @@ impl PaperCraftApp {
                 if self.view.active_modal == Some(modal::ActiveModal::Export) {
                     modal::close(self);
                 }
+                self.view.pdf_import_error = None;
                 true
             }
             Err(err) => {
-                self.session.last_export_status = Some(err.to_string());
+                let msg = err.to_string();
+                self.session.last_export_status = Some(msg.clone());
+                self.view.pdf_import_error = Some(msg);
                 false
             }
         }
@@ -2444,6 +2448,7 @@ impl PaperCraftApp {
 
     pub(crate) fn trigger_export_package_dialog(&mut self) -> bool {
         let default_name = "PaperCraft_Complete_Package.pcraftpkg".to_string();
+        self.view.pdf_import_error = None;
         if let Some(pick_save) = self.hooks.pick_save_path.as_mut() {
             let Some(path) = pick_save(FileDialogKind::Package, &default_name) else {
                 self.session.last_export_status = Some("Package export cancelled.".to_string());
@@ -2455,7 +2460,9 @@ impl PaperCraftApp {
             {
                 Ok(_) => true,
                 Err(err) => {
-                    self.session.last_export_status = Some(err.to_string());
+                    let msg = err.to_string();
+                    self.session.last_export_status = Some(msg.clone());
+                    self.view.pdf_import_error = Some(msg);
                     false
                 }
             };
@@ -2463,11 +2470,19 @@ impl PaperCraftApp {
         if let Some(save_bytes) = self.hooks.save_bytes_dialog.as_mut() {
             return match self.session.export_package_bytes() {
                 Ok(bytes) => {
+                    if bytes.is_empty() {
+                        let msg = "Package export produced empty data (0 bytes).".to_string();
+                        self.session.last_export_status = Some(msg.clone());
+                        self.view.pdf_import_error = Some(msg);
+                        return false;
+                    }
                     save_bytes(FileDialogKind::Package, &default_name, bytes);
                     true
                 }
                 Err(err) => {
-                    self.session.last_export_status = Some(err.to_string());
+                    let msg = err.to_string();
+                    self.session.last_export_status = Some(msg.clone());
+                    self.view.pdf_import_error = Some(msg);
                     false
                 }
             };
@@ -2479,7 +2494,9 @@ impl PaperCraftApp {
         {
             Ok(_) => true,
             Err(err) => {
-                self.session.last_export_status = Some(err.to_string());
+                let msg = err.to_string();
+                self.session.last_export_status = Some(msg.clone());
+                self.view.pdf_import_error = Some(msg);
                 false
             }
         }
@@ -3250,6 +3267,14 @@ impl PaperCraftApp {
                                 });
                             }
                             PdfExportStep::Finished(bytes) => {
+                                if bytes.is_empty() {
+                                    let msg =
+                                        "PDF export produced empty data (0 bytes).".to_string();
+                                    self.view.pdf_export_progress = None;
+                                    self.session.last_export_status = Some(msg.clone());
+                                    self.view.export_feedback = Some((true, msg));
+                                    return;
+                                }
                                 let name = file_name.clone();
                                 let count = *total_pages;
                                 let byte_len = bytes.len();
@@ -3293,6 +3318,14 @@ impl PaperCraftApp {
                                 PdfExportJob::new(Arc::clone(doc), Some(vec![page_idx]))
                             });
                             if let PdfExportStep::Finished(bytes) = job.step_one() {
+                                if bytes.is_empty() {
+                                    let msg =
+                                        "PDF export produced empty data (0 bytes).".to_string();
+                                    self.view.pdf_export_progress = None;
+                                    self.session.last_export_status = Some(msg.clone());
+                                    self.view.export_feedback = Some((true, msg));
+                                    return;
+                                }
                                 let file_name = export_modal::numbered_export_filename(
                                     title_stem,
                                     idx,
@@ -4615,6 +4648,9 @@ impl PaperCraftApp {
         } else {
             self.view.pdf_import_error = Some(msg.clone());
         }
+        if self.view.active_modal == Some(modal::ActiveModal::Export) {
+            self.view.export_feedback = Some((true, msg.clone()));
+        }
         self.session.last_export_status = Some(msg);
     }
 
@@ -4643,6 +4679,7 @@ impl PaperCraftApp {
                 }
                 AsyncFileEvent::Saved { message } | AsyncFileEvent::Printed { message } => {
                     self.session.last_export_status = Some(message);
+                    self.view.export_feedback = None;
                 }
                 AsyncFileEvent::Cancelled => self.handle_async_file_cancelled(),
                 AsyncFileEvent::Error(msg) => self.handle_async_file_error(msg),
@@ -8229,6 +8266,12 @@ pub(crate) fn trigger_export_sticker_pack_dialog(app: &mut PaperCraftApp) -> boo
         return match app.session.execute("element.exportPack", &params) {
             Ok(result) => match serde_json::from_value::<Vec<u8>>(result["data"].clone()) {
                 Ok(bytes) => {
+                    if bytes.is_empty() {
+                        let msg = "Sticker pack export produced empty data (0 bytes).".to_string();
+                        app.session.last_export_status = Some(msg.clone());
+                        app.view.sticker_import_error = Some(msg);
+                        return false;
+                    }
                     save_bytes(FileDialogKind::StickerPack, &default_name, bytes);
                     app.view.sticker_import_error = None;
                     true
@@ -15221,6 +15264,65 @@ mod tests {
         assert_eq!(
             app.view.pdf_import_error.as_deref(),
             Some("Error: Unsupported file \"archive.zip\".")
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn write_pdf_file_bytes_is_atomic_and_rejects_empty_payload() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_ui_pdf_atomic_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("nested").join("notes.pdf");
+
+        let err = write_pdf_file_bytes(&dest, b"").unwrap_err();
+        assert!(err.contains("empty data"), "{err}");
+        assert!(!dest.exists());
+
+        write_pdf_file_bytes(&dest, b"%PDF-1.4\nv1").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"%PDF-1.4\nv1");
+
+        write_pdf_file_bytes(&dest, b"%PDF-1.4\nv2").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"%PDF-1.4\nv2");
+
+        let entries: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["notes.pdf".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn package_export_import_and_async_errors_surface_in_visible_feedback() {
+        let hooks = PlatformHooks {
+            pick_save_path: Some(Box::new(|_, _| Some(PathBuf::from("CON.pcraftpkg")))),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        assert!(!app.trigger_export_package_dialog());
+        assert!(app.view.pdf_import_error.is_some());
+        assert!(app.session.last_export_status.is_some());
+
+        app.view.pdf_import_error = None;
+        assert!(!app.import_package_from_picked(PickedOpenFile::Bytes {
+            name: "bad.pcraftpkg".to_string(),
+            bytes: b"corrupt".to_vec(),
+        }));
+        assert!(app.view.pdf_import_error.is_some());
+        assert!(app.session.last_export_status.is_some());
+
+        modal::open(&mut app, modal::ActiveModal::Export);
+        app.handle_async_file_error("Error: Could not write file (disk full)".to_string());
+        assert_eq!(
+            app.view.export_feedback,
+            Some((true, "Error: Could not write file (disk full)".to_string()))
         );
     }
 

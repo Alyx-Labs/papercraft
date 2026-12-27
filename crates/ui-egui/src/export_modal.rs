@@ -784,7 +784,12 @@ fn export_pages_separately(app: &mut PaperCraftApp, kind: FileDialogKind, pages:
             let file_name =
                 numbered_export_filename(&title_stem, order_idx, page_idx, kind.extension());
             match export_bytes_for_pages(&mut app.session, kind, Some(&[page_idx])) {
-                Ok(bytes) => prepared.push((file_name, bytes)),
+                Ok(bytes) => {
+                    if bytes.is_empty() {
+                        return set_export_error(app, "Export produced empty data (0 bytes).");
+                    }
+                    prepared.push((file_name, bytes));
+                }
                 Err(err) => return set_export_error(app, err),
             }
         }
@@ -895,6 +900,9 @@ fn trigger_export_or_save(
         let bytes_res = export_bytes_for_pages(&mut app.session, kind, target_pages.as_deref());
         return match bytes_res {
             Ok(bytes) => {
+                if bytes.is_empty() {
+                    return set_export_error(app, "Export produced empty data (0 bytes).");
+                }
                 if let Some(save_bytes) = app.hooks.save_bytes_dialog.as_mut() {
                     save_bytes(kind, &default_name, bytes);
                 }

@@ -4394,6 +4394,9 @@ fn write_export_bytes(
     path_opt: Option<&str>,
     bytes: &[u8],
 ) -> Result<String, EngineError> {
+    if bytes.is_empty() {
+        return Err(invalid(id, "export produced empty output (0 bytes)"));
+    }
     let raw =
         path_opt.ok_or_else(|| invalid(id, "provide output `path` or set `in_memory: true`"))?;
     let path = sanitize_io_path(id, raw)?;
@@ -7066,9 +7069,13 @@ impl Session {
         let trashed_notebooks = self
             .trashed_notebooks
             .iter()
-            .map(|entry| PackagedTrashEntry {
-                deleted_at_ms: entry.deleted_at_ms,
-                document: (*entry.doc).clone(),
+            .map(|entry| {
+                let mut document = (*entry.doc).clone();
+                document.sync_active_to_pages();
+                PackagedTrashEntry {
+                    deleted_at_ms: entry.deleted_at_ms,
+                    document,
+                }
             })
             .collect();
         let source_name = if let Some(acct) = self
@@ -11406,6 +11413,89 @@ mod tests {
             .collect();
         assert_eq!(entries, vec!["backup.pcraft".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_export_bytes_rejects_empty_output_without_creating_file() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_export_empty_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out_path = dir.join("empty.pcraftpkg");
+
+        let err = write_export_bytes("package.export", Some(out_path.to_str().unwrap()), b"")
+            .unwrap_err();
+        assert!(err.to_string().contains("empty output"), "{err}");
+        assert!(!out_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_package_bytes_syncs_active_page_for_active_and_trashed_notebooks() {
+        use papercraft_doc::{InkStroke, PenSettings, StrokeId, StrokeSample};
+        use papercraft_format::load_package_bytes;
+
+        let pts = vec![
+            StrokeSample::from_xy_pressure(5.0, 5.0, 0.5),
+            StrokeSample::from_xy_pressure(25.0, 25.0, 0.8),
+        ];
+        let stroke_active = Arc::new(InkStroke::new(
+            StrokeId(101),
+            PenSettings::default(),
+            pts.clone(),
+            pts.clone(),
+        ));
+        let stroke_trashed = Arc::new(InkStroke::new(
+            StrokeId(202),
+            PenSettings::default(),
+            pts.clone(),
+            pts,
+        ));
+
+        let mut session = Session::default();
+        let mut active_doc = (*session.notebooks[0]).clone();
+        active_doc.title = "Active Unsynced".to_string();
+        active_doc.strokes.push(stroke_active);
+        // Intentionally do NOT call sync_active_to_pages() beforehand.
+        session.notebooks[0] = Arc::new(active_doc);
+        session.doc = Arc::clone(&session.notebooks[0]);
+
+        let mut trashed_doc = Document {
+            id: "trash-unsynced".to_string(),
+            title: "Trashed Unsynced".to_string(),
+            ..Document::default()
+        };
+        trashed_doc.strokes.push(stroke_trashed);
+        // Intentionally do NOT call sync_active_to_pages() beforehand.
+        session.trashed_notebooks.push(crate::TrashedNotebook {
+            trash_id: "trash-unsynced".to_string(),
+            deleted_at_ms: 1_700_000_000_000,
+            doc: Arc::new(trashed_doc),
+            path: None,
+        });
+
+        let pkg_bytes = session.export_package_bytes().unwrap();
+        let decoded = load_package_bytes(&pkg_bytes).unwrap();
+        let active_out = decoded
+            .notebooks
+            .iter()
+            .find(|d| d.title == "Active Unsynced")
+            .expect("active notebook present");
+        assert_eq!(active_out.pages[0].strokes.len(), 1);
+        assert_eq!(active_out.pages[0].strokes[0].id, StrokeId(101));
+
+        let trashed_out = decoded
+            .trashed_notebooks
+            .iter()
+            .find(|e| e.document.id == "trash-unsynced")
+            .expect("trashed notebook present");
+        assert_eq!(trashed_out.document.pages[0].strokes.len(), 1);
+        assert_eq!(trashed_out.document.pages[0].strokes[0].id, StrokeId(202));
     }
 
     #[test]

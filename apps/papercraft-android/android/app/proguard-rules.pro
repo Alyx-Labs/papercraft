@@ -7,6 +7,7 @@
     public int getSmallestScreenWidthDp();
     public void openDocumentPicker(java.lang.String, java.lang.String, boolean);
     public void openImagePicker();
+    public void saveStagedDocument(java.lang.String, java.lang.String, java.lang.String);
     public void saveDocumentBytes(java.lang.String, java.lang.String, byte[]);
     public void printPdfBytes(java.lang.String, byte[], int, boolean);
     public void openExternalUrl(java.lang.String);

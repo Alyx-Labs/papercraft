@@ -198,6 +198,72 @@ impl AndroidInsets {
     }
 }
 
+pub const MAX_ANDROID_IMPORT_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_ANDROID_PACKAGE_IMPORT_BYTES: usize = 512 * 1024 * 1024;
+
+/// Selects the bounded import size limit for an Android staged file (512 MiB for `.pcraftpkg` /
+/// `.ncraftpkg` archives, 128 MiB for other documents).
+#[must_use]
+pub fn android_import_size_limit(name: &str, head: &[u8]) -> usize {
+    let lower_name = name.trim().to_ascii_lowercase();
+    let is_pkg_ext = lower_name.ends_with(".pcraftpkg") || lower_name.ends_with(".ncraftpkg");
+    let is_pkg_magic = head.len() >= 4 && (&head[..4] == b"PCPK" || &head[..4] == b"NCPK");
+    if is_pkg_ext || is_pkg_magic {
+        MAX_ANDROID_PACKAGE_IMPORT_BYTES
+    } else {
+        MAX_ANDROID_IMPORT_BYTES
+    }
+}
+
+struct StagedFileGuard<'a>(&'a std::path::Path);
+
+impl Drop for StagedFileGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// Reads an Android staged import file with size bounds and always removes it before returning.
+pub fn read_staged_import_file(path: &std::path::Path, name: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+
+    let _cleanup = StagedFileGuard(path);
+    let meta = std::fs::metadata(path)
+        .map_err(|err| format!("Could not read staged import file: {err}"))?;
+    let file_len = meta.len();
+    if file_len == 0 {
+        return Err("Selected file is empty (0 bytes).".to_string());
+    }
+
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| format!("Could not open staged import file: {err}"))?;
+    let mut head = [0u8; 8];
+    let head_len = file
+        .read(&mut head)
+        .map_err(|err| format!("Could not read staged import header: {err}"))?;
+    let limit = android_import_size_limit(name, &head[..head_len]);
+    if file_len > limit as u64 {
+        let limit_mib = limit / (1024 * 1024);
+        return Err(format!("Selected file exceeds the {limit_mib} MiB limit."));
+    }
+
+    let expected_cap = usize::try_from(file_len).unwrap_or(0).min(limit);
+    let mut out = Vec::with_capacity(expected_cap);
+    out.extend_from_slice(&head[..head_len]);
+    let remaining_limit = limit.saturating_sub(head_len);
+    file.take(remaining_limit.saturating_add(1) as u64)
+        .read_to_end(&mut out)
+        .map_err(|err| format!("Could not read staged import bytes: {err}"))?;
+    if out.len() > limit {
+        let limit_mib = limit / (1024 * 1024);
+        return Err(format!("Selected file exceeds the {limit_mib} MiB limit."));
+    }
+    if out.is_empty() {
+        return Err("Selected file is empty (0 bytes).".to_string());
+    }
+    Ok(out)
+}
+
 /// Asynchronous file picker, SAF export, or external intent open event queued from the Android Activity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AndroidFileEvent {
@@ -3494,5 +3560,70 @@ mod tests {
                 "unexpected match for {name}"
             );
         }
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn android_import_size_limit_distinguishes_packages_from_regular_files() {
+        assert_eq!(
+            android_import_size_limit("backup.pcraftpkg", b""),
+            MAX_ANDROID_PACKAGE_IMPORT_BYTES
+        );
+        assert_eq!(
+            android_import_size_limit("OLD.NCRAFTPKG", b""),
+            MAX_ANDROID_PACKAGE_IMPORT_BYTES
+        );
+        assert_eq!(
+            android_import_size_limit("document", b"PCPK\x01\x00\x00\x00"),
+            MAX_ANDROID_PACKAGE_IMPORT_BYTES
+        );
+        assert_eq!(
+            android_import_size_limit("document", b"NCPK\x01\x00\x00\x00"),
+            MAX_ANDROID_PACKAGE_IMPORT_BYTES
+        );
+        assert_eq!(
+            android_import_size_limit("notes.pdf", b"%PDF-1.7"),
+            MAX_ANDROID_IMPORT_BYTES
+        );
+        assert_eq!(
+            android_import_size_limit("notes.pcraft", b"PCFT\x02\x00\x00\x00"),
+            MAX_ANDROID_IMPORT_BYTES
+        );
+    }
+
+    #[test]
+    fn read_staged_import_file_reads_bytes_rejects_empty_and_cleans_up() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = TempDirGuard(std::env::temp_dir().join(format!(
+            "papercraft_android_stage_import_{}_{}",
+            std::process::id(),
+            nanos
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let valid_path = dir.0.join("valid.bin");
+        let payload = b"PCPK\x01\x00\x00\x00hello-world";
+        std::fs::write(&valid_path, payload).unwrap();
+        let bytes = read_staged_import_file(&valid_path, "document").unwrap();
+        assert_eq!(bytes, payload);
+        assert!(!valid_path.exists(), "staged file must be deleted on ok");
+
+        let empty_path = dir.0.join("empty.bin");
+        std::fs::write(&empty_path, b"").unwrap();
+        let err = read_staged_import_file(&empty_path, "backup.pcraftpkg").unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+        assert!(!empty_path.exists(), "staged file must be deleted on error");
+
+        let missing_path = dir.0.join("missing.bin");
+        assert!(read_staged_import_file(&missing_path, "notes.pdf").is_err());
     }
 }

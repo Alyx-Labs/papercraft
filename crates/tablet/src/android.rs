@@ -4,11 +4,12 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JByteArray, JObject, JString, JValue, JValueOwned};
+use jni::objects::{JObject, JString, JValue, JValueOwned};
 use jni::refs::Global;
 use jni::sys::{jboolean, jfloat, jint, jlong, jobject};
 use jni::{EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
@@ -22,10 +23,9 @@ use crate::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
     AndroidStylusPointEvent, AndroidTouchTransition, RawAndroidKeyEvent, RawAndroidSample,
     is_compact_phone_width_dp, is_stylus_sample, parse_connected_devices_summary,
-    sanitize_smallest_screen_width_dp,
+    read_staged_import_file, sanitize_smallest_screen_width_dp,
 };
 
-const MAX_IMPORTED_FILE_BYTES: usize = 128 * 1024 * 1024;
 type RepaintWaker = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -298,67 +298,46 @@ extern "system" fn native_on_lifecycle_flush<'local>(
         .resolve::<LogErrorAndDefault>();
 }
 
-fn queue_opened_file_event<'local>(
-    env: &mut jni::Env<'local>,
-    jname: JString<'local>,
-    jbytes: JByteArray<'local>,
-    external: bool,
-) -> jni::errors::Result<()> {
-    let name = if jname.is_null() {
-        "document".to_string()
-    } else {
-        jname.try_to_string(env)?
-    };
-    if jbytes.is_null() {
-        if let Ok(mut guard) = state_lock().lock() {
-            guard
-                .motion
-                .push_file_event(AndroidFileEvent::Error("Empty file payload.".into()));
-        }
-        request_repaint();
-        return Ok(());
-    }
-    let bytes = env.convert_byte_array(jbytes)?;
-    if bytes.len() > MAX_IMPORTED_FILE_BYTES {
-        if let Ok(mut guard) = state_lock().lock() {
-            guard.motion.push_file_event(AndroidFileEvent::Error(
-                "Selected file exceeds the 128 MiB limit.".into(),
-            ));
-        }
-        request_repaint();
-        return Ok(());
-    }
-    let event = if external {
-        AndroidFileEvent::ExternalOpened { name, bytes }
-    } else {
-        AndroidFileEvent::Opened { name, bytes }
-    };
+fn push_file_event_and_wake(event: AndroidFileEvent) {
     if let Ok(mut guard) = state_lock().lock() {
         guard.motion.push_file_event(event);
     }
     request_repaint();
-    Ok(())
 }
 
-extern "system" fn native_on_file_opened<'local>(
+extern "system" fn native_on_file_staged_opened<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _this: JObject<'local>,
     jname: JString<'local>,
-    jbytes: JByteArray<'local>,
+    jpath: JString<'local>,
+    external: jboolean,
 ) {
     unowned_env
-        .with_env(|env| queue_opened_file_event(env, jname, jbytes, false))
-        .resolve::<LogErrorAndDefault>();
-}
-
-extern "system" fn native_on_external_file_opened<'local>(
-    mut unowned_env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-    jname: JString<'local>,
-    jbytes: JByteArray<'local>,
-) {
-    unowned_env
-        .with_env(|env| queue_opened_file_event(env, jname, jbytes, true))
+        .with_env(|env| -> jni::errors::Result<()> {
+            let name = if jname.is_null() {
+                "document".to_string()
+            } else {
+                jname.try_to_string(env)?
+            };
+            let staged_path = if jpath.is_null() {
+                String::new()
+            } else {
+                jpath.try_to_string(env)?
+            };
+            if staged_path.trim().is_empty() {
+                push_file_event_and_wake(AndroidFileEvent::Error(
+                    "Error: Missing staged import path.".to_string(),
+                ));
+                return Ok(());
+            }
+            let event = match read_staged_import_file(Path::new(&staged_path), &name) {
+                Ok(bytes) if external => AndroidFileEvent::ExternalOpened { name, bytes },
+                Ok(bytes) => AndroidFileEvent::Opened { name, bytes },
+                Err(err) => AndroidFileEvent::Error(format!("Error: {err}")),
+            };
+            push_file_event_and_wake(event);
+            Ok(())
+        })
         .resolve::<LogErrorAndDefault>();
 }
 
@@ -600,20 +579,12 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     native_on_lifecycle_flush as *const () as *mut c_void,
                 )
             },
-            // SAFETY: Method name, signature "(Ljava/lang/String;[B)V", and `native_on_file_opened` ABI match MainActivity.kt.
+            // SAFETY: Method name, signature "(Ljava/lang/String;Ljava/lang/String;Z)V", and `native_on_file_staged_opened` ABI match MainActivity.kt.
             unsafe {
                 NativeMethod::from_raw_parts(
-                    jni_str!("nativeOnFileOpened"),
-                    jni_str!("(Ljava/lang/String;[B)V"),
-                    native_on_file_opened as *const () as *mut c_void,
-                )
-            },
-            // SAFETY: Method name, signature "(Ljava/lang/String;[B)V", and `native_on_external_file_opened` ABI match MainActivity.kt.
-            unsafe {
-                NativeMethod::from_raw_parts(
-                    jni_str!("nativeOnExternalFileOpened"),
-                    jni_str!("(Ljava/lang/String;[B)V"),
-                    native_on_external_file_opened as *const () as *mut c_void,
+                    jni_str!("nativeOnFileStagedOpened"),
+                    jni_str!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+                    native_on_file_staged_opened as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "(I)V", and `native_on_file_batch_started` ABI match MainActivity.kt.
@@ -926,13 +897,13 @@ pub fn poll_file_events() -> Vec<AndroidFileEvent> {
         .unwrap_or_default()
 }
 
+/// Queues a file bridge error event for display in the UI and wakes the repaint loop.
+pub fn report_file_error(message: String) {
+    report_file_bridge_error(message);
+}
+
 fn report_file_bridge_error(message: String) {
-    if let Ok(mut guard) = state_lock().lock() {
-        guard
-            .motion
-            .push_file_event(AndroidFileEvent::Error(message));
-    }
-    request_repaint();
+    push_file_event_and_wake(AndroidFileEvent::Error(message));
 }
 
 pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str, allow_multiple: bool) {
@@ -952,19 +923,50 @@ pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str, allow_mu
         Ok(())
     });
     if called.is_none() {
-        report_file_bridge_error("Failed to open Android file picker.".to_string());
+        report_file_bridge_error("Error: Failed to open Android file picker.".to_string());
     }
 }
 
 pub fn open_image_picker() {
-    let _ = with_activity(|env, activity| {
+    let called = with_activity(|env, activity| {
         env.call_method(activity, jni_str!("openImagePicker"), jni_sig!("()V"), &[])?;
         Ok(())
     });
+    if called.is_none() {
+        report_file_bridge_error("Error: Failed to open Android image picker.".to_string());
+    }
+}
+
+/// Passes an already-staged export file path to Android SAF without copying bytes onto the JVM heap.
+pub fn save_staged_document(mime_type: &str, suggested_name: &str, staged_path: &str) {
+    let called = with_activity(|env, activity| {
+        let j_mime = env.new_string(mime_type)?;
+        let j_name = env.new_string(suggested_name)?;
+        let j_path = env.new_string(staged_path)?;
+        env.call_method(
+            activity,
+            jni_str!("saveStagedDocument"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+            &[
+                JValue::from(&j_mime),
+                JValue::from(&j_name),
+                JValue::from(&j_path),
+            ],
+        )?;
+        Ok(())
+    });
+    if called.is_none() {
+        let _ = std::fs::remove_file(staged_path);
+        report_file_bridge_error("Error: Failed to start Android save dialog.".to_string());
+    }
 }
 
 pub fn save_document_bytes(mime_type: &str, suggested_name: &str, bytes: &[u8]) {
-    let _ = with_activity(|env, activity| {
+    if bytes.is_empty() {
+        report_file_bridge_error("Error: Export produced empty data (0 bytes).".to_string());
+        return;
+    }
+    let called = with_activity(|env, activity| {
         let j_mime = env.new_string(mime_type)?;
         let j_name = env.new_string(suggested_name)?;
         let j_bytes = env.byte_array_from_slice(bytes)?;
@@ -980,6 +982,11 @@ pub fn save_document_bytes(mime_type: &str, suggested_name: &str, bytes: &[u8]) 
         )?;
         Ok(())
     });
+    if called.is_none() {
+        report_file_bridge_error(
+            "Error: Failed to pass export bytes to Android save dialog.".to_string(),
+        );
+    }
 }
 
 /// Dispatches an in-memory PDF to Android's native `PrintManager` print service.

@@ -53,6 +53,52 @@ fn check_package_raw_size(raw_len: usize) -> Result<(), FormatError> {
     Ok(())
 }
 
+struct BoundedPackageWriter<W: Write> {
+    inner: W,
+    written: usize,
+}
+
+impl<W: Write> BoundedPackageWriter<W> {
+    const fn new(inner: W) -> Self {
+        Self { inner, written: 0 }
+    }
+
+    fn into_inner(self) -> W {
+        self.inner
+    }
+}
+
+impl<W: Write> Write for BoundedPackageWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.written.checked_add(buf.len()).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "package size overflow")
+        })?;
+        if check_package_raw_size(next).is_err() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("package payload exceeds {MAX_DECOMPRESSED_BYTES_CAP} bytes"),
+            ));
+        }
+        let n = self.inner.write(buf)?;
+        self.written = self.written.saturating_add(n);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn map_package_write_err(err: std::io::Error) -> FormatError {
+    if err.kind() == std::io::ErrorKind::InvalidData {
+        FormatError::PayloadTooLarge {
+            limit_bytes: MAX_DECOMPRESSED_BYTES_CAP,
+        }
+    } else {
+        FormatError::Compression(err.to_string())
+    }
+}
+
 /// Serializes an entire workspace (active notebooks, trash entries, and studio config)
 /// into compressed `.pcraftpkg` v1 binary format.
 pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError> {
@@ -67,8 +113,17 @@ pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError
         });
     }
 
-    let mut raw = Vec::with_capacity(4096);
-    raw.extend_from_slice(&pkg.exported_at_ms.to_le_bytes());
+    let mut out = Vec::with_capacity(PACKAGE_HEADER_LEN + 4096);
+    out.extend_from_slice(PACKAGE_MAGIC);
+    out.extend_from_slice(&PACKAGE_VERSION.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+
+    let encoder = ZlibEncoder::new(out, Compression::fast());
+    let mut writer = BoundedPackageWriter::new(encoder);
+
+    writer
+        .write_all(&pkg.exported_at_ms.to_le_bytes())
+        .map_err(map_package_write_err)?;
 
     let clean_source: String = pkg
         .source_name
@@ -77,39 +132,36 @@ pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError
         .filter(|ch| !ch.is_control())
         .take(256)
         .collect();
-    write_len_bytes(&mut raw, clean_source.as_bytes(), MAX_SOURCE_NAME_BYTES)?;
+    write_len_bytes_to(&mut writer, clean_source.as_bytes(), MAX_SOURCE_NAME_BYTES)?;
 
     let prefs_json = serde_json::to_vec(&pkg.prefs)?;
-    write_len_bytes(&mut raw, &prefs_json, MAX_PREFS_JSON_BYTES)?;
+    write_len_bytes_to(&mut writer, &prefs_json, MAX_PREFS_JSON_BYTES)?;
 
-    write_u32(&mut raw, pkg.notebooks.len())?;
+    write_u32_to(&mut writer, pkg.notebooks.len())?;
     for doc in &pkg.notebooks {
         let doc_bytes = binary::encode_binary_v2(doc)?;
-        write_len_bytes(&mut raw, &doc_bytes, MAX_PACKAGE_ITEM_BYTES)?;
-        check_package_raw_size(raw.len())?;
+        write_len_bytes_to(&mut writer, &doc_bytes, MAX_PACKAGE_ITEM_BYTES)?;
     }
 
-    write_u32(&mut raw, pkg.trashed_notebooks.len())?;
+    write_u32_to(&mut writer, pkg.trashed_notebooks.len())?;
     for entry in &pkg.trashed_notebooks {
-        raw.extend_from_slice(&entry.deleted_at_ms.to_le_bytes());
+        writer
+            .write_all(&entry.deleted_at_ms.to_le_bytes())
+            .map_err(map_package_write_err)?;
         let doc_bytes = binary::encode_binary_v2(&entry.document)?;
-        write_len_bytes(&mut raw, &doc_bytes, MAX_PACKAGE_ITEM_BYTES)?;
-        check_package_raw_size(raw.len())?;
+        write_len_bytes_to(&mut writer, &doc_bytes, MAX_PACKAGE_ITEM_BYTES)?;
     }
-    check_package_raw_size(raw.len())?;
 
-    let mut out = Vec::with_capacity(PACKAGE_HEADER_LEN + raw.len() / 2);
-    out.extend_from_slice(PACKAGE_MAGIC);
-    out.extend_from_slice(&PACKAGE_VERSION.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-
-    let mut encoder = ZlibEncoder::new(out, Compression::fast());
-    encoder
-        .write_all(&raw)
-        .map_err(|e| FormatError::Compression(e.to_string()))?;
-    encoder
+    let bytes = writer
+        .into_inner()
         .finish()
-        .map_err(|e| FormatError::Compression(e.to_string()))
+        .map_err(|e| FormatError::Compression(e.to_string()))?;
+    if bytes.len() < PACKAGE_HEADER_LEN {
+        return Err(FormatError::Compression(
+            "package encoder produced empty output".to_string(),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Decodes and validates a `.pcraftpkg` (or legacy `.ncraftpkg`) v1 workspace archive.
@@ -182,21 +234,20 @@ pub fn load_package_bytes(bytes: &[u8]) -> Result<WorkspacePackage, FormatError>
     })
 }
 
-fn write_u32(out: &mut Vec<u8>, len: usize) -> Result<(), FormatError> {
+fn write_u32_to(out: &mut impl Write, len: usize) -> Result<(), FormatError> {
     let n = u32::try_from(len).map_err(|_| FormatError::PayloadTooLarge {
         limit_bytes: u32::MAX as usize,
     })?;
-    out.extend_from_slice(&n.to_le_bytes());
-    Ok(())
+    out.write_all(&n.to_le_bytes())
+        .map_err(map_package_write_err)
 }
 
-fn write_len_bytes(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<(), FormatError> {
+fn write_len_bytes_to(out: &mut impl Write, bytes: &[u8], limit: usize) -> Result<(), FormatError> {
     if bytes.len() > limit {
         return Err(FormatError::PayloadTooLarge { limit_bytes: limit });
     }
-    write_u32(out, bytes.len())?;
-    out.extend_from_slice(bytes);
-    Ok(())
+    write_u32_to(out, bytes.len())?;
+    out.write_all(bytes).map_err(map_package_write_err)
 }
 
 fn decompress_bounded(compressed: &[u8]) -> Result<Vec<u8>, FormatError> {
@@ -349,6 +400,90 @@ mod tests {
             Err(FormatError::PayloadTooLarge {
                 limit_bytes: MAX_DECOMPRESSED_BYTES_CAP
             })
+        ));
+    }
+
+    #[test]
+    fn package_streaming_round_trip_preserves_strokes_and_rejects_empty_and_oversized() {
+        use papercraft_doc::{InkStroke, PenSettings, StrokeId, StrokeSample};
+
+        assert!(matches!(
+            load_package_bytes(b""),
+            Err(FormatError::BinaryCorrupt(_))
+        ));
+
+        let mut doc_a = Document {
+            id: "stream-a".to_string(),
+            title: "Streaming Notes A".to_string(),
+            cover: NotebookCover::SageGreen,
+            ..Default::default()
+        };
+        let pts = vec![
+            StrokeSample::from_xy_pressure(10.0, 20.0, 0.4),
+            StrokeSample::from_xy_pressure(50.0, 90.0, 0.8),
+        ];
+        doc_a.strokes.push(std::sync::Arc::new(InkStroke::new(
+            StrokeId(7),
+            PenSettings::default(),
+            pts.clone(),
+            pts.clone(),
+        )));
+        doc_a.sync_active_to_pages();
+
+        let mut doc_b = Document {
+            id: "stream-b".to_string(),
+            title: "Streaming Notes B".to_string(),
+            ..Default::default()
+        };
+        doc_b.strokes.push(std::sync::Arc::new(InkStroke::new(
+            StrokeId(8),
+            PenSettings::default(),
+            pts.clone(),
+            pts,
+        )));
+        doc_b.sync_active_to_pages();
+
+        let mut trashed = Document {
+            id: "stream-trash".to_string(),
+            title: "Old Draft".to_string(),
+            ..Default::default()
+        };
+        trashed.sync_active_to_pages();
+
+        let pkg = WorkspacePackage {
+            exported_at_ms: 1_750_000_000_000,
+            source_name: "Ana\nStudio".to_string(),
+            prefs: UserStudioConfig::default(),
+            notebooks: vec![doc_a, doc_b],
+            trashed_notebooks: vec![PackagedTrashEntry {
+                deleted_at_ms: 1_749_999_000_000,
+                document: trashed,
+            }],
+        };
+
+        let encoded = save_package_bytes(&pkg).unwrap();
+        assert!(encoded.len() > PACKAGE_HEADER_LEN);
+        assert!(looks_like_package_bytes(&encoded));
+        let decoded = load_package_bytes(&encoded).unwrap();
+        assert_eq!(decoded.source_name, "AnaStudio");
+        assert_eq!(decoded.notebooks.len(), 2);
+        assert_eq!(decoded.notebooks[0].strokes.len(), 1);
+        assert_eq!(decoded.notebooks[1].title, "Streaming Notes B");
+        assert_eq!(decoded.trashed_notebooks.len(), 1);
+        assert_eq!(decoded.trashed_notebooks[0].document.id, "stream-trash");
+
+        let mut writer = BoundedPackageWriter {
+            inner: Vec::new(),
+            written: MAX_DECOMPRESSED_BYTES_CAP - 4,
+        };
+        assert!(writer.write_all(b"1234").is_ok());
+        let err = writer.write_all(b"5").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(matches!(
+            map_package_write_err(err),
+            FormatError::PayloadTooLarge {
+                limit_bytes: MAX_DECOMPRESSED_BYTES_CAP
+            }
         ));
     }
 }
