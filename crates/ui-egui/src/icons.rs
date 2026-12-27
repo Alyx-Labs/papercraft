@@ -487,6 +487,14 @@ fn rgb_hex(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
+fn shift_oklch_rgb(rgb: [u8; 3], delta_l: f32) -> [u8; 3] {
+    let doc_c = papercraft_color::Color::from_rgba8(rgb[0], rgb[1], rgb[2], 255);
+    let ok_l = papercraft_color::oklch_lightness(doc_c);
+    let shifted = papercraft_color::with_oklch_lightness(doc_c, (ok_l + delta_l).clamp(0.0, 1.0));
+    let [r, g, b, _] = shifted.to_rgba8();
+    [r, g, b]
+}
+
 impl DynamicToolPalette {
     fn from_rgb(rgb: [u8; 3]) -> Self {
         let luma = rgb_luma(rgb);
@@ -588,6 +596,9 @@ impl FolderCardPalette {
 
     fn from_rgb(rgb: [u8; 3]) -> Self {
         let luma = rgb_luma(rgb);
+        let doc_c = papercraft_color::Color::from_rgba8(rgb[0], rgb[1], rgb[2], 255);
+        let [_, sat, _] = doc_c.to_hsv();
+        let ok_l = papercraft_color::oklch_lightness(doc_c);
         if luma < 32.0 {
             Self {
                 back_top: mix_rgb(rgb, [148, 163, 184], 0.28),
@@ -598,23 +609,37 @@ impl FolderCardPalette {
                 back_stroke: mix_rgb(rgb, [226, 232, 240], 0.48),
                 front_stroke: mix_rgb(rgb, [241, 245, 249], 0.62),
             }
-        } else if luma > 228.0 {
+        } else if luma > 228.0 && sat < 0.03 {
             Self {
-                back_top: mix_rgb(rgb, [148, 163, 184], 0.16),
-                back_bottom: mix_rgb(rgb, [100, 116, 139], 0.32),
-                front_top: mix_rgb(rgb, [255, 255, 255], 0.40),
-                front_mid: mix_rgb(rgb, [148, 163, 184], 0.14),
-                front_bottom: mix_rgb(rgb, [71, 85, 105], 0.28),
-                back_stroke: mix_rgb(rgb, [100, 116, 139], 0.36),
-                front_stroke: mix_rgb(rgb, [148, 163, 184], 0.26),
+                back_top: mix_rgb(rgb, [203, 213, 225], 0.30),
+                back_bottom: mix_rgb(rgb, [148, 163, 184], 0.42),
+                front_top: mix_rgb(rgb, [255, 255, 255], 0.55),
+                front_mid: mix_rgb(rgb, [203, 213, 225], 0.26),
+                front_bottom: mix_rgb(rgb, [148, 163, 184], 0.34),
+                back_stroke: mix_rgb(rgb, [100, 116, 139], 0.38),
+                front_stroke: mix_rgb(rgb, [148, 163, 184], 0.42),
+            }
+        } else if ok_l >= 0.78 {
+            Self {
+                back_top: shift_oklch_rgb(rgb, -0.025),
+                back_bottom: shift_oklch_rgb(rgb, -0.085),
+                front_top: mix_rgb(rgb, [255, 255, 255], 0.42),
+                front_mid: rgb,
+                front_bottom: shift_oklch_rgb(rgb, -0.065),
+                back_stroke: shift_oklch_rgb(rgb, -0.14),
+                front_stroke: if ok_l >= 0.84 {
+                    shift_oklch_rgb(rgb, -0.10)
+                } else {
+                    mix_rgb(rgb, [255, 255, 255], 0.52)
+                },
             }
         } else {
             Self {
                 back_top: mix_rgb(rgb, [255, 255, 255], 0.14),
-                back_bottom: mix_rgb(rgb, [0, 0, 0], 0.14),
+                back_bottom: shift_oklch_rgb(rgb, -0.07),
                 front_top: mix_rgb(rgb, [255, 255, 255], 0.46),
                 front_mid: mix_rgb(rgb, [255, 255, 255], 0.16),
-                front_bottom: mix_rgb(rgb, [0, 0, 0], 0.18),
+                front_bottom: shift_oklch_rgb(rgb, -0.08),
                 back_stroke: mix_rgb(rgb, [255, 255, 255], 0.48),
                 front_stroke: mix_rgb(rgb, [255, 255, 255], 0.68),
             }
@@ -5896,6 +5921,86 @@ mod tests {
         assert!(crate::theme::wcag_contrast(black_fg, Color32::BLACK) >= 3.5);
         assert!(rel_lum(white_fg) < rel_lum(Color32::WHITE));
         assert!(rel_lum(black_fg) > rel_lum(Color32::BLACK));
+    }
+
+    #[test]
+    fn folder_card_palette_preserves_pastel_hue_and_lightness_without_gray_mud() {
+        let to_doc = |c: Color32| papercraft_color::Color::from_rgba8(c.r(), c.g(), c.b(), 255);
+        let hue_deg = |c: Color32| -> f32 { to_doc(c).to_hsv()[0] * 360.0 };
+        let hue_diff = |a: Color32, b: Color32| -> f32 {
+            let d = (hue_deg(a) - hue_deg(b)).abs();
+            d.min(360.0 - d)
+        };
+
+        for hex in [
+            "#FEF08A", "#FBCFE8", "#A7F3D0", "#FCE7F3", "#E0F2FE", "#EDE9FE", "#FFEDD5",
+        ] {
+            let doc_c = papercraft_color::Color::from_hex(hex).expect("valid pastel hex");
+            let [r, g, b, _] = doc_c.to_rgba8();
+            let orig_c32 = Color32::from_rgb(r, g, b);
+            let orig_sat = doc_c.to_hsv()[1];
+            let center = super::FolderCardPalette::from_rgb([r, g, b]).center_composite();
+            let center_doc = to_doc(center);
+            let center_ok_l = papercraft_color::oklch_lightness(center_doc);
+            let center_sat = center_doc.to_hsv()[1];
+            let dh = hue_diff(orig_c32, center);
+            assert!(
+                dh < 15.0,
+                "pastel {hex} shifted hue too far: dh={dh:.1} (center={center:?})"
+            );
+            assert!(
+                center_ok_l >= 0.84,
+                "pastel {hex} darkened too much: ok_l={center_ok_l:.3} (center={center:?})"
+            );
+            assert!(
+                center_sat >= orig_sat * 0.80,
+                "pastel {hex} desaturated into gray mud: sat={center_sat:.3} vs orig={orig_sat:.3}"
+            );
+        }
+
+        // Rasterize pastel pink and pastel yellow folders and verify bright chromatic interiors.
+        let (pink_img, _) = super::rasterize_icon_svg(
+            Icon::FolderCard,
+            IconAssetVariant::FolderCardDynamic {
+                rgb: [0xFB, 0xCF, 0xE8],
+            },
+            [180, 155],
+        )
+        .expect("pastel pink folder raster");
+        let pink_px = pink_img[(90, 90)];
+        let pink_ok_l = papercraft_color::oklch_lightness(to_doc(pink_px));
+        assert!(
+            pink_px.a() > 160
+                && pink_ok_l >= 0.82
+                && pink_px.r() > pink_px.g().saturating_add(15),
+            "expected bright pastel pink pixel, got {pink_px:?} (ok_l={pink_ok_l:.3})"
+        );
+
+        let (yellow_img, _) = super::rasterize_icon_svg(
+            Icon::FolderCard,
+            IconAssetVariant::FolderCardDynamic {
+                rgb: [0xFE, 0xF0, 0x8A],
+            },
+            [180, 155],
+        )
+        .expect("pastel yellow folder raster");
+        let yellow_px = yellow_img[(90, 90)];
+        let yellow_ok_l = papercraft_color::oklch_lightness(to_doc(yellow_px));
+        assert!(
+            yellow_px.a() > 160
+                && yellow_ok_l >= 0.82
+                && yellow_px.r() > yellow_px.b().saturating_add(40)
+                && yellow_px.g() > yellow_px.b().saturating_add(30),
+            "expected bright pastel yellow pixel, got {yellow_px:?} (ok_l={yellow_ok_l:.3})"
+        );
+
+        // Pure white still gets subtle cool-silver shading for definition on white surfaces.
+        let white_center = super::FolderCardPalette::from_rgb([255, 255, 255]).center_composite();
+        let white_lum = papercraft_color::relative_luminance(to_doc(white_center));
+        assert!(
+            white_lum < 0.96,
+            "pure white folder needs subtle silver depth, got lum={white_lum:.3} ({white_center:?})"
+        );
     }
 
     #[test]

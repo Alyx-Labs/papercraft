@@ -15,7 +15,9 @@
 use egui::{
     Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
-use papercraft_color::{Color, contrast_ratio, relative_luminance};
+use papercraft_color::{
+    Color, adjust_oklch_lightness_for_contrast, oklch_lightness, relative_luminance,
+};
 use papercraft_doc::{
     FOLDER_COLOR_PRESETS, MAX_FOLDER_DEPTH, MAX_FOLDER_PATH_CHARS, MAX_LIBRARY_FOLDERS,
     sanitize_library_folders,
@@ -248,6 +250,8 @@ pub(crate) fn validate_folder_name(
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FolderVisualColors {
+    /// Exact user-chosen folder color (or active theme accent by default), never darkened by theme contrast.
+    pub(crate) fill: Color32,
     pub(crate) icon: Color32,
     pub(crate) on_icon: Color32,
     pub(crate) emoji_on_icon: Color32,
@@ -261,39 +265,21 @@ fn color32_to_doc(c: Color32) -> Color {
 
 fn ensure_contrast(color: Color, bg: Color, min_ratio: f32) -> Color {
     let c = color.sanitized().with_alpha(1.0);
-    if contrast_ratio(c, bg) >= min_ratio {
-        return c;
-    }
-    let [h, s, v] = c.to_hsv();
     let bg_is_dark = relative_luminance(bg) < 0.25;
-    let eval = |t: f32| -> Color {
-        if bg_is_dark {
-            let next_v = v + (1.0 - v) * (t * 2.0).min(1.0);
-            let desat = ((t - 0.5) * 2.0).clamp(0.0, 1.0);
-            Color::from_hsv(h, s * (1.0 - desat), next_v, 1.0)
-        } else {
-            Color::from_hsv(h, s, v * (1.0 - t), 1.0)
-        }
-    };
-    let mut lo = 0.0_f32;
-    let mut hi = 1.0_f32;
-    let mut best = eval(1.0);
-    for _ in 0..14 {
-        let mid = 0.5 * (lo + hi);
-        let cand = eval(mid);
-        if contrast_ratio(cand, bg) >= min_ratio {
-            best = cand;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
+    let candidate = adjust_oklch_lightness_for_contrast(c, &[bg], min_ratio, Some(bg_is_dark));
+    let bg32 = to_color32(bg);
+    if crate::theme::wcag_contrast(to_color32(candidate), bg32) >= min_ratio {
+        candidate
+    } else {
+        // Re-solve with a tiny buffer to absorb 8-bit sRGB rounding.
+        adjust_oklch_lightness_for_contrast(c, &[bg], min_ratio + 0.12, Some(bg_is_dark))
     }
-    best
 }
 
 pub(crate) fn folder_visual_colors(custom: Option<Color>, t: &Tokens) -> FolderVisualColors {
     let Some(raw) = custom else {
         return FolderVisualColors {
+            fill: t.accent,
             icon: t.accent,
             on_icon: t.on_accent,
             emoji_on_icon: crate::icons::same_hue_contrast_fg(t.accent),
@@ -301,25 +287,34 @@ pub(crate) fn folder_visual_colors(custom: Option<Color>, t: &Tokens) -> FolderV
             selected_text: t.accent,
         };
     };
+    let clean = raw.sanitized().with_alpha(1.0);
+    let fill = to_color32(clean);
     let surface = color32_to_doc(t.toolbar_bg);
-    let icon_doc = ensure_contrast(raw, surface, 3.1);
+    let icon_doc = ensure_contrast(clean, surface, 1.85);
     let icon = to_color32(icon_doc);
     let dark_fg = Color32::from_rgb(0x18, 0x1A, 0x1F);
-    let on_icon = if crate::theme::wcag_contrast(Color32::WHITE, icon)
-        >= crate::theme::wcag_contrast(dark_fg, icon)
+    let on_icon = if crate::theme::wcag_contrast(Color32::WHITE, fill)
+        >= crate::theme::wcag_contrast(dark_fg, fill)
     {
         Color32::WHITE
     } else {
         dark_fg
     };
-    let soft_alpha = if t.is_dark { 0.22 } else { 0.14 };
-    let soft_fill = crate::motion::lerp_color(t.field_bg, icon, soft_alpha);
+    let fill_ok_l = oklch_lightness(clean);
+    let soft_alpha = if t.is_dark {
+        0.22
+    } else {
+        let pastel_boost = ((fill_ok_l - 0.68) / 0.27).clamp(0.0, 1.0);
+        0.14 + 0.28 * pastel_boost
+    };
+    let soft_fill = crate::motion::lerp_color(t.field_bg, fill, soft_alpha);
     let soft_doc = color32_to_doc(soft_fill);
-    let text_doc = ensure_contrast(raw, soft_doc, 4.5);
+    let text_doc = ensure_contrast(clean, soft_doc, 4.5);
     FolderVisualColors {
+        fill,
         icon,
         on_icon,
-        emoji_on_icon: crate::icons::same_hue_contrast_fg(icon),
+        emoji_on_icon: crate::icons::same_hue_contrast_fg(fill),
         soft_fill,
         selected_text: to_color32(text_doc),
     }
@@ -3266,15 +3261,15 @@ pub(crate) fn paint_folder_card_artwork(
             svg_rect.left() + svg_rect.width() * 0.5,
             svg_rect.top() + svg_rect.height() * 0.605,
         );
-        let visual_size = (svg_rect.height() * 0.27).clamp(16.0, 44.0);
+        let visual_size = (svg_rect.height() * 0.27).clamp(10.0, 44.0);
         paint_folder_icon(ui, center, visual_size, icon, fg);
     }
 }
 
-/// Returns the tint passed to `Icon::FolderCard`: the contrast-safe custom folder color,
+/// Returns the tint passed to `Icon::FolderCard`: the faithful user-chosen custom folder color,
 /// or the active theme accent (`Light`, `Dark`, or Infinite Theme) when uncolored.
 pub(crate) fn folder_card_tint(custom: Option<Color>, t: &Tokens) -> Option<Color32> {
-    Some(folder_visual_colors(custom, t).icon)
+    Some(folder_visual_colors(custom, t).fill)
 }
 
 /// Lays out folder cards (plus an optional dashed New Folder card) in the library grid.
@@ -3704,9 +3699,9 @@ fn draw_folder_list_row(
             Vec2::splat(34.0),
         );
         let badge_fill = if node.icon.is_some() {
-            vis.icon
+            vis.fill
         } else if has_color {
-            crate::motion::lerp_color(vis.soft_fill, vis.icon.gamma_multiply(0.24), active_t)
+            crate::motion::lerp_color(vis.soft_fill, vis.fill, active_t * 0.22)
         } else {
             crate::motion::lerp_color(
                 if t.is_dark {
@@ -3719,6 +3714,14 @@ fn draw_folder_list_row(
             )
         };
         p.rect_filled(badge_rect, CornerRadius::same(8), badge_fill);
+        if node.icon.is_some() && has_color {
+            p.rect_stroke(
+                badge_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, vis.icon.gamma_multiply(0.45)),
+                StrokeKind::Inside,
+            );
+        }
         if let Some(icon) = node.icon.as_deref() {
             paint_folder_icon(ui, badge_rect.center(), 18.0, icon, vis.emoji_on_icon);
         } else {
@@ -3734,7 +3737,7 @@ fn draw_folder_list_row(
                 pos2(more_rect.left() - 8.0 - 25.0, rect.center().y),
                 Vec2::new(50.0, 26.0),
             );
-            let pill_fill = crate::motion::lerp_color(vis.soft_fill, vis.icon, active_t);
+            let pill_fill = crate::motion::lerp_color(vis.soft_fill, vis.fill, active_t);
             let pill_fg = crate::motion::lerp_color(vis.selected_text, vis.on_icon, active_t);
             p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
             let open_g = p.layout_no_wrap("Open".to_string(), FontId::proportional(11.5), pill_fg);
@@ -4841,9 +4844,10 @@ mod tests {
             // Default uncolored folders always tint with the exact active theme accent.
             assert_eq!(folder_card_tint(None, &t), Some(t.accent));
 
-            // Custom folder color resolves to its theme-safe contrast icon color.
+            // Custom folder color resolves to the faithful user color, not a theme-darkened tint.
             let custom_vis = folder_visual_colors(Some(green), &t);
-            assert_eq!(folder_card_tint(Some(green), &t), Some(custom_vis.icon));
+            assert_eq!(custom_vis.fill, to_color32(green));
+            assert_eq!(folder_card_tint(Some(green), &t), Some(custom_vis.fill));
 
             // Infinite Theme accent tints default uncolored folders to harmonize with the theme.
             let inf_t = Tokens::for_theme_with_infinite(
@@ -4856,6 +4860,81 @@ mod tests {
                 },
             );
             assert_eq!(folder_card_tint(None, &inf_t), Some(inf_t.accent));
+        }
+    }
+
+    #[test]
+    fn pastel_folder_colors_stay_faithful_and_legible_across_themes() {
+        let light = Tokens::light();
+        let dark = Tokens::dark();
+        let inf_light = Tokens::for_theme_with_infinite(
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#7C3AED").unwrap()),
+                tint_intensity: 100.0,
+                ..papercraft_doc::InfiniteThemeConfig::default()
+            },
+        );
+        let swatches = [
+            "#FBCFE8", "#A7F3D0", "#FEF08A", "#BAE6FD", "#DDD6FE", "#FED7AA", "#FCE7F3", "#FFFFFF",
+        ];
+        for hex in swatches {
+            let c = Color::from_hex(hex).unwrap();
+            let c32 = to_color32(c);
+            for (label, t) in [
+                ("light", &light),
+                ("dark", &dark),
+                ("infinite-light", &inf_light),
+            ] {
+                let vis = folder_visual_colors(Some(c), t);
+                assert_eq!(
+                    vis.fill, c32,
+                    "{label} {hex}: vis.fill should keep exact user color"
+                );
+                assert_eq!(
+                    folder_card_tint(Some(c), t),
+                    Some(c32),
+                    "{label} {hex}: folder_card_tint should keep exact user color"
+                );
+                let icon_cr = crate::theme::wcag_contrast(vis.icon, t.toolbar_bg);
+                assert!(
+                    icon_cr >= 1.85,
+                    "{label} {hex}: vis.icon contrast {icon_cr:.2} < 1.85 against {:?}",
+                    t.toolbar_bg
+                );
+                if !t.is_dark {
+                    let icon_ok_l = papercraft_color::oklch_lightness(color32_to_doc(vis.icon));
+                    assert!(
+                        icon_ok_l >= 0.70,
+                        "{label} {hex}: vis.icon OKLCH lightness {icon_ok_l:.3} darkened below 0.70"
+                    );
+                }
+                let text_cr = crate::theme::wcag_contrast(vis.selected_text, vis.soft_fill);
+                assert!(
+                    text_cr >= 4.5,
+                    "{label} {hex}: selected_text contrast {text_cr:.2} < 4.5 against soft_fill"
+                );
+                let on_icon_cr = crate::theme::wcag_contrast(vis.on_icon, vis.fill);
+                assert!(
+                    on_icon_cr >= 4.5,
+                    "{label} {hex}: on_icon contrast {on_icon_cr:.2} < 4.5 against fill"
+                );
+                let emoji_cr = crate::theme::wcag_contrast(vis.emoji_on_icon, vis.fill);
+                assert!(
+                    emoji_cr >= 3.5,
+                    "{label} {hex}: emoji_on_icon contrast {emoji_cr:.2} < 3.5 against fill"
+                );
+            }
+        }
+
+        for &(name, hex) in FOLDER_COLOR_PRESETS {
+            let c = Color::from_hex(hex).unwrap();
+            let vis = folder_visual_colors(Some(c), &light);
+            assert_eq!(
+                vis.icon, vis.fill,
+                "preset {name} ({hex}) should pass through unchanged on Light theme"
+            );
         }
     }
 

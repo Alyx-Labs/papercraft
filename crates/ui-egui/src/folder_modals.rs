@@ -1282,18 +1282,69 @@ fn draw_folder_preview_card(
     path: &str,
     summary: &str,
     color: Option<Color>,
+    icon: Option<&str>,
     show_color_pill: bool,
     t: &Tokens,
 ) {
-    draw_color_preview_card(
-        ui,
-        Icon::Folder,
-        folder_leaf(path),
-        &format!("Library / {}  •  {summary}", display_folder_path(path)),
-        color,
-        show_color_pill,
-        t,
-    );
+    let vis = folder_visual_colors(color, t);
+    let title = folder_leaf(path);
+    let subtitle = format!("Library / {}  •  {summary}", display_folder_path(path));
+    egui::Frame::NONE
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(42.0, 36.0), Sense::hover());
+                if ui.is_rect_visible(slot_rect) {
+                    let svg_h = 34.0;
+                    let svg_w = svg_h * crate::icons::FOLDER_CARD_SVG_ASPECT;
+                    let svg_rect =
+                        Rect::from_center_size(slot_rect.center(), Vec2::new(svg_w, svg_h));
+                    crate::library_folders::paint_folder_card_artwork(
+                        ui, svg_rect, color, icon, 1.0, t,
+                    );
+                }
+                let middle_w =
+                    (ui.available_width() - if show_color_pill { 84.0 } else { 0.0 }).max(48.0);
+                ui.vertical(|ui| {
+                    ui.set_width(middle_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(14.0).strong().color(t.text))
+                            .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(&subtitle).size(11.0).color(t.text_muted))
+                            .wrap(),
+                    );
+                });
+                if show_color_pill {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = color.map_or_else(|| "Default".to_string(), Color::to_hex);
+                        let pill_fg = if color.is_some() {
+                            vis.selected_text
+                        } else {
+                            t.text_muted
+                        };
+                        let pill_fill = if color.is_some() {
+                            vis.soft_fill
+                        } else {
+                            t.field_bg
+                        };
+                        egui::Frame::NONE
+                            .fill(pill_fill)
+                            .stroke(Stroke::new(1.0, t.border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(label).size(11.5).color(pill_fg));
+                            });
+                    });
+                }
+            });
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -1323,6 +1374,7 @@ pub(crate) fn render_folder_color_body(
         &node.path,
         &node.summary(),
         app.view.folder_dialog_color,
+        node.icon.as_deref(),
         true,
         t,
     );
@@ -1473,7 +1525,15 @@ pub(crate) fn render_delete_folder_body(
         display_folder_path(parent)
     };
 
-    draw_folder_preview_card(ui, &node.path, &node.summary(), node.color, false, t);
+    draw_folder_preview_card(
+        ui,
+        &node.path,
+        &node.summary(),
+        node.color,
+        node.icon.as_deref(),
+        false,
+        t,
+    );
     ui.add_space(10.0);
 
     let notebooks_line = if node.total_notebooks == 0 {
