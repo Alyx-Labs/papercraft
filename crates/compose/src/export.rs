@@ -732,14 +732,16 @@ fn export_approx_char_w_for(
     font_family: Option<&str>,
     size: f32,
 ) -> f32 {
-    if let Some(sys_font) = crate::fonts::resolve_fontdue_font(font_family, false, false) {
-        let glyph_ch = if ch == '\t' { ' ' } else { ch };
+    let glyph_ch = if ch == '\t' { ' ' } else { ch };
+    if let Some(sys_font) = crate::fonts::resolve_fontdue_font(font_family, false, false)
+        && sys_font.has_glyph(glyph_ch)
+    {
         let adv = sys_font.metrics(glyph_ch, size).advance_width;
         if adv.is_finite() && adv > 0.0 {
             return if ch == '\t' { adv * 4.0 } else { adv };
         }
     }
-    if font == papercraft_doc::TextFont::Monospace && font_family.is_none() {
+    if font == papercraft_doc::TextFont::Monospace {
         size * 0.62
     } else if ch == ' ' {
         size * 0.28

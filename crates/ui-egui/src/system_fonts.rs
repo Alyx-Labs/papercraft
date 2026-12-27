@@ -403,6 +403,67 @@ fn paint_cropped_preview_texture(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+fn truncate_preview_label(
+    painter: &egui::Painter,
+    label: &str,
+    font: &FontId,
+    max_w: f32,
+) -> String {
+    let full = painter.layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    if full.size().x <= max_w {
+        return label.to_owned();
+    }
+    let ellipsis = "…";
+    let chars: Vec<char> = label.chars().collect();
+    let mut lo = 1usize;
+    let mut hi = chars.len();
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let mut candidate: String = chars.iter().take(mid).collect();
+        candidate.push_str(ellipsis);
+        let w = painter
+            .layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        if w <= max_w {
+            best = mid;
+            lo = mid.saturating_add(1);
+        } else {
+            let Some(next_hi) = mid.checked_sub(1) else {
+                break;
+            };
+            hi = next_hi;
+        }
+    }
+    if best == 0 {
+        ellipsis.to_owned()
+    } else {
+        let mut out: String = chars.iter().take(best).collect();
+        out.push_str(ellipsis);
+        out
+    }
+}
+
+fn paint_fallback_preview_label(
+    painter: &egui::Painter,
+    family: &str,
+    rect: Rect,
+    font_size: f32,
+    fg: Color32,
+) {
+    let clipped = painter.with_clip_rect(rect);
+    let font = FontId::proportional(font_size);
+    let text = truncate_preview_label(&clipped, family, &font, rect.width().max(0.0));
+    clipped.text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        fg,
+    );
+}
+
 impl FontPreviewCache {
     #[cfg(not(target_arch = "wasm32"))]
     fn sync_pass(&mut self, pass_nr: u64) {
@@ -497,14 +558,7 @@ impl FontPreviewCache {
     ) {
         #[cfg(target_arch = "wasm32")]
         {
-            let clipped = ui.painter().with_clip_rect(rect);
-            clipped.text(
-                rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                family,
-                FontId::proportional(font_size),
-                fg,
-            );
+            paint_fallback_preview_label(ui.painter(), family, rect, font_size, fg);
             return;
         }
 
@@ -542,14 +596,7 @@ impl FontPreviewCache {
                 });
             }
 
-            let clipped = ui.painter().with_clip_rect(rect);
-            clipped.text(
-                rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                family,
-                FontId::proportional(font_size),
-                fg,
-            );
+            paint_fallback_preview_label(ui.painter(), family, rect, font_size, fg);
         }
     }
 }
@@ -1271,6 +1318,58 @@ mod tests {
             height_px: 30,
             font_size_dpx: 145,
         }));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn missing_preview_falls_back_to_ellipsis_label_without_requeueing() {
+        let ctx = egui::Context::default();
+        let mut cache = FontPreviewCache::default();
+        let family = "Noto Sans Egyptian Hieroglyphs";
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(92.0, 30.0));
+        let key = PreviewCacheKey {
+            family_lower: family.to_ascii_lowercase(),
+            height_px: 30,
+            font_size_dpx: 145,
+        };
+        cache.insert_entry_for_test(key, None);
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                pos2(0.0, 0.0),
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(1.0);
+        let out = ctx.run_ui(raw, |ui| {
+            cache.paint_font_preview_row_label(ui, family, rect, Color32::WHITE, 14.5);
+        });
+        let painted_text = out.shapes.iter().find_map(|cs| {
+            if let egui::Shape::Text(ts) = &cs.shape {
+                Some(ts.galley.job.text.clone())
+            } else {
+                None
+            }
+        });
+        out.drop_without_applying_deltas();
+
+        let label = painted_text.expect("fallback label should be painted");
+        assert!(
+            label.ends_with('…'),
+            "expected ellipsis truncation on narrow rect, got `{label}`"
+        );
+        assert!(
+            label.starts_with("Noto"),
+            "expected readable prefix in fallback label, got `{label}`"
+        );
+        assert!(
+            cache.take_frame_requests().is_empty(),
+            "cached None preview entry must not re-enqueue a worker request"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

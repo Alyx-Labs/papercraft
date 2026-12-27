@@ -144,15 +144,46 @@ fn blend_rasterized_glyph(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RunGlyphFont<'a> {
+    pub primary: &'a fontdue::Font,
+    pub fallback: &'a fontdue::Font,
+    pub is_system: bool,
+}
+
+impl<'a> RunGlyphFont<'a> {
+    pub(crate) fn new(
+        primary: &'a fontdue::Font,
+        fallback: &'a fontdue::Font,
+        is_system: bool,
+    ) -> Self {
+        Self {
+            primary,
+            fallback,
+            is_system,
+        }
+    }
+
+    pub(crate) fn resolve_char(self, ch: char) -> (&'a fontdue::Font, bool) {
+        if self.is_system && !self.primary.has_glyph(ch) {
+            (self.fallback, true)
+        } else {
+            (self.primary, false)
+        }
+    }
+}
+
 pub(crate) fn char_advance_width(
-    font: &fontdue::Font,
+    glyph_font: RunGlyphFont<'_>,
     ch: char,
     item: &TextItem,
     font_kind: papercraft_doc::TextFont,
-    font_family: Option<&str>,
     size: f32,
 ) -> f32 {
-    let base = if font_family.is_none() && font_kind == papercraft_doc::TextFont::Monospace {
+    let (font, used_fallback) = glyph_font.resolve_char(ch);
+    let base = if (!glyph_font.is_system || used_fallback)
+        && font_kind == papercraft_doc::TextFont::Monospace
+    {
         size * 0.62
     } else {
         font.metrics(ch, size).advance_width
@@ -252,9 +283,8 @@ fn fill_polygon_scanline(surface: &mut Surface, poly: &[Point], color: papercraf
 
 fn measure_run_width(
     item: &TextItem,
-    rfont: &fontdue::Font,
+    glyph_font: RunGlyphFont<'_>,
     font_kind: papercraft_doc::TextFont,
-    font_family: Option<&str>,
     size: f32,
     text: &str,
 ) -> f64 {
@@ -262,7 +292,7 @@ fn measure_run_width(
     for ch in text.chars() {
         let repeats = if ch == '\t' { 4 } else { 1 };
         let glyph_ch = if ch == '\t' { ' ' } else { ch };
-        let adv = char_advance_width(rfont, glyph_ch, item, font_kind, font_family, size);
+        let adv = char_advance_width(glyph_font, glyph_ch, item, font_kind, size);
         w += f64::from(repeats) * f64::from(adv);
     }
     w
@@ -377,10 +407,10 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
         |ch, ch_font, ch_family, ch_size| {
             let sys_font = fonts::resolve_fontdue_font(ch_family, false, false);
             let rfont = sys_font.as_deref().unwrap_or(base_font);
-            let eff_family = if sys_font.is_some() { ch_family } else { None };
+            let glyph_font = RunGlyphFont::new(rfont, base_font, sys_font.is_some());
             let gch = if ch == '\t' { ' ' } else { ch };
             let mult = if ch == '\t' { 4.0 } else { 1.0 };
-            char_advance_width(rfont, gch, &clean, ch_font, eff_family, ch_size) * mult
+            char_advance_width(glyph_font, gch, &clean, ch_font, ch_size) * mult
         },
     );
     let gutter_w = f64::from((size * 1.15).max(14.0));
@@ -403,13 +433,11 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
                 let (run_font, run_family) =
                     fonts::resolve_run_font(&clean, run.font, run.font_family.as_deref());
                 let sys_font = fonts::resolve_fontdue_font(run_family, run.bold, run.italic);
-                let rfont = sys_font
-                    .as_deref()
-                    .or_else(|| text_font_variant(run.bold, run.italic))
-                    .unwrap_or(base_font);
-                let eff_family = if sys_font.is_some() { run_family } else { None };
+                let fallback_font = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+                let rfont = sys_font.as_deref().unwrap_or(fallback_font);
+                let glyph_font = RunGlyphFont::new(rfont, fallback_font, sys_font.is_some());
                 let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
-                measure_run_width(&clean, rfont, run_font, eff_family, run_size, &run.text)
+                measure_run_width(&clean, glyph_font, run_font, run_size, &run.text)
             })
             .sum();
         max_w = max_w.max(indent_w + line_w);
@@ -566,11 +594,11 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
         |ch, ch_font, ch_family, ch_size| {
             let sys_font = fonts::resolve_fontdue_font(ch_family, false, false);
             let rfont = sys_font.as_deref().unwrap_or(base_font);
-            let eff_family = if sys_font.is_some() { ch_family } else { None };
+            let glyph_font = RunGlyphFont::new(rfont, base_font, sys_font.is_some());
             if ch == '\t' {
-                char_advance_width(rfont, ' ', &item, ch_font, eff_family, ch_size) * 4.0
+                char_advance_width(glyph_font, ' ', &item, ch_font, ch_size) * 4.0
             } else {
-                char_advance_width(rfont, ch, &item, ch_font, eff_family, ch_size)
+                char_advance_width(glyph_font, ch, &item, ch_font, ch_size)
             }
         },
     );
@@ -641,13 +669,11 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 let (run_font, run_family) =
                     fonts::resolve_run_font(&item, run.font, run.font_family.as_deref());
                 let sys_font = fonts::resolve_fontdue_font(run_family, run.bold, run.italic);
-                let rfont = sys_font
-                    .as_deref()
-                    .or_else(|| text_font_variant(run.bold, run.italic))
-                    .unwrap_or(base_font);
-                let eff_family = if sys_font.is_some() { run_family } else { None };
+                let fallback_font = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+                let rfont = sys_font.as_deref().unwrap_or(fallback_font);
+                let glyph_font = RunGlyphFont::new(rfont, fallback_font, sys_font.is_some());
                 let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
-                measure_run_width(&item, rfont, run_font, eff_family, run_size, &run.text)
+                measure_run_width(&item, glyph_font, run_font, run_size, &run.text)
             })
             .sum();
         let align_offset = match item.alignment {
@@ -671,11 +697,9 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
             let (run_font, run_family) =
                 fonts::resolve_run_font(&item, run.font, run.font_family.as_deref());
             let sys_font = fonts::resolve_fontdue_font(run_family, run.bold, run.italic);
-            let rfont = sys_font
-                .as_deref()
-                .or_else(|| text_font_variant(run.bold, run.italic))
-                .unwrap_or(base_font);
-            let eff_family = if sys_font.is_some() { run_family } else { None };
+            let fallback_font = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+            let rfont = sys_font.as_deref().unwrap_or(fallback_font);
+            let run_glyph_font = RunGlyphFont::new(rfont, fallback_font, sys_font.is_some());
             let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
             let run_color = run.color.map_or(color, |c| c.sanitized());
             let run_ctx = TextGlyphContext {
@@ -683,7 +707,7 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 ..glyph_ctx
             };
             let run_start_x = pen_x;
-            let run_w = measure_run_width(&item, rfont, run_font, eff_family, run_size, &run.text);
+            let run_w = measure_run_width(&item, run_glyph_font, run_font, run_size, &run.text);
             if let Some(hl) = run.highlight {
                 fill_local_rect_rotated(
                     surface,
@@ -701,9 +725,10 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
             for ch in run.text.chars() {
                 let repeats = if ch == '\t' { 4 } else { 1 };
                 let glyph_ch = if ch == '\t' { ' ' } else { ch };
+                let (char_font, used_fallback) = run_glyph_font.resolve_char(glyph_ch);
                 for _ in 0..repeats {
-                    let (metrics, bitmap) = rfont.rasterize(glyph_ch, run_size);
-                    let advance = if eff_family.is_none()
+                    let (metrics, bitmap) = char_font.rasterize(glyph_ch, run_size);
+                    let advance = if (!run_glyph_font.is_system || used_fallback)
                         && run_font == papercraft_doc::TextFont::Monospace
                     {
                         run_size * 0.62
@@ -776,15 +801,9 @@ fn draw_mixed_text_run(
     cos: f64,
 ) {
     let sys_font = fonts::resolve_fontdue_font(run.font_family.as_deref(), run.bold, run.italic);
-    let rfont = sys_font
-        .as_deref()
-        .or_else(|| text_font_variant(run.bold, run.italic))
-        .unwrap_or(base_font);
-    let eff_family = if sys_font.is_some() {
-        run.font_family.as_deref()
-    } else {
-        None
-    };
+    let fallback_font = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+    let rfont = sys_font.as_deref().unwrap_or(fallback_font);
+    let run_glyph_font = RunGlyphFont::new(rfont, fallback_font, sys_font.is_some());
     let run_color = run.color.sanitized();
     let run_ctx = TextGlyphContext {
         origin_x: item.x,
@@ -813,9 +832,11 @@ fn draw_mixed_text_run(
     for ch in run.text.chars() {
         let repeats = if ch == '\t' { 4 } else { 1 };
         let glyph_ch = if ch == '\t' { ' ' } else { ch };
+        let (char_font, used_fallback) = run_glyph_font.resolve_char(glyph_ch);
         for _ in 0..repeats {
-            let (metrics, bitmap) = rfont.rasterize(glyph_ch, run_size);
-            let advance = if eff_family.is_none() && run.font == papercraft_doc::TextFont::Monospace
+            let (metrics, bitmap) = char_font.rasterize(glyph_ch, run_size);
+            let advance = if (!run_glyph_font.is_system || used_fallback)
+                && run.font == papercraft_doc::TextFont::Monospace
             {
                 run_size * 0.62
             } else {

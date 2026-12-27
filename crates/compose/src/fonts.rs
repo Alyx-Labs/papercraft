@@ -1,7 +1,7 @@
 //! Shared font database, safe OS system font discovery, bounded loading caches,
 //! and crisp alpha preview rasterization for PaperCraft text rendering and export.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -546,48 +546,99 @@ fn apply_right_edge_fade(alpha: &mut [u8], out_w: u32, height: u32) {
     }
 }
 
-/// Rasterizes a tight single-line grayscale alpha bitmap preview of `text` using the
-/// installed system font `family`, suitable for tinting to any theme foreground color.
-///
-/// Returns `Some((width_px, height_px, alpha))` or `None` when the font is unavailable,
-/// hostile/empty, or produces zero visible coverage.
-#[must_use]
-pub fn rasterize_font_preview_alpha(
-    family: &str,
-    text: &str,
-    font_size_px: f32,
-    max_width_px: u32,
-    height_px: u32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    if !font_size_px.is_finite() {
-        return None;
-    }
-    let clean_text: String = text
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(MAX_PREVIEW_CHARS)
-        .collect();
-    if clean_text.trim().is_empty() {
-        return None;
-    }
-    let size = font_size_px.clamp(8.0, 96.0);
-    let max_w = max_width_px.clamp(16, 1024);
-    let height = height_px.clamp(12, 128);
-    let clean_family = sanitize_font_family_name(family)?;
-    let font = match peek_cached_fontdue_font(&clean_family, false, false) {
-        Some(Some(cached)) => cached,
-        Some(None) => return None,
-        None => {
-            let face = load_system_font_face(&clean_family, false, false)?;
-            let settings = fontdue::FontSettings {
-                collection_index: face.face_index,
-                scale: size,
-                ..fontdue::FontSettings::default()
-            };
-            Arc::new(fontdue::Font::from_bytes(face.bytes.as_slice(), settings).ok()?)
-        }
-    };
+fn preview_font_covers_text(font: &fontdue::Font, clean_text: &str) -> bool {
+    let fallback = crate::text_font();
+    let mut supported_non_ws = 0usize;
+    let mut distinct_alnum_chars = HashSet::new();
+    let mut distinct_alnum_glyphs = HashSet::new();
 
+    for ch in clean_text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let glyph_idx = font.lookup_glyph_index(ch);
+        if ch.is_alphanumeric() {
+            if glyph_idx == 0 {
+                return false;
+            }
+            supported_non_ws += 1;
+            distinct_alnum_chars.insert(ch.to_lowercase().next().unwrap_or(ch));
+            distinct_alnum_glyphs.insert(glyph_idx);
+        } else if glyph_idx != 0 {
+            supported_non_ws += 1;
+        } else if fallback.is_some_and(|fb| fb.has_glyph(ch)) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+
+    if supported_non_ws == 0 {
+        return false;
+    }
+    if distinct_alnum_chars.len() >= 2 && distinct_alnum_glyphs.len() < 2 {
+        return false;
+    }
+    true
+}
+
+fn preview_whitespace_advance(
+    font: &fontdue::Font,
+    fallback: Option<&fontdue::Font>,
+    ch: char,
+    size: f32,
+) -> f32 {
+    let raw = if font.has_glyph(ch) {
+        font.metrics(ch, size).advance_width
+    } else if let Some(fb) = fallback
+        && fb.has_glyph(ch)
+    {
+        fb.metrics(ch, size).advance_width
+    } else {
+        size * 0.28
+    };
+    if raw.is_finite() { raw.max(0.0) } else { 0.0 }
+}
+
+fn rasterize_preview_char(
+    font: &fontdue::Font,
+    fallback: Option<&fontdue::Font>,
+    ch: char,
+    size: f32,
+) -> Option<(fontdue::Metrics, Vec<u8>)> {
+    let raster_font = if font.has_glyph(ch) {
+        font
+    } else if let Some(fb) = fallback
+        && fb.has_glyph(ch)
+    {
+        fb
+    } else {
+        return None;
+    };
+    let (metrics, bitmap) = raster_font.rasterize(ch, size);
+    if ch.is_alphanumeric()
+        && (metrics.width == 0 || metrics.height == 0 || !bitmap.iter().any(|&v| v > 0))
+    {
+        return None;
+    }
+    Some((metrics, bitmap))
+}
+
+struct PreviewLayoutBounds {
+    glyphs: Vec<PreviewGlyph>,
+    max_right: f32,
+    min_y: f32,
+    max_y: f32,
+    clipped: bool,
+}
+
+fn layout_preview_glyphs(
+    font: &fontdue::Font,
+    clean_text: &str,
+    size: f32,
+    max_w: u32,
+) -> Option<PreviewLayoutBounds> {
+    let fallback_font = crate::text_font();
     let mut glyphs = Vec::new();
     let mut pen_x = 0.0_f32;
     let mut max_right = 0.0_f32;
@@ -596,7 +647,17 @@ pub fn rasterize_font_preview_alpha(
     let mut clipped = false;
 
     for ch in clean_text.chars() {
-        let (metrics, bitmap) = font.rasterize(ch, size);
+        if ch.is_whitespace() {
+            let adv = preview_whitespace_advance(font, fallback_font, ch, size);
+            pen_x += adv;
+            max_right = max_right.max(pen_x);
+            if pen_x > max_w as f32 + size {
+                clipped = true;
+                break;
+            }
+            continue;
+        }
+        let (metrics, bitmap) = rasterize_preview_char(font, fallback_font, ch, size)?;
         let adv = if metrics.advance_width.is_finite() {
             metrics.advance_width.max(0.0)
         } else {
@@ -624,25 +685,91 @@ pub fn rasterize_font_preview_alpha(
     if max_right > max_w as f32 {
         clipped = true;
     }
-    let out_w = (max_right.ceil() as i64).clamp(1, i64::from(max_w)) as u32;
+    Some(PreviewLayoutBounds {
+        glyphs,
+        max_right,
+        min_y,
+        max_y,
+        clipped,
+    })
+}
+
+pub(crate) fn rasterize_font_preview_with_font(
+    font: &fontdue::Font,
+    text: &str,
+    font_size_px: f32,
+    max_width_px: u32,
+    height_px: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if !font_size_px.is_finite() {
+        return None;
+    }
+    let clean_text: String = text
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_PREVIEW_CHARS)
+        .collect();
+    if clean_text.trim().is_empty() || !preview_font_covers_text(font, &clean_text) {
+        return None;
+    }
+    let size = font_size_px.clamp(8.0, 96.0);
+    let max_w = max_width_px.clamp(16, 1024);
+    let height = height_px.clamp(12, 128);
+    let layout = layout_preview_glyphs(font, &clean_text, size, max_w)?;
+
+    let out_w = (layout.max_right.ceil() as i64).clamp(1, i64::from(max_w)) as u32;
     let baseline = if let Some(lm) = font.horizontal_line_metrics(size)
         && lm.ascent.is_finite()
         && lm.descent.is_finite()
     {
         let span = (lm.ascent - lm.descent).max(1.0);
         (height as f32 - span) * 0.5 + lm.ascent
-    } else if min_y.is_finite() && max_y.is_finite() {
-        let ink_h = (max_y - min_y).max(1.0);
-        (height as f32 - ink_h) * 0.5 + max_y
+    } else if layout.min_y.is_finite() && layout.max_y.is_finite() {
+        let ink_h = (layout.max_y - layout.min_y).max(1.0);
+        (height as f32 - ink_h) * 0.5 + layout.max_y
     } else {
         height as f32 * 0.72
     };
 
-    let mut alpha = blit_preview_glyphs(&glyphs, out_w, height, baseline)?;
-    if clipped {
+    let mut alpha = blit_preview_glyphs(&layout.glyphs, out_w, height, baseline)?;
+    if layout.clipped {
         apply_right_edge_fade(&mut alpha, out_w, height);
     }
     Some((out_w, height, alpha))
+}
+
+/// Rasterizes a tight single-line grayscale alpha bitmap preview of `text` using the
+/// installed system font `family`, suitable for tinting to any theme foreground color.
+///
+/// Returns `Some((width_px, height_px, alpha))` or `None` when the font is unavailable,
+/// missing glyphs for `text`, hostile/empty, or produces zero visible coverage.
+#[must_use]
+pub fn rasterize_font_preview_alpha(
+    family: &str,
+    text: &str,
+    font_size_px: f32,
+    max_width_px: u32,
+    height_px: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if !font_size_px.is_finite() || text.trim().is_empty() {
+        return None;
+    }
+    let size = font_size_px.clamp(8.0, 96.0);
+    let clean_family = sanitize_font_family_name(family)?;
+    let font = match peek_cached_fontdue_font(&clean_family, false, false) {
+        Some(Some(cached)) => cached,
+        Some(None) => return None,
+        None => {
+            let face = load_system_font_face(&clean_family, false, false)?;
+            let settings = fontdue::FontSettings {
+                collection_index: face.face_index,
+                scale: size,
+                load_substitutions: false,
+            };
+            Arc::new(fontdue::Font::from_bytes(face.bytes.as_slice(), settings).ok()?)
+        }
+    };
+    rasterize_font_preview_with_font(&font, text, font_size_px, max_width_px, height_px)
 }
 
 #[cfg(test)]
@@ -659,6 +786,52 @@ mod tests {
         assert!(rasterize_font_preview_alpha("MissingFontXYZ", "Preview", 14.0, 200, 24).is_none());
         assert!(rasterize_font_preview_alpha("Arial", "   ", 14.0, 200, 24).is_none());
         assert!(rasterize_font_preview_alpha("Arial", "Hi", f32::NAN, 200, 24).is_none());
+    }
+
+    #[test]
+    fn preview_rejects_missing_alphanumeric_glyphs_instead_of_rasterizing_notdef() {
+        let roboto = crate::text_font().expect("bundled Roboto font");
+        let valid = rasterize_font_preview_with_font(roboto, "Roboto", 14.0, 240, 26)
+            .expect("Roboto must cover its own name");
+        assert!(valid.0 > 0 && valid.1 == 26);
+        assert!(valid.2.iter().any(|&a| a > 0));
+
+        assert!(
+            rasterize_font_preview_with_font(
+                roboto,
+                "\u{11AC0}\u{11AC1}\u{11AC2}\u{11AC3}",
+                14.0,
+                240,
+                26
+            )
+            .is_none(),
+            "missing script glyphs must fall back instead of rasterizing .notdef boxes"
+        );
+        assert!(
+            rasterize_font_preview_with_font(roboto, "Roboto \u{11AC0}", 14.0, 240, 26).is_none(),
+            "partial missing alphanumeric glyphs must fall back cleanly"
+        );
+        assert!(rasterize_font_preview_with_font(roboto, "   ", 14.0, 240, 26).is_none());
+        assert!(rasterize_font_preview_with_font(roboto, "\u{11AF8}", 14.0, 240, 26).is_none());
+    }
+
+    #[test]
+    fn run_glyph_font_falls_back_only_for_missing_system_glyphs() {
+        let roboto = crate::text_font().expect("bundled Roboto font");
+        let bold = crate::text_font_variant(true, false).expect("bundled Roboto Bold");
+        let sys_pair = crate::RunGlyphFont::new(roboto, bold, true);
+        let (present_font, present_fb) = sys_pair.resolve_char('A');
+        assert!(std::ptr::eq(present_font, roboto));
+        assert!(!present_fb);
+
+        let (missing_font, missing_fb) = sys_pair.resolve_char('\u{11AC0}');
+        assert!(std::ptr::eq(missing_font, bold));
+        assert!(missing_fb);
+
+        let builtin_pair = crate::RunGlyphFont::new(roboto, bold, false);
+        let (builtin_font, builtin_fb) = builtin_pair.resolve_char('\u{11AC0}');
+        assert!(std::ptr::eq(builtin_font, roboto));
+        assert!(!builtin_fb);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -678,16 +851,52 @@ mod tests {
             .expect("first listed font should load safely");
         assert!(!loaded.regular.bytes.is_empty());
 
-        // Find a font that has ASCII glyphs for preview test.
-        for info in families.iter().take(24) {
-            if let Some((w, h, alpha)) =
-                rasterize_font_preview_alpha(&info.name, &info.name, 14.0, 240, 26)
-            {
+        // Find a font that has ASCII glyphs for preview test, and verify fonts lacking
+        // alphanumeric name glyphs return None instead of .notdef boxes.
+        let mut saw_ascii_preview = false;
+        for info in families.iter().take(48) {
+            let Some(face) = load_system_font_face(&info.name, false, false) else {
+                continue;
+            };
+            let settings = fontdue::FontSettings {
+                collection_index: face.face_index,
+                load_substitutions: false,
+                ..fontdue::FontSettings::default()
+            };
+            let Ok(parsed) = fontdue::Font::from_bytes(face.bytes.as_slice(), settings) else {
+                continue;
+            };
+            let covers_name = info
+                .name
+                .chars()
+                .filter(|ch| ch.is_alphanumeric())
+                .all(|ch| parsed.has_glyph(ch));
+            let preview = rasterize_font_preview_alpha(&info.name, &info.name, 14.0, 240, 26);
+            if !covers_name {
+                assert!(
+                    preview.is_none(),
+                    "font `{}` lacks name glyphs and must not rasterize .notdef preview",
+                    info.name
+                );
+            } else if let Some((w, h, alpha)) = preview {
                 assert!(w > 0 && w <= 240);
                 assert_eq!(h, 26);
                 assert_eq!(alpha.len(), (w * h) as usize);
                 assert!(alpha.iter().any(|&a| a > 0));
-                break;
+                saw_ascii_preview = true;
+            }
+        }
+        if !saw_ascii_preview {
+            for info in families.iter().take(24) {
+                if let Some((w, h, alpha)) =
+                    rasterize_font_preview_alpha(&info.name, &info.name, 14.0, 240, 26)
+                {
+                    assert!(w > 0 && w <= 240);
+                    assert_eq!(h, 26);
+                    assert_eq!(alpha.len(), (w * h) as usize);
+                    assert!(alpha.iter().any(|&a| a > 0));
+                    break;
+                }
             }
         }
     }

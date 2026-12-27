@@ -21,7 +21,7 @@ use crate::math::{
     RenderedMathSvg, compile_math_svg_cached, validate_raw_latex_bounds,
 };
 use crate::svg::{append_embedded_svg_box, collect_svg_ids, normalize_and_validate_svg};
-use crate::{char_advance_width, text_font, text_font_variant};
+use crate::{RunGlyphFont, char_advance_width, text_font, text_font_variant};
 
 /// Maximum number of inline or display math formulas parsed inside one text block.
 pub const MAX_MIXED_MATH_SEGMENTS: usize = 64;
@@ -1053,15 +1053,9 @@ impl<'a> MixedLayoutBuilder<'a> {
             style.bold,
             style.italic,
         );
-        let rfont = sys_font
-            .as_deref()
-            .or_else(|| text_font_variant(style.bold, style.italic))
-            .unwrap_or(self.base_font);
-        let eff_family = if sys_font.is_some() {
-            style.font_family.as_deref()
-        } else {
-            None
-        };
+        let fallback_font = text_font_variant(style.bold, style.italic).unwrap_or(self.base_font);
+        let rfont = sys_font.as_deref().unwrap_or(fallback_font);
+        let glyph_font = RunGlyphFont::new(rfont, fallback_font, sys_font.is_some());
         let avail_w = self.current_avail_width();
         let mut i = 0usize;
         let bytes = slice.as_bytes();
@@ -1086,13 +1080,12 @@ impl<'a> MixedLayoutBuilder<'a> {
             self.para_had_content = true;
             if !is_ws {
                 let full_w =
-                    measure_str_width(self.item, rfont, style.font, eff_family, style.size, chunk);
+                    measure_str_width(self.item, glyph_font, style.font, style.size, chunk);
                 if full_w > avail_w && chunk.chars().count() > 1 {
                     for gch in chunk.chars() {
                         let s = gch.to_string();
-                        let gw = measure_str_width(
-                            self.item, rfont, style.font, eff_family, style.size, &s,
-                        );
+                        let gw =
+                            measure_str_width(self.item, glyph_font, style.font, style.size, &s);
                         self.pending.push(InlineAtom::Text(InlineTextToken {
                             text: s,
                             width: gw,
@@ -1103,7 +1096,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                     continue;
                 }
             }
-            let w = measure_str_width(self.item, rfont, style.font, eff_family, style.size, chunk);
+            let w = measure_str_width(self.item, glyph_font, style.font, style.size, chunk);
             self.pending.push(InlineAtom::Text(InlineTextToken {
                 text: chunk.to_string(),
                 width: w,
@@ -1473,9 +1466,8 @@ fn scale_math_box(
 
 fn measure_str_width(
     item: &TextItem,
-    rfont: &fontdue::Font,
+    glyph_font: RunGlyphFont<'_>,
     font_kind: TextFont,
-    font_family: Option<&str>,
     size: f32,
     text: &str,
 ) -> f64 {
@@ -1483,7 +1475,7 @@ fn measure_str_width(
     for ch in text.chars() {
         let repeats = if ch == '\t' { 4 } else { 1 };
         let gch = if ch == '\t' { ' ' } else { ch };
-        let adv = char_advance_width(rfont, gch, item, font_kind, font_family, size);
+        let adv = char_advance_width(glyph_font, gch, item, font_kind, size);
         w += f64::from(repeats) * f64::from(adv);
     }
     w
