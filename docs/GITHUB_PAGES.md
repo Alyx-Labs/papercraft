@@ -12,14 +12,17 @@ A 100% client-side web build of PaperCraft powered by **Rust + WebAssembly (WASM
 
 ## Automatic Deployment with GitHub Pages
 
-PaperCraft includes [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) to build `apps/papercraft-web` with Trunk and publish it automatically to **GitHub Pages** whenever web/workspace code changes on `main` (or when triggered manually via **Run workflow**).
+Production Web deploys automatically as the final `deploy_web` job of [`.github/workflows/release.yml`](../.github/workflows/release.yml) once all Desktop, Server, Android, and Web release builds pass and a public `vX.Y.Z` GitHub Release finishes publishing. This ensures `https://web.papercraft.ink/` never jumps ahead of the published `papercraft-server` protocol version.
+
+PaperCraft also keeps [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) for manual standalone Web deploys from `main` via **Actions → Deploy Web (GitHub Pages) → Run workflow** (`workflow_dispatch`).
 
 ### One-time repository setup on GitHub
 
 1. Open your repository on GitHub and go to **Settings → Pages**.
 2. Under **Build and deployment → Source**, select **GitHub Actions**.
-3. Trigger the **Deploy Web (GitHub Pages)** workflow from the **Actions** tab (or push a change to `main`).
-4. Once complete, the app will be live at **`https://web.papercraft.ink/`** (configured via [`CNAME`](../CNAME); forks without a custom domain deploy to `https://<username>.github.io/papercraft/`, and GitHub automatically displays the deployment environment under **Deployments** in the repository sidebar).
+3. Under **Settings → Environments → `github-pages` → Deployment branches and tags**, allow both branch `main` (manual deploys) and tag pattern `v*` (automatic deploys from public releases).
+4. Trigger the **Deploy Web (GitHub Pages)** workflow from the **Actions** tab for an immediate manual deploy, or publish a clean SemVer `vX.Y.Z` release.
+5. Once complete, the app will be live at **`https://web.papercraft.ink/`** (configured via [`CNAME`](../CNAME); forks without a custom domain deploy to `https://<username>.github.io/papercraft/`, and GitHub automatically displays the deployment environment under **Deployments** in the repository sidebar).
 
 > [!NOTE]
 > The workflow passes `--public-url ./` into `trunk build --release`, so asset paths resolve relatively and work on project subpaths (`/papercraft/`), custom domains (`/`), and reverse proxies without needing a rebuild when switching domains.

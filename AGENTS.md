@@ -75,7 +75,7 @@ PaperCraft is an offline-first, zero-telemetry note-taking and handwriting appli
 ## Release & Auto-Update Protocol
 
 1. **Always interview before releasing**: Before releasing, deploying, bumping versions, pushing `main`, or creating/pushing any `v*` tag, ask the user for:
-   - **Channel**: `dev` only (WIP, no deploy/release); `main` only without tag (triggers `pages.yml` Web deploy only); **Pre-release tag** (`vX.Y.Z-rc.N` or any `-*` tag, triggers `release.yml` as GitHub Pre-release without updating `latest.json`); or **Public release** (clean SemVer `vX.Y.Z`, fast-forwards `main` from `dev`, triggers `release.yml`, `SHA256SUMS.txt`, and `latest.json` auto-update; lifecycle derived automatically: `< 0.11.0` Alpha, `0.11.x..0.99.x` Beta, `>= 1.0.0` Stable).
+   - **Channel**: `dev` only (WIP, no deploy/release); `main` only without tag (CI/Android checks only; Web deploys manually via `pages.yml` `workflow_dispatch`); **Pre-release tag** (`vX.Y.Z-rc.N` or any `-*` tag, triggers `release.yml` as GitHub Pre-release without updating `latest.json` or deploying Web); or **Public release** (clean SemVer `vX.Y.Z`, fast-forwards `main` from `dev`, triggers `release.yml`, which publishes `SHA256SUMS.txt` and `latest.json` and then deploys GitHub Pages via `deploy_web` once every platform build and release publication succeeds; lifecycle derived automatically: `< 0.11.0` Alpha, `0.11.x..0.99.x` Beta, `>= 1.0.0` Stable).
    - **Target version** (patch, minor, or pre-release suffix).
    - **Execution preference** (run git/tag/push commands vs. prepare locally only).
    Never push `main` or tags without explicit confirmation.

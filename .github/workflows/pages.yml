@@ -1,17 +1,10 @@
 name: Deploy Web (GitHub Pages)
 
+# Production Web deploys automatically from `.github/workflows/release.yml`
+# (`deploy_web`) once every platform build and GitHub Release publish succeeds,
+# keeping Web and `papercraft-server` protocol versions aligned.
+# Keep this workflow available for manual Web-only deploys from `main`.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/papercraft-web/**"
-      - "apps/papercraft/assets/branding/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "CNAME"
-      - "xtask/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:

@@ -429,12 +429,12 @@ jobs:
         run: cargo install --locked trunk
       - name: Build release bundle
         working-directory: apps/papercraft-web
-        run: trunk build --release
+        run: trunk build --release --public-url ./
       - name: Package web bundle
         run: |
           mkdir -p web-pkg/licenses
           cp -r dist/* web-pkg/
-          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md apps/papercraft/assets/branding/LICENSE-brand.txt web-pkg/licenses/
+          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md THIRD-PARTY-LICENSES.md apps/papercraft/assets/branding/LICENSE-brand.txt web-pkg/licenses/
           cp crates/compose/assets/fonts/LICENSE web-pkg/licenses/Roboto-LICENSE.txt
           cp crates/ui-egui/assets/fonts/OFL.txt web-pkg/licenses/BricolageGrotesque-OFL.txt
           cp crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt web-pkg/licenses/NotoEmoji-OFL.txt
@@ -1087,3 +1087,41 @@ jobs:
             target="galaxy-store"
           fi
           gh workflow run android-store-publish.yml -f "tag=${RELEASE_TAG}" -f "target=${target}"
+
+  deploy_web:
+    name: Deploy Web (GitHub Pages)
+    needs: [resolve, publish]
+    if: needs.resolve.outputs.is_prerelease != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download release web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: papercraft-web
+          path: web-artifact
+      - name: Extract web bundle for GitHub Pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pages-dist
+          unzip -q web-artifact/papercraft-web.zip -d pages-dist
+          test -f pages-dist/index.html
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-dist
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -267,6 +267,43 @@ class PrepareReleaseTests(unittest.TestCase):
         ):
             self.assertIn(expected, ci_yml)
 
+    def test_web_deploy_is_gated_behind_public_release_publish(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        pages_yml = (repo_root / ".github" / "workflows" / "pages.yml").read_text(
+            encoding="utf-8"
+        )
+        release_yml = (repo_root / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        cut_release_yml = (
+            repo_root / ".github" / "workflows" / "cut-release.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("workflow_dispatch:", pages_yml)
+        self.assertNotIn("\n  push:", pages_yml)
+        self.assertNotIn("gh workflow run pages.yml", cut_release_yml)
+
+        self.assertIn("trunk build --release --public-url ./", release_yml)
+        self.assertIn(
+            "cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md THIRD-PARTY-LICENSES.md apps/papercraft/assets/branding/LICENSE-brand.txt web-pkg/licenses/",
+            release_yml,
+        )
+        publish_idx = release_yml.index("\n  publish:")
+        deploy_idx = release_yml.index("\n  deploy_web:")
+        self.assertGreater(deploy_idx, publish_idx)
+        self.assertNotIn("upload-pages-artifact", release_yml[:publish_idx])
+
+        deploy_block = release_yml[deploy_idx:]
+        for expected in (
+            "needs: [resolve, publish]",
+            "if: needs.resolve.outputs.is_prerelease != 'true'",
+            "actions/upload-pages-artifact@v3",
+            "actions/deploy-pages@v4",
+            "name: papercraft-web",
+            "unzip -q web-artifact/papercraft-web.zip -d pages-dist",
+        ):
+            self.assertIn(expected, deploy_block)
+
 
 if __name__ == "__main__":
     unittest.main()

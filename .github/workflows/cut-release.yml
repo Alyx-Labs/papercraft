@@ -260,13 +260,6 @@ jobs:
             echo "- **Signed annotated tag:** \`${TAG_SIGNED}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Dispatch GitHub Pages deploy for main release
-        if: inputs.target_branch == 'main' && inputs.publish_release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --ref main
-
       - name: Dispatch release pipeline for the signed tag
         if: inputs.publish_release
         shell: bash
