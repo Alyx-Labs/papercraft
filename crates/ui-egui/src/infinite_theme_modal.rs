@@ -76,6 +76,7 @@ fn dismiss_notice(app: &mut PaperCraftApp) {
 pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     if app.view.active_modal.is_none()
         && app.view.screen == crate::AppScreen::Editor
+        && !app.needs_first_access_interaction_gate()
         && app.session.should_show_infinite_theme_notice()
     {
         crate::modal::open(app, ActiveModal::InfiniteTheme);

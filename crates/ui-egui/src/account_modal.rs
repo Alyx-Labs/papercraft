@@ -8909,13 +8909,11 @@ mod tests {
         session.dismiss_welcome_banner();
         let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
 
-        assert_eq!(
-            app.view.active_modal,
-            Some(modal::ActiveModal::FirstAccessNickname)
-        );
+        assert_eq!(app.view.active_modal, None);
         assert!(app.session.needs_initial_nickname());
         assert!(!app.session.has_any_saved_accounts());
         assert!(!app.session.should_show_startup_account_picker());
+        modal::open(&mut app, modal::ActiveModal::FirstAccessNickname);
 
         let initial_text = render_modal_settled(&ctx, &mut app);
         assert!(

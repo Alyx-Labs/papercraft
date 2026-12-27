@@ -137,15 +137,14 @@ fn load_illustration_texture(
     Some(tex)
 }
 
-/// Marks the welcome banner as seen and advances to initial setup or the startup account picker.
+/// Marks the welcome banner as seen and opens the startup account picker if configured.
+/// Initial local nickname setup is deferred until the user's first workspace interaction.
 pub(crate) fn dismiss(app: &mut PaperCraftApp) {
     let _ = app
         .session
         .execute("profile.dismissWelcomeBanner", &serde_json::json!({}));
     app.flush_web_storage(true);
-    if app.session.needs_initial_nickname() && !app.session.has_any_saved_accounts() {
-        crate::modal::open(app, ActiveModal::FirstAccessNickname);
-    } else if app.session.should_show_startup_account_picker() {
+    if app.session.should_show_startup_account_picker() {
         app.view.account.profile_probe_pending = true;
         crate::modal::open(app, ActiveModal::SelectLocalAccount);
     } else {
@@ -963,10 +962,8 @@ mod tests {
 
         dismiss(&mut app);
         assert!(!app.session.should_show_welcome_banner());
-        assert_eq!(
-            app.view.active_modal,
-            Some(ActiveModal::FirstAccessNickname)
-        );
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.needs_first_access_interaction_gate());
 
         app.session
             .execute(
@@ -1120,6 +1117,86 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(!app.session.should_show_welcome_banner());
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.needs_first_access_interaction_gate());
+
+        // Let WelcomeBanner finish its exit fade-out, leaving Home visible and unobstructed.
+        for _ in 0..8 {
+            time += 0.08;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.view.motion.modal.rendered.is_none());
+
+        // Clicking an interactive Home control (`+ New`) now opens FirstAccessNickname instead.
+        let mut new_btn_rect = Rect::NOTHING;
+        time += 0.08;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        fn find_text_rect(shape: &egui::Shape, needle: &str, out: &mut Rect) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().trim() == needle => {
+                    *out = Rect::from_min_size(t.pos, t.galley.size());
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        find_text_rect(s, needle, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            find_text_rect(&cs.shape, "New", &mut new_btn_rect);
+        }
+        out.drop_without_applying_deltas();
+        assert!(new_btn_rect.is_positive(), "expected + New button on Home");
+        let target = new_btn_rect.center();
+        for pressed in [true, false] {
+            time += 0.04;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), viewport)),
+                time: Some(time),
+                predicted_dt: 0.04,
+                events: vec![
+                    egui::Event::PointerMoved(target),
+                    egui::Event::PointerButton {
+                        pos: target,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        time += 0.04;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), viewport)),
+                time: Some(time),
+                predicted_dt: 0.04,
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        out.drop_without_applying_deltas();
         assert_eq!(
             app.view.active_modal,
             Some(ActiveModal::FirstAccessNickname)

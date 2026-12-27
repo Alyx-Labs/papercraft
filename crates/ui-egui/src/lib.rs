@@ -900,6 +900,8 @@ pub struct ViewState {
     pub(crate) last_canvas_scrollbar_rects: [Option<egui::Rect>; 2],
     pub(crate) last_pages_rect: Option<egui::Rect>,
     pub(crate) last_inspector_rect: Option<egui::Rect>,
+    pub(crate) first_access_bg_widget_ids: Vec<egui::Id>,
+    pub(crate) first_access_scroll_widget_ids: Vec<egui::Id>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
     pub(crate) last_side_drawer: SideDrawerKind,
     pub safe_insets: SafeAreaInsets,
@@ -1188,6 +1190,8 @@ impl Default for ViewState {
             last_canvas_scrollbar_rects: [None, None],
             last_pages_rect: None,
             last_inspector_rect: None,
+            first_access_bg_widget_ids: Vec::new(),
+            first_access_scroll_widget_ids: Vec::new(),
             desktop_shortcut_feedback: None,
             last_side_drawer: SideDrawerKind::default(),
             safe_insets: SafeAreaInsets::ZERO,
@@ -2180,9 +2184,6 @@ impl PaperCraftApp {
         };
         let initial_modal = if session.should_show_welcome_banner() {
             Some(modal::ActiveModal::WelcomeBanner)
-        } else if session.needs_initial_nickname() && !session.has_any_saved_accounts() {
-            account.select_local_focus_pending = true;
-            Some(modal::ActiveModal::FirstAccessNickname)
         } else if session.should_show_startup_account_picker() {
             account.profile_probe_pending = true;
             Some(modal::ActiveModal::SelectLocalAccount)
@@ -4812,7 +4813,7 @@ impl PaperCraftApp {
         let _ = had_external;
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
+        if dropped.is_empty() || self.needs_first_access_interaction_gate() {
             return;
         }
         let drop_pdf_target = if self.view.screen == AppScreen::Editor {
@@ -5457,6 +5458,70 @@ impl PaperCraftApp {
         true
     }
 
+    /// Returns `true` when this device still needs an initial local nickname before creating
+    /// or mutating a workspace (no saved local profiles or remembered server accounts yet).
+    pub(crate) fn needs_first_access_interaction_gate(&self) -> bool {
+        self.session.needs_initial_nickname() && !self.session.has_any_saved_accounts()
+    }
+
+    fn evaluate_first_access_interaction_gate(&mut self, ctx: &egui::Context) -> bool {
+        if !self.needs_first_access_interaction_gate() || self.view.active_modal.is_some() {
+            return false;
+        }
+        // Keep the workspace inert while an onboarding modal (such as WelcomeBanner) finishes
+        // fading out so follow-up clicks cannot leak through or reopen FirstAccessNickname early.
+        if self.view.motion.modal.rendered.is_some() {
+            return true;
+        }
+        let (clicked_id, long_touched_id, drag_started_id) =
+            ctx.interaction_snapshot(|snap| (snap.clicked, snap.long_touched, snap.drag_started));
+        let (secondary_clicked, keyboard_activate, has_dropped_files) = ctx.input(|i| {
+            (
+                i.pointer.secondary_clicked(),
+                i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter),
+                !i.raw.dropped_files.is_empty(),
+            )
+        });
+        let focused_widget = ctx.memory(|m| m.focused());
+        let is_scroll_id = |id| self.view.first_access_scroll_widget_ids.contains(&id);
+        let is_bg_id = |id| self.view.first_access_bg_widget_ids.contains(&id);
+
+        let clicked_interactive = clicked_id.is_some_and(|id| {
+            if is_scroll_id(id) {
+                false
+            } else if is_bg_id(id) {
+                secondary_clicked
+            } else {
+                true
+            }
+        });
+        let long_touched_interactive = long_touched_id.is_some_and(|id| !is_scroll_id(id));
+        let drag_started_interactive =
+            drag_started_id.is_some_and(|id| !is_scroll_id(id) && !is_bg_id(id));
+        let keyboard_widget_activated = focused_widget.is_some() && keyboard_activate;
+
+        if clicked_interactive
+            || long_touched_interactive
+            || drag_started_interactive
+            || keyboard_widget_activated
+            || has_dropped_files
+        {
+            if keyboard_widget_activated {
+                if let Some(id) = focused_widget {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                });
+            }
+            modal::open(self, modal::ActiveModal::FirstAccessNickname);
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.view.active_modal.is_some() {
             if self.view.active_modal == Some(modal::ActiveModal::KeyboardShortcuts)
@@ -5487,6 +5552,19 @@ impl PaperCraftApp {
         // Extract shortcut actions inside `ctx.input` first so dispatching never runs while holding ContextImpl's RwLock.
         let action = ctx.input(|i| self.detect_keyboard_shortcut(i, popup_open));
         if let Some(action) = action {
+            if self.needs_first_access_interaction_gate() {
+                #[cfg(not(target_arch = "wasm32"))]
+                let allow_action = matches!(action, KeyboardShortcutAction::ToggleFullscreen);
+                #[cfg(target_arch = "wasm32")]
+                let allow_action = false;
+                if !allow_action {
+                    if self.view.motion.modal.rendered.is_none() {
+                        modal::open(self, modal::ActiveModal::FirstAccessNickname);
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
+            }
             self.execute_keyboard_shortcut(ctx, action);
         }
     }
@@ -6488,8 +6566,16 @@ impl PaperCraftApp {
         if !std::mem::take(&mut self.stylus_synced_in_raw_hook) {
             self.apply_stylus_shortcuts(&ctx);
         }
+        let mut suppress_workspace_this_frame = self.evaluate_first_access_interaction_gate(&ctx);
+        self.view.first_access_bg_widget_ids.clear();
+        self.view.first_access_scroll_widget_ids.clear();
         self.handle_shortcuts(&ctx);
-        navigation::handle_pointer_and_gesture_back(self, &ctx, &events, now_s);
+        suppress_workspace_this_frame |= self.view.active_modal
+            == Some(modal::ActiveModal::FirstAccessNickname)
+            && self.view.motion.modal.rendered.is_none();
+        if !suppress_workspace_this_frame {
+            navigation::handle_pointer_and_gesture_back(self, &ctx, &events, now_s);
+        }
         self.poll_system_back(&ctx);
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
@@ -6538,134 +6624,148 @@ impl PaperCraftApp {
         );
         let exiting_screen = self.view.motion.screen.is_exiting();
         let mut editor_tray_rect = None;
-        match self.view.motion.screen.rendered {
-            AppScreen::Home => {
-                let tab_out = tab_strip::show(self, ui);
-                self.view.last_tray_rect = None;
-                self.view.last_mobile_tool_dock_rect = None;
-                self.view.last_pages_rect = None;
-                self.view.last_inspector_rect = None;
-                self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
-                self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
-                self.view
-                    .motion
-                    .toolbar_auto_hide
-                    .last_secondary_toolbar_rect = egui::Rect::NOTHING;
-                self.view.motion.toolbar_auto_hide.last_avail_rect = egui::Rect::NOTHING;
-                self.view.motion.toolbar_auto_hide.last_edge_click_rects = [egui::Rect::NOTHING; 3];
-                self.view.motion.toolbar_auto_hide.hover_open = false;
-                self.view.motion.toolbar_auto_hide.activated_by_stylus = false;
-                self.view.motion.toolbar_auto_hide.position_menu_open = false;
-                self.view.motion.toolbar_auto_hide.tab_strip_hold = false;
-                self.view.motion.toolbar_auto_hide.pinned_by_click = false;
-                self.view.motion.toolbar_auto_hide.was_hovered_in_toolbar = false;
-                self.view.motion.toolbar_auto_hide.linger_remaining_s = 0.0;
-                self.view.motion.toolbar_auto_hide.reveal = 0.0;
-                self.view.motion.toolbar_auto_hide.last_target_visible = false;
-                self.view.motion.toolbar_auto_hide.last_step_time_s = None;
-                self.view.motion.toolbar_auto_hide.resize_settle_s = 0.0;
-                self.view.motion.fullscreen_hold.reset();
-                if self.view.motion.auto_hide_toast.as_ref().is_some_and(|t| {
-                    !matches!(t.kind, motion::StatusToastKind::PdfBatchImported { .. })
-                }) {
-                    self.view.motion.auto_hide_toast = None;
+        let workspace_rect = ui.available_rect_before_wrap();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt("papercraft_workspace_root")
+                .max_rect(workspace_rect),
+            |ui| {
+                if suppress_workspace_this_frame {
+                    ui.visuals_mut().disabled_alpha = 1.0;
+                    ui.disable();
                 }
-                home::show(self, ui);
-                tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
-                let home_rect = self
-                    .view
-                    .last_home_rect
-                    .unwrap_or_else(|| ui.available_rect_before_wrap());
-                bottom_hud::show_home(self, ui, home_rect, &tokens);
-            }
-            AppScreen::Editor => {
-                let toolbar_pos = self.session.prefs.toolbar_position;
-                let header_rect = toolbar::show_editor_chrome(self, ui, &tokens);
-                let workspace_outer_w = ui.available_rect_before_wrap().width();
-                if !toolbar_pos.is_vertical() {
-                    self.reconcile_responsive_drawers(workspace_outer_w);
-                }
-                let valid_rect = |r: egui::Rect| (r.is_finite() && r.is_positive()).then_some(r);
-                match toolbar_pos {
-                    papercraft_doc::ToolbarPosition::Top
-                    | papercraft_doc::ToolbarPosition::Bottom => {
-                        let pages_m = pages_sidebar::show_inner(self, ui);
-                        self.view.last_pages_rect = valid_rect(pages_m.panel_rect);
-                        let inspector_r = inspector::show_inner(self, ui);
-                        self.view.last_inspector_rect = valid_rect(inspector_r);
+                match self.view.motion.screen.rendered {
+                    AppScreen::Home => {
+                        let tab_out = tab_strip::show(self, ui);
+                        self.view.last_tray_rect = None;
+                        self.view.last_mobile_tool_dock_rect = None;
+                        self.view.last_pages_rect = None;
+                        self.view.last_inspector_rect = None;
+                        self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
+                        self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
+                        self.view
+                            .motion
+                            .toolbar_auto_hide
+                            .last_secondary_toolbar_rect = egui::Rect::NOTHING;
+                        self.view.motion.toolbar_auto_hide.last_avail_rect = egui::Rect::NOTHING;
+                        self.view.motion.toolbar_auto_hide.last_edge_click_rects =
+                            [egui::Rect::NOTHING; 3];
+                        self.view.motion.toolbar_auto_hide.hover_open = false;
+                        self.view.motion.toolbar_auto_hide.activated_by_stylus = false;
+                        self.view.motion.toolbar_auto_hide.position_menu_open = false;
+                        self.view.motion.toolbar_auto_hide.tab_strip_hold = false;
+                        self.view.motion.toolbar_auto_hide.pinned_by_click = false;
+                        self.view.motion.toolbar_auto_hide.was_hovered_in_toolbar = false;
+                        self.view.motion.toolbar_auto_hide.linger_remaining_s = 0.0;
+                        self.view.motion.toolbar_auto_hide.reveal = 0.0;
+                        self.view.motion.toolbar_auto_hide.last_target_visible = false;
+                        self.view.motion.toolbar_auto_hide.last_step_time_s = None;
+                        self.view.motion.toolbar_auto_hide.resize_settle_s = 0.0;
+                        self.view.motion.fullscreen_hold.reset();
+                        if self.view.motion.auto_hide_toast.as_ref().is_some_and(|t| {
+                            !matches!(t.kind, motion::StatusToastKind::PdfBatchImported { .. })
+                        }) {
+                            self.view.motion.auto_hide_toast = None;
+                        }
+                        home::show(self, ui);
+                        tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
+                        let home_rect = self
+                            .view
+                            .last_home_rect
+                            .unwrap_or_else(|| ui.available_rect_before_wrap());
+                        bottom_hud::show_home(self, ui, home_rect, &tokens);
                     }
-                    papercraft_doc::ToolbarPosition::Left => {
-                        let drawer_r = show_unified_editor_side_drawer(
-                            self,
-                            ui,
-                            icons::SidebarEdge::Left,
-                            workspace_outer_w,
-                        );
-                        match self.view.last_side_drawer {
-                            SideDrawerKind::Pages => {
-                                self.view.last_pages_rect = valid_rect(drawer_r);
-                                self.view.last_inspector_rect = None;
+                    AppScreen::Editor => {
+                        let toolbar_pos = self.session.prefs.toolbar_position;
+                        let header_rect = toolbar::show_editor_chrome(self, ui, &tokens);
+                        let workspace_outer_w = ui.available_rect_before_wrap().width();
+                        if !toolbar_pos.is_vertical() {
+                            self.reconcile_responsive_drawers(workspace_outer_w);
+                        }
+                        let valid_rect =
+                            |r: egui::Rect| (r.is_finite() && r.is_positive()).then_some(r);
+                        match toolbar_pos {
+                            papercraft_doc::ToolbarPosition::Top
+                            | papercraft_doc::ToolbarPosition::Bottom => {
+                                let pages_m = pages_sidebar::show_inner(self, ui);
+                                self.view.last_pages_rect = valid_rect(pages_m.panel_rect);
+                                let inspector_r = inspector::show_inner(self, ui);
+                                self.view.last_inspector_rect = valid_rect(inspector_r);
                             }
-                            SideDrawerKind::Settings => {
-                                self.view.last_inspector_rect = valid_rect(drawer_r);
-                                self.view.last_pages_rect = None;
+                            papercraft_doc::ToolbarPosition::Left => {
+                                let drawer_r = show_unified_editor_side_drawer(
+                                    self,
+                                    ui,
+                                    icons::SidebarEdge::Left,
+                                    workspace_outer_w,
+                                );
+                                match self.view.last_side_drawer {
+                                    SideDrawerKind::Pages => {
+                                        self.view.last_pages_rect = valid_rect(drawer_r);
+                                        self.view.last_inspector_rect = None;
+                                    }
+                                    SideDrawerKind::Settings => {
+                                        self.view.last_inspector_rect = valid_rect(drawer_r);
+                                        self.view.last_pages_rect = None;
+                                    }
+                                }
+                            }
+                            papercraft_doc::ToolbarPosition::Right => {
+                                let drawer_r = show_unified_editor_side_drawer(
+                                    self,
+                                    ui,
+                                    icons::SidebarEdge::Right,
+                                    workspace_outer_w,
+                                );
+                                match self.view.last_side_drawer {
+                                    SideDrawerKind::Pages => {
+                                        self.view.last_pages_rect = valid_rect(drawer_r);
+                                        self.view.last_inspector_rect = None;
+                                    }
+                                    SideDrawerKind::Settings => {
+                                        self.view.last_inspector_rect = valid_rect(drawer_r);
+                                        self.view.last_pages_rect = None;
+                                    }
+                                }
                             }
                         }
-                    }
-                    papercraft_doc::ToolbarPosition::Right => {
-                        let drawer_r = show_unified_editor_side_drawer(
-                            self,
+                        let canvas_rect = ui.available_rect_before_wrap();
+                        toolbar::paint_editor_header_outer_edge(
                             ui,
-                            icons::SidebarEdge::Right,
-                            workspace_outer_w,
+                            header_rect,
+                            canvas_rect,
+                            toolbar_pos,
+                            &tokens,
                         );
-                        match self.view.last_side_drawer {
-                            SideDrawerKind::Pages => {
-                                self.view.last_pages_rect = valid_rect(drawer_r);
-                                self.view.last_inspector_rect = None;
-                            }
-                            SideDrawerKind::Settings => {
-                                self.view.last_inspector_rect = valid_rect(drawer_r);
-                                self.view.last_pages_rect = None;
-                            }
+                        if let Some(dock_rect) = self.view.last_mobile_tool_dock_rect {
+                            toolbar::paint_editor_header_outer_edge(
+                                ui,
+                                dock_rect,
+                                canvas_rect,
+                                toolbar::opposite_horizontal_pos(toolbar_pos),
+                                &tokens,
+                            );
                         }
+                        toolbar::show_auto_hide_reveal_handle(self, ui, canvas_rect, &tokens);
+                        let tray_rect =
+                            toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
+                        self.view.last_tray_rect = tray_rect;
+                        editor_tray_rect = tray_rect;
+                        bottom_hud::show_editor(self, ui, canvas_rect, tray_rect, &tokens);
+                        canvas::show(self, ui);
+                        selection_popup::show(self, ui, canvas_rect, tray_rect);
+                        color_picker::show_popover(self, ui);
+                        toolbar::show_elements_popover(self, ui);
+                        toolbar::show_smoothing_popover(self, ui);
+                        font_picker::show_font_popover(self, ui);
+                        font_picker::show_font_browser_popover(self, ui);
+                        self.system_fonts.flush_preview_requests(&ctx);
+                        toolbar::show_snap_popover(self, ui);
+                        toolbar::show_overflow_popover(self, ui);
                     }
                 }
-                let canvas_rect = ui.available_rect_before_wrap();
-                toolbar::paint_editor_header_outer_edge(
-                    ui,
-                    header_rect,
-                    canvas_rect,
-                    toolbar_pos,
-                    &tokens,
-                );
-                if let Some(dock_rect) = self.view.last_mobile_tool_dock_rect {
-                    toolbar::paint_editor_header_outer_edge(
-                        ui,
-                        dock_rect,
-                        canvas_rect,
-                        toolbar::opposite_horizontal_pos(toolbar_pos),
-                        &tokens,
-                    );
-                }
-                toolbar::show_auto_hide_reveal_handle(self, ui, canvas_rect, &tokens);
-                let tray_rect =
-                    toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
-                self.view.last_tray_rect = tray_rect;
-                editor_tray_rect = tray_rect;
-                bottom_hud::show_editor(self, ui, canvas_rect, tray_rect, &tokens);
-                canvas::show(self, ui);
-                selection_popup::show(self, ui, canvas_rect, tray_rect);
-                color_picker::show_popover(self, ui);
-                toolbar::show_elements_popover(self, ui);
-                toolbar::show_smoothing_popover(self, ui);
-                font_picker::show_font_popover(self, ui);
-                font_picker::show_font_browser_popover(self, ui);
-                self.system_fonts.flush_preview_requests(&ctx);
-                toolbar::show_snap_popover(self, ui);
-                toolbar::show_overflow_popover(self, ui);
-            }
-        }
+            },
+        );
         if self.view.motion.screen.rendered != self.view.screen
             || self.view.motion.screen.is_animating()
         {
@@ -13413,6 +13513,8 @@ mod tests {
             ..PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(session, hooks);
+        assert_eq!(app.view.active_modal, None);
+        modal::open(&mut app, modal::ActiveModal::FirstAccessNickname);
         assert_eq!(
             app.view.active_modal,
             Some(modal::ActiveModal::FirstAccessNickname)
@@ -13511,7 +13613,7 @@ mod tests {
             ..PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(session, hooks);
-        app.view.active_modal = Some(modal::ActiveModal::FirstAccessNickname);
+        modal::open(&mut app, modal::ActiveModal::FirstAccessNickname);
 
         let ctx = egui::Context::default();
         let mut time_s = 0.0;
@@ -13553,6 +13655,9 @@ mod tests {
 
         // Open canvas multiline editor in the center of the page (below any floating tray and with
         // release notice dismissed) to verify tap-while-focused reopens keyboard when ime_bottom == 0.
+        let _ = app
+            .session
+            .execute("profile.completeFirstAccess", &json!({ "nickname": "Tester" }));
         let _ = app
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
@@ -13626,6 +13731,9 @@ mod tests {
             ..PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.completeFirstAccess", &json!({ "nickname": "Tester" }));
         let _ = app
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
@@ -13732,6 +13840,9 @@ mod tests {
             ..PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.completeFirstAccess", &json!({ "nickname": "Tester" }));
         let _ = app
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
@@ -14495,6 +14606,8 @@ mod tests {
         };
 
         let mut app = PaperCraftApp::new(session, hooks);
+        assert_eq!(app.view.active_modal, None);
+        modal::open(&mut app, modal::ActiveModal::FirstAccessNickname);
         assert_eq!(
             app.view.active_modal,
             Some(modal::ActiveModal::FirstAccessNickname)
@@ -16397,6 +16510,209 @@ mod tests {
         assert_ne!(
             app.session.active_tool,
             papercraft_engine::ToolKind::LaserPointer
+        );
+    }
+
+    #[test]
+    fn first_access_nickname_waits_for_home_interaction_and_suppresses_first_action() {
+        fn new_gated_app() -> PaperCraftApp {
+            let mut session = Session::open_web_cache(None);
+            session.dismiss_welcome_banner();
+            PaperCraftApp::new(session, PlatformHooks::default())
+        }
+        fn click_at(
+            app: &mut PaperCraftApp,
+            ctx: &egui::Context,
+            screen_size: egui::Vec2,
+            time_s: &mut f64,
+            pos: egui::Pos2,
+            button: egui::PointerButton,
+        ) {
+            for pressed in [true, false] {
+                let _ = step_ui_screen(
+                    app,
+                    ctx,
+                    screen_size,
+                    time_s,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let _ = step_ui_screen(app, ctx, screen_size, time_s, Vec::new());
+        }
+
+        let screen_size = egui::vec2(1280.0, 800.0);
+
+        // 1. Starts unobstructed on Home; hovering and left-clicking empty background stay open.
+        let mut app = new_gated_app();
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.needs_first_access_interaction_gate());
+        let (_, shapes) = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        let (_, _shapes2) = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.view.motion.modal.rendered.is_none());
+        let home_rect = app.view.last_home_rect.expect("home rect rendered");
+        let empty_bg = egui::pos2(home_rect.center().x, home_rect.bottom() - 48.0);
+        let _ = step_ui_screen(
+            &mut app,
+            &ctx,
+            screen_size,
+            &mut time_s,
+            vec![egui::Event::PointerMoved(empty_bg)],
+        );
+        click_at(
+            &mut app,
+            &ctx,
+            screen_size,
+            &mut time_s,
+            empty_bg,
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(app.view.active_modal, None);
+
+        // 2. Clicking Favorites opens FirstAccessNickname and suppresses the scope change.
+        let favorites_rect = find_lowest_text_rect_matching(&shapes, "Favorites");
+        click_at(
+            &mut app,
+            &ctx,
+            screen_size,
+            &mut time_s,
+            favorites_rect.center(),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(
+            app.view.active_modal,
+            Some(modal::ActiveModal::FirstAccessNickname)
+        );
+        assert_eq!(
+            library_folders::current_scope(&app),
+            library_folders::LibraryScope::All
+        );
+        assert_eq!(app.view.screen, AppScreen::Home);
+
+        // 3. Completing FirstAccessNickname clears the gate; clicking Favorites now works.
+        app.session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "Alyx" }),
+            )
+            .expect("complete first access");
+        modal::close(&mut app);
+        for _ in 0..8 {
+            let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        }
+        assert!(!app.needs_first_access_interaction_gate());
+        assert!(app.view.motion.modal.rendered.is_none());
+        let (_, settled_shapes) =
+            step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        let fav_after = find_lowest_text_rect_matching(&settled_shapes, "Favorites");
+        click_at(
+            &mut app,
+            &ctx,
+            screen_size,
+            &mut time_s,
+            fav_after.center(),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(
+            library_folders::current_scope(&app),
+            library_folders::LibraryScope::Favorites
+        );
+
+        // 4. Right-clicking empty background opens FirstAccessNickname with no context popup.
+        let mut rclick_app = new_gated_app();
+        let rclick_ctx = egui::Context::default();
+        let mut rclick_t = 0.0;
+        let _ = step_ui_screen(
+            &mut rclick_app,
+            &rclick_ctx,
+            screen_size,
+            &mut rclick_t,
+            Vec::new(),
+        );
+        let _ = step_ui_screen(
+            &mut rclick_app,
+            &rclick_ctx,
+            screen_size,
+            &mut rclick_t,
+            Vec::new(),
+        );
+        let r_home = rclick_app.view.last_home_rect.expect("home rect rendered");
+        let r_empty = egui::pos2(r_home.center().x, r_home.bottom() - 48.0);
+        click_at(
+            &mut rclick_app,
+            &rclick_ctx,
+            screen_size,
+            &mut rclick_t,
+            r_empty,
+            egui::PointerButton::Secondary,
+        );
+        assert_eq!(
+            rclick_app.view.active_modal,
+            Some(modal::ActiveModal::FirstAccessNickname)
+        );
+        assert!(!egui::Popup::is_any_open(&rclick_ctx));
+
+        // 5. Pressing Ctrl+N while gated opens FirstAccessNickname instead of NewNotebook/Notice.
+        let mut key_app = new_gated_app();
+        let key_ctx = egui::Context::default();
+        let mut key_t = 0.0;
+        let _ = step_ui_screen(&mut key_app, &key_ctx, screen_size, &mut key_t, Vec::new());
+        let _ = step_ui_screen(
+            &mut key_app,
+            &key_ctx,
+            screen_size,
+            &mut key_t,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                egui::Event::Key {
+                    key: egui::Key::N,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
+        );
+        assert_eq!(
+            key_app.view.active_modal,
+            Some(modal::ActiveModal::FirstAccessNickname)
+        );
+
+        // 6. Clicking the Home `?` shortcuts pill opens FirstAccessNickname, not KeyboardShortcuts.
+        let mut hud_app = new_gated_app();
+        let hud_ctx = egui::Context::default();
+        let mut hud_t = 0.0;
+        let _ = step_ui_screen(&mut hud_app, &hud_ctx, screen_size, &mut hud_t, Vec::new());
+        let _ = step_ui_screen(&mut hud_app, &hud_ctx, screen_size, &mut hud_t, Vec::new());
+        let h_home = hud_app.view.last_home_rect.expect("home rect rendered");
+        let help_pos = egui::pos2(
+            h_home.right() - bottom_hud::HUD_MARGIN_X - bottom_hud::HELP_PILL_SIZE_DESKTOP * 0.5,
+            h_home.bottom()
+                - bottom_hud::HUD_MARGIN_BOTTOM
+                - bottom_hud::HELP_PILL_SIZE_DESKTOP * 0.5,
+        );
+        click_at(
+            &mut hud_app,
+            &hud_ctx,
+            screen_size,
+            &mut hud_t,
+            help_pos,
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(
+            hud_app.view.active_modal,
+            Some(modal::ActiveModal::FirstAccessNickname)
         );
     }
 }

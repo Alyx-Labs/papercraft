@@ -150,7 +150,8 @@ pub(crate) fn show_home(
         workspace_rect.right() - HUD_MARGIN_X - size.x,
         workspace_rect.bottom() - HUD_MARGIN_BOTTOM - size.y,
     );
-    let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+    let interactive =
+        ui.is_enabled() && app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
     let area_id = ui.make_persistent_id("papercraft_shortcuts_trigger");
     let help_clicked = egui::Area::new(area_id)
         .order(egui::Order::Middle)
@@ -212,7 +213,8 @@ pub(crate) fn show_editor(
     };
     let top_left = pos2(default_x, y);
 
-    let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
+    let interactive =
+        ui.is_enabled() && app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
     let area_id = ui.make_persistent_id("papercraft_bottom_hud");
 
     let area_resp = egui::Area::new(area_id)

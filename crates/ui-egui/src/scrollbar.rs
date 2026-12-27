@@ -737,6 +737,15 @@ pub(crate) fn render_scrollbar(
 
 /// Attaches a tactile animated vertical scrollbar to an `egui::ScrollArea` whose built-in
 /// scrollbar is hidden (`ScrollBarVisibility::AlwaysHidden`).
+/// Returns the passive drag/rail widget IDs belonging to a vertical `ScrollArea` attached via
+/// `attach_vertical_to_scroll_area`, so interaction gates can allow scrolling without triggering.
+pub(crate) fn vertical_scroll_passive_ids(scroll_id: Id) -> [Id; 2] {
+    [
+        scroll_id.with("area"),
+        scroll_id.with("papercraft_vbar").with("rail_hit"),
+    ]
+}
+
 pub(crate) fn attach_vertical_to_scroll_area<R>(
     ui: &mut egui::Ui,
     app: &PaperCraftApp,

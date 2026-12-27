@@ -2016,14 +2016,15 @@ fn draw_library_nav_with_notice(
             440.0_f32.min((crate::safe_viewport_rect(app, ui.ctx()).height() - 80.0).max(160.0)),
         ),
     };
+    let mut passive_bg_ids = Vec::new();
     let scroll_out = scroll.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = if mode == NavMode::Sidebar { 4.0 } else { 2.0 };
         draw_library_views(ui, &snapshot, mode, t, &mut actions);
         sidebar_hairline_divider(ui, 6.0, t);
-        draw_folder_section(ui, &snapshot, mode, t, &mut actions);
+        draw_folder_section(ui, &snapshot, mode, t, &mut actions, &mut passive_bg_ids);
         if !snapshot.tags.is_empty() {
             sidebar_hairline_divider(ui, 6.0, t);
-            draw_tag_section(ui, &snapshot, mode, t, &mut actions);
+            draw_tag_section(ui, &snapshot, mode, t, &mut actions, &mut passive_bg_ids);
         }
         ui.add_space(10.0);
         if mode == NavMode::Sidebar {
@@ -2033,6 +2034,7 @@ fn draw_library_nav_with_notice(
                 Vec2::new(ui.available_width().max(1.0), rem_h),
                 Sense::click(),
             );
+            passive_bg_ids.push(bg_resp.id);
             let menu_w = 220.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
             egui::Popup::context_menu(&bg_resp)
                 .width(menu_w)
@@ -2048,6 +2050,10 @@ fn draw_library_nav_with_notice(
                 });
         }
     });
+    app.view.first_access_bg_widget_ids.extend(passive_bg_ids);
+    app.view
+        .first_access_scroll_widget_ids
+        .extend(crate::scrollbar::vertical_scroll_passive_ids(scroll_out.id));
     if scroll_out.inner_rect.width() >= 24.0 {
         let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
         match mode {
@@ -2500,10 +2506,12 @@ fn draw_folder_section(
     mode: NavMode,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
+    passive_bg_ids: &mut Vec<egui::Id>,
 ) {
     let can_add = snap.folder_count < MAX_LIBRARY_FOLDERS;
     let sidebar = mode == NavMode::Sidebar;
     let header_resp = section_header(ui, "Folders", t);
+    passive_bg_ids.push(header_resp.id);
     let menu_w = 220.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if sidebar {
         egui::Popup::context_menu(&header_resp)
@@ -2539,6 +2547,7 @@ fn draw_folder_section(
                 .inner
             })
             .inner;
+        passive_bg_ids.push(empty_resp.id);
         if sidebar {
             egui::Popup::context_menu(&empty_resp)
                 .width(menu_w)
@@ -2656,8 +2665,10 @@ fn draw_tag_section(
     mode: NavMode,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
+    passive_bg_ids: &mut Vec<egui::Id>,
 ) {
-    let _ = section_header(ui, "Tags", t);
+    let header_resp = section_header(ui, "Tags", t);
+    passive_bg_ids.push(header_resp.id);
     for entry in &snap.tags {
         draw_tag_row(ui, snap, entry, mode, t, actions);
     }

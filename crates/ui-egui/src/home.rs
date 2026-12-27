@@ -218,6 +218,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                 ui.make_persistent_id("papercraft_home_library_bg"),
                 Sense::click(),
             );
+            app.view.first_access_bg_widget_ids.push(bg_resp.id);
             let compact_vertical = outer_rect.height() < 520.0;
             let v_pad = if compact_vertical { 8.0 } else { 20.0 };
             let layout = compute_grid_layout(outer_rect.width());
@@ -394,6 +395,11 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                     };
                     ui.add_space(12.0);
                 });
+                app.view
+                    .first_access_scroll_widget_ids
+                    .extend(crate::scrollbar::vertical_scroll_passive_ids(
+                        home_scroll_out.id,
+                    ));
                 let rail_right = outer_rect.right();
                 let rail_top = home_scroll_out.inner_rect.top() + 4.0;
                 let mut rail_bottom = (outer_rect.bottom() - 8.0).max(rail_top + 4.0);
