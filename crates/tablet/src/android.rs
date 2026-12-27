@@ -879,6 +879,32 @@ pub fn take_back_pressed() -> bool {
         .unwrap_or(false)
 }
 
+/// Synchronizes AndroidX `OnBackPressedCallback.isEnabled` with in-app back state.
+pub fn set_system_back_enabled(enabled: bool) {
+    let _ = with_activity(|env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("setSystemBackEnabled"),
+            jni_sig!("(Z)V"),
+            &[JValue::Bool(enabled)],
+        )?;
+        Ok(())
+    });
+}
+
+/// Invokes Android's default system back behavior when no in-app history remains.
+pub fn perform_default_system_back() {
+    let _ = with_activity(|env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("performDefaultSystemBack"),
+            jni_sig!("()V"),
+            &[],
+        )?;
+        Ok(())
+    });
+}
+
 pub fn take_lifecycle_flush() -> bool {
     state_lock()
         .lock()

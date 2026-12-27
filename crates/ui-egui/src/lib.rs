@@ -34,6 +34,7 @@ pub mod licenses_modal;
 pub(crate) mod math_highlight;
 pub mod modal;
 pub mod motion;
+pub(crate) mod navigation;
 pub mod new_notebook_modal;
 pub mod page_format_picker;
 pub mod pages_sidebar;
@@ -692,6 +693,11 @@ pub struct ViewState {
     pub library_folder_filter: Option<String>,
     pub library_favorites_only: bool,
     pub library_tag_filter: Option<String>,
+    pub(crate) library_history: Vec<library_folders::LibraryScope>,
+    pub(crate) notebook_origin_scopes:
+        std::collections::HashMap<String, library_folders::LibraryScope>,
+    pub(crate) active_editor_origin_scope: Option<library_folders::LibraryScope>,
+    pub(crate) trackpad_swipe_back: navigation::TrackpadSwipeBackState,
     /// Lower-cased folder paths whose subfolders are hidden in the Library sidebar tree.
     pub library_collapsed_folders: Vec<String>,
     /// Whether the slide-out Library sidebar drawer is open on mobile / narrow viewports.
@@ -886,6 +892,7 @@ pub struct ViewState {
     pub rich_fonts_installed: bool,
     pub last_canvas_rect: Option<egui::Rect>,
     pub last_home_rect: Option<egui::Rect>,
+    pub(crate) last_tab_strip_rect: Option<egui::Rect>,
     pub last_tray_rect: Option<egui::Rect>,
     pub last_mobile_tool_dock_rect: Option<egui::Rect>,
     pub(crate) last_bottom_hud_rect: Option<egui::Rect>,
@@ -987,6 +994,10 @@ impl Default for ViewState {
             library_folder_filter: None,
             library_favorites_only: false,
             library_tag_filter: None,
+            library_history: Vec::new(),
+            notebook_origin_scopes: std::collections::HashMap::new(),
+            active_editor_origin_scope: None,
+            trackpad_swipe_back: navigation::TrackpadSwipeBackState::default(),
             library_collapsed_folders: Vec::new(),
             library_sidebar_drawer_open: false,
             folder_dialog_target: String::new(),
@@ -1169,6 +1180,7 @@ impl Default for ViewState {
             rich_fonts_installed: false,
             last_canvas_rect: None,
             last_home_rect: None,
+            last_tab_strip_rect: None,
             last_tray_rect: None,
             last_mobile_tool_dock_rect: None,
             last_bottom_hud_rect: None,
@@ -1549,6 +1561,8 @@ pub type SmallestScreenWidthDpFn = Box<dyn Fn() -> u32>;
 pub type FullscreenSupportedFn = Box<dyn Fn() -> bool>;
 pub type IsFullscreenFn = Box<dyn Fn() -> bool>;
 pub type SetFullscreenFn = Box<dyn FnMut(bool)>;
+pub type SyncSystemBackEnabledFn = Box<dyn FnMut(bool)>;
+pub type FallbackSystemBackFn = Box<dyn FnMut()>;
 pub type FirstFrameCallbackFn = Box<dyn FnOnce()>;
 
 #[derive(Default)]
@@ -1596,6 +1610,8 @@ pub struct PlatformHooks {
     pub enable_auto_update_check: bool,
     pub safe_insets: Option<SafeInsetsFn>,
     pub poll_back_pressed: Option<PollBackPressedFn>,
+    pub sync_system_back_enabled: Option<SyncSystemBackEnabledFn>,
+    pub fallback_system_back: Option<FallbackSystemBackFn>,
     pub poll_lifecycle_flush: Option<PollLifecycleFlushFn>,
     pub notify_lifecycle_flush_complete: Option<NotifyLifecycleFlushCompleteFn>,
     pub poll_text_edit_events: Option<PollTextEditEventsFn>,
@@ -2099,6 +2115,7 @@ pub struct PaperCraftApp {
     last_compact_phone_observed: bool,
     last_egui_copy_text: Option<String>,
     suppress_next_page_paste: bool,
+    last_system_back_enabled: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2243,6 +2260,7 @@ impl PaperCraftApp {
             last_compact_phone_observed: false,
             last_egui_copy_text: None,
             suppress_next_page_paste: false,
+            last_system_back_enabled: None,
         };
         app.apply_platform_default_toolbar_position_if_needed();
         app.last_default_toolbar_check_rev = app.session.revision;
@@ -2363,9 +2381,15 @@ impl PaperCraftApp {
         };
         match result {
             Ok(_) => {
+                let was_on_home = self.view.screen == AppScreen::Home;
                 sync_view_to_active_notebook(self);
                 self.view.inspector_open = false;
                 self.view.screen = AppScreen::Editor;
+                navigation::record_editor_origin_on_open(
+                    self,
+                    was_on_home,
+                    self.session.active_notebook,
+                );
                 tab_strip::sync_open_tabs(self);
                 if self.view.active_modal == Some(modal::ActiveModal::Export) {
                     modal::close(self);
@@ -2796,9 +2820,15 @@ impl PaperCraftApp {
                 match target {
                     PdfImportTarget::NewNotebook => {
                         if !stay_in_home {
+                            let was_on_home = self.view.screen == AppScreen::Home;
                             sync_view_to_active_notebook(self);
                             self.view.inspector_open = false;
                             self.view.screen = AppScreen::Editor;
+                            navigation::record_editor_origin_on_open(
+                                self,
+                                was_on_home,
+                                self.session.active_notebook,
+                            );
                         }
                     }
                     PdfImportTarget::InsertIntoActive => {
@@ -4012,9 +4042,15 @@ impl PaperCraftApp {
             .execute("notebook.load", &json!({ "path": path }))
         {
             Ok(_) => {
+                let was_on_home = self.view.screen == AppScreen::Home;
                 sync_view_to_active_notebook(self);
                 self.view.inspector_open = false;
                 self.view.screen = AppScreen::Editor;
+                navigation::record_editor_origin_on_open(
+                    self,
+                    was_on_home,
+                    self.session.active_notebook,
+                );
                 tab_strip::sync_open_tabs(self);
                 true
             }
@@ -5190,12 +5226,85 @@ impl PaperCraftApp {
         true
     }
 
+    fn is_modal_back_consumable(&self) -> bool {
+        let Some(modal) = self.view.active_modal else {
+            return false;
+        };
+        if modal == modal::ActiveModal::SelectLocalAccount {
+            return self.view.account.pending_unsynced_switch.is_some()
+                || self.view.account.selector_other_server_open
+                || modal::is_account_picker_dismissible(self);
+        }
+        let non_dismissible = matches!(
+            modal,
+            modal::ActiveModal::FirstAccessNickname
+                | modal::ActiveModal::WelcomeBanner
+                | modal::ActiveModal::FirstNotebookDataNotice
+        ) || (modal == modal::ActiveModal::InfiniteTheme
+            && self.session.should_show_infinite_theme_notice())
+            || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy);
+        !non_dismissible
+    }
+
+    fn has_editor_escape_target(&self) -> bool {
+        self.view.text_editing
+            || self.view.text_insert_mode
+            || self.view.sticky_note_insert_mode
+            || self.view.insert_space_mode
+            || self.view.selected_space_index.is_some()
+            || self.view.shape_insert_mode
+            || self.view.ruler_active
+    }
+
+    /// Returns `true` when an Android/system back event would be consumed inside the app.
+    pub fn can_consume_system_back(&self, ctx: &egui::Context) -> bool {
+        if self.view.active_modal.is_some() {
+            return self.is_modal_back_consumable();
+        }
+        if self.has_any_open_popover()
+            || egui::Popup::is_any_open(ctx)
+            || self.has_editor_escape_target()
+            || self.view.selected_text.is_some()
+            || self.view.selected_object.is_some()
+            || !self.view.selected_objects.is_empty()
+            || ctx.egui_wants_keyboard_input()
+        {
+            return true;
+        }
+        match self.view.screen {
+            AppScreen::Editor => true,
+            AppScreen::Home => {
+                self.view.library_sidebar_drawer_open
+                    || self.view.inspector_open
+                    || !self.view.library_search.is_empty()
+                    || navigation::can_navigate_back_in_library(self)
+            }
+        }
+    }
+
+    fn sync_system_back_enabled(&mut self, ctx: &egui::Context) {
+        if self.hooks.sync_system_back_enabled.is_none() {
+            return;
+        }
+        let enabled = self.can_consume_system_back(ctx);
+        if self.last_system_back_enabled != Some(enabled) {
+            self.last_system_back_enabled = Some(enabled);
+            if let Some(sync) = self.hooks.sync_system_back_enabled.as_mut() {
+                sync(enabled);
+            }
+        }
+    }
+
     /// Handles a tablet/mobile OS back navigation event; returns `true` when consumed in-app.
-    pub fn handle_system_back(&mut self, _ctx: &egui::Context) -> bool {
+    pub fn handle_system_back(&mut self, ctx: &egui::Context) -> bool {
         if self.view.active_modal.is_some() {
             return self.try_handle_modal_escape();
         }
         if self.close_open_popovers() {
+            return true;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
             return true;
         }
         if self.handle_editor_escape_shortcut() {
@@ -5208,6 +5317,12 @@ impl PaperCraftApp {
             self.view.clear_selection();
             return true;
         }
+        if ctx.egui_wants_keyboard_input() {
+            if let Some(focused_id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(focused_id));
+            }
+            return true;
+        }
         match self.view.screen {
             AppScreen::Editor => {
                 if self.view.inspector_open {
@@ -5215,26 +5330,30 @@ impl PaperCraftApp {
                 } else if self.view.pages_sidebar_open && self.view.touch_ergonomics_active {
                     self.view.pages_sidebar_open = false;
                 } else {
-                    return_to_home(self);
+                    let _ = navigation::navigate_back_from_editor(self);
                 }
                 true
             }
             AppScreen::Home => {
-                if self.view.inspector_open {
+                if self.view.library_sidebar_drawer_open {
+                    self.view.library_sidebar_drawer_open = false;
+                    true
+                } else if self.view.inspector_open {
                     self.view.inspector_open = false;
                     true
                 } else if !self.view.library_search.is_empty() {
                     self.view.library_search.clear();
+                    mark_text_edit_programmatically_mutated(ctx);
                     true
                 } else {
-                    false
+                    navigation::navigate_back_in_library(self)
                 }
             }
         }
     }
 
-    fn close_open_popovers(&mut self) -> bool {
-        let any_open = self.view.color_picker.open
+    pub(crate) fn has_any_open_popover(&self) -> bool {
+        self.view.color_picker.open
             || self.view.elements_popover_open
             || self.view.smoothing_popover_open
             || self.view.font_popover_open
@@ -5242,8 +5361,11 @@ impl PaperCraftApp {
             || self.view.snap_popover_open
             || self.view.toolbar_overflow_popover_open
             || self.view.text_style_open
-            || self.view.text_link_editor_open;
-        if !any_open {
+            || self.view.text_link_editor_open
+    }
+
+    fn close_open_popovers(&mut self) -> bool {
+        if !self.has_any_open_popover() {
             return false;
         }
         self.view.color_picker.close();
@@ -5350,6 +5472,14 @@ impl PaperCraftApp {
     ) -> Option<KeyboardShortcutAction> {
         if i.modifiers.command && i.key_pressed(egui::Key::N) {
             Some(KeyboardShortcutAction::HomeNewNotebook)
+        } else if !popup_open
+            && i.key_pressed(egui::Key::H)
+            && !i.modifiers.command
+            && !i.modifiers.mac_cmd
+            && !i.modifiers.ctrl
+            && !i.modifiers.alt
+        {
+            Some(KeyboardShortcutAction::ReturnToHome)
         } else if i.key_pressed(egui::Key::Escape) && !popup_open && self.view.inspector_open {
             Some(KeyboardShortcutAction::HomeCloseInspector)
         } else if i.key_pressed(egui::Key::Escape) && !self.view.library_search.is_empty() {
@@ -5366,6 +5496,22 @@ impl PaperCraftApp {
     ) -> Option<KeyboardShortcutAction> {
         if is_shortcuts_toggle_pressed(i) {
             return Some(KeyboardShortcutAction::ToggleKeyboardShortcuts);
+        }
+        if !popup_open
+            && !self.has_any_open_popover()
+            && !self.view.text_editing
+            && !self.view.text_link_editor_open
+            && self.view.tag_edit_index.is_none()
+            && self.view.sticker_rename_id.is_none()
+            && self.view.sticker_folder_rename_target.is_none()
+            && self.view.motion.modal.rendered.is_none()
+            && !self.view.motion.screen.is_exiting()
+            && navigation::is_back_keyboard_shortcut_pressed(
+                i,
+                self.hooks.poll_back_pressed.is_none(),
+            )
+        {
+            return Some(KeyboardShortcutAction::NavigateBack);
         }
         if i.modifiers.command && i.key_pressed(egui::Key::O) {
             return Some(KeyboardShortcutAction::OpenNotebookDialog);
@@ -5385,13 +5531,7 @@ impl PaperCraftApp {
             }
             return self.detect_home_shortcut(i, popup_open);
         }
-        let has_escape_target = self.view.text_editing
-            || self.view.text_insert_mode
-            || self.view.sticky_note_insert_mode
-            || self.view.insert_space_mode
-            || self.view.selected_space_index.is_some()
-            || self.view.shape_insert_mode
-            || self.view.ruler_active;
+        let has_escape_target = self.has_editor_escape_target();
         if i.key_pressed(egui::Key::Escape) && has_escape_target {
             return Some(KeyboardShortcutAction::EditorEscape);
         }
@@ -5482,15 +5622,17 @@ impl PaperCraftApp {
             }
         }
 
-        if i.key_pressed(egui::Key::OpenBracket) {
+        let no_mods =
+            !i.modifiers.command && !i.modifiers.mac_cmd && !i.modifiers.ctrl && !i.modifiers.alt;
+        if no_mods && i.key_pressed(egui::Key::OpenBracket) {
             Some(KeyboardShortcutAction::AdjustPenSize(-0.5))
-        } else if i.key_pressed(egui::Key::CloseBracket) {
+        } else if no_mods && i.key_pressed(egui::Key::CloseBracket) {
             Some(KeyboardShortcutAction::AdjustPenSize(0.5))
         } else if i.key_pressed(egui::Key::S) && !i.modifiers.command {
             Some(KeyboardShortcutAction::ToggleInspector)
         } else if i.key_pressed(egui::Key::P) && !i.modifiers.command {
             Some(KeyboardShortcutAction::TogglePagesSidebar)
-        } else if i.key_pressed(egui::Key::H) && !i.modifiers.command {
+        } else if no_mods && i.key_pressed(egui::Key::H) {
             Some(KeyboardShortcutAction::ReturnToHome)
         } else if i.key_pressed(egui::Key::PageUp) {
             Some(KeyboardShortcutAction::StepPage(-1))
@@ -5596,7 +5738,10 @@ impl PaperCraftApp {
                 toggle_pages_sidebar(self, safe_viewport_rect(self, ctx).width());
             }
             KeyboardShortcutAction::ReturnToHome => {
-                return_to_home(self);
+                navigation::navigate_to_home_root(self);
+            }
+            KeyboardShortcutAction::NavigateBack => {
+                let _ = navigation::navigate_back(self);
             }
             KeyboardShortcutAction::CloseActiveTab => {
                 tab_strip::close_active_tab(self);
@@ -5667,6 +5812,7 @@ enum KeyboardShortcutAction {
     ToggleInspector,
     TogglePagesSidebar,
     ReturnToHome,
+    NavigateBack,
     CloseActiveTab,
     OpenPrintModal,
     ToggleKeyboardShortcuts,
@@ -6266,13 +6412,18 @@ impl PaperCraftApp {
             self.apply_stylus_shortcuts(&ctx);
         }
         self.handle_shortcuts(&ctx);
+        navigation::handle_pointer_and_gesture_back(self, &ctx, &events, now_s);
         if self
             .hooks
             .poll_back_pressed
             .as_mut()
             .is_some_and(|poll| poll())
+            && !self.handle_system_back(&ctx)
         {
-            let _ = self.handle_system_back(&ctx);
+            self.last_system_back_enabled = Some(false);
+            if let Some(fallback) = self.hooks.fallback_system_back.as_mut() {
+                fallback();
+            }
         }
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
@@ -6495,6 +6646,7 @@ impl PaperCraftApp {
         self.sync_writing_activity(&ctx);
         pdf_view::dispatch_pending_web_worker_job(&ctx, self.hooks.web_pdf_worker.as_mut());
         self.sync_platform_ime_session(&ctx);
+        self.sync_system_back_enabled(&ctx);
         self.flush_web_cache_if_needed();
         if let Some(cb) = self.hooks.on_first_frame.take() {
             cb();
@@ -7668,6 +7820,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
 }
 
 pub(crate) fn open_notebook_in_editor(app: &mut PaperCraftApp, index: usize) {
+    let was_on_home = app.view.screen == AppScreen::Home;
     canvas::commit_pending_text(app);
     if app
         .session
@@ -7689,6 +7842,7 @@ pub(crate) fn open_notebook_in_editor(app: &mut PaperCraftApp, index: usize) {
             app.view.pages_sidebar_open = false;
         }
         app.view.screen = AppScreen::Editor;
+        navigation::record_editor_origin_on_open(app, was_on_home, index);
         tab_strip::sync_open_tabs(app);
         infinite_theme_modal::maybe_open_release_notice(app);
     }

@@ -194,6 +194,15 @@ const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[
         tool: None,
     },
     ShortcutEntry {
+        icon: Icon::PrevPage,
+        label: "Navigate Back",
+        #[cfg(target_os = "macos")]
+        keys: &["Cmd", "["],
+        #[cfg(not(target_os = "macos"))]
+        keys: &["Alt", "Left"],
+        tool: None,
+    },
+    ShortcutEntry {
         icon: Icon::Plus,
         label: "New Notebook",
         keys: &[CMD_KEY, "N"],

@@ -361,6 +361,12 @@ mod android_entry {
                 map_android_insets(papercraft_tablet::android::safe_insets())
             })),
             poll_back_pressed: Some(Box::new(papercraft_tablet::android::take_back_pressed)),
+            sync_system_back_enabled: Some(Box::new(
+                papercraft_tablet::android::set_system_back_enabled,
+            )),
+            fallback_system_back: Some(Box::new(
+                papercraft_tablet::android::perform_default_system_back,
+            )),
             poll_lifecycle_flush: Some(Box::new(papercraft_tablet::android::take_lifecycle_flush)),
             notify_lifecycle_flush_complete: Some(Box::new(
                 papercraft_tablet::android::mark_lifecycle_flush_complete,

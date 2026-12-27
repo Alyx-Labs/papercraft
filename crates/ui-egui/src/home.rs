@@ -3123,7 +3123,7 @@ fn draw_trash_card(
             .execute("notebook.restore", &json!({ "index": idx }))
             .is_ok()
     {
-        app.view.library_show_trash = false;
+        crate::library_folders::set_scope(app, LibraryScope::All);
         crate::sync_view_to_active_notebook(app);
     }
     update_rect_hover(ui, hover_id, rect, was_hovered);

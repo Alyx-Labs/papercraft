@@ -169,6 +169,7 @@ pub(crate) fn remap_folder_view_state(app: &mut PaperCraftApp, old_path: &str, n
             *collapsed = moved;
         }
     }
+    crate::navigation::remap_folder_in_history(app, old_path, new_path);
 }
 
 /// Every folder known to the library (explicit folders plus folders referenced by
@@ -579,7 +580,7 @@ pub(crate) enum LibraryAction {
 /// Applies a deferred Library interaction through engine commands and dialogs.
 pub(crate) fn apply_library_action(app: &mut PaperCraftApp, action: LibraryAction) {
     match action {
-        LibraryAction::Navigate(scope) => set_scope(app, scope),
+        LibraryAction::Navigate(scope) => crate::navigation::navigate_library_scope(app, scope),
         LibraryAction::ToggleCollapse(path) => {
             let before = app.view.library_collapsed_folders.len();
             app.view

@@ -14,6 +14,8 @@
     public void writeClipboardText(java.lang.String);
     public void syncTextInputSession(long, java.lang.String, int, int, int);
     public void setFullscreen(boolean);
+    public void setSystemBackEnabled(boolean);
+    public void performDefaultSystemBack();
 }
 
 -keep class com.google.androidgamesdk.** { *; }

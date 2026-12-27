@@ -891,7 +891,7 @@ fn submit_new_folder(app: &mut PaperCraftApp) -> bool {
     if let Some(index) = app.view.folder_dialog_move_notebook.take() {
         let _ = move_notebook_to_folder(app, index, &path);
     }
-    set_scope(app, LibraryScope::Folder(path));
+    crate::navigation::navigate_library_scope(app, LibraryScope::Folder(path));
     app.view.folder_dialog_name.clear();
     app.view.folder_dialog_icon = None;
     true
@@ -1559,10 +1559,11 @@ fn submit_delete_folder(app: &mut PaperCraftApp) -> bool {
         let next = if parent.is_empty() {
             LibraryScope::All
         } else {
-            LibraryScope::Folder(parent)
+            LibraryScope::Folder(parent.clone())
         };
         set_scope(app, next);
     }
+    crate::navigation::prune_deleted_folder_from_history(app, &target, &parent);
     app.view
         .library_collapsed_folders
         .retain(|collapsed| !path_within(collapsed, &target));

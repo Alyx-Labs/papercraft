@@ -170,6 +170,16 @@ class MainActivity : GameActivity() {
         override fun onInputDeviceChanged(deviceId: Int) = dispatchStylusDeviceInventory()
     }
 
+    private val backPressedCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (rustBridgeReady) {
+                safeNativeCall { nativeOnBackPressed() }
+            } else {
+                moveTaskToBack(true)
+            }
+        }
+    }
+
     private var stylusActionReceiverRegistered: Boolean = false
     private var lastLoggedMotionButtonState: Int = 0
     private var lastLoggedStylusEraserTool: Boolean = false
@@ -298,16 +308,7 @@ class MainActivity : GameActivity() {
             windowInsets
         }
 
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    if (rustBridgeReady) {
-                        safeNativeCall { nativeOnBackPressed() }
-                    }
-                }
-            },
-        )
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
         im?.registerInputDeviceListener(inputListener, null)
@@ -521,6 +522,28 @@ class MainActivity : GameActivity() {
         fullscreenEnabled = enabled
         runOnUiThread {
             applyFullscreenState()
+        }
+    }
+
+    fun setSystemBackEnabled(enabled: Boolean) {
+        runOnUiThread {
+            backPressedCallback.isEnabled = enabled
+        }
+    }
+
+    fun performDefaultSystemBack() {
+        runOnUiThread {
+            backPressedCallback.isEnabled = false
+            try {
+                if (!moveTaskToBack(true)) {
+                    finish()
+                }
+            } catch (_: Throwable) {
+                try {
+                    finish()
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 

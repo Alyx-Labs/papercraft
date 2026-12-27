@@ -183,7 +183,7 @@ pub(crate) fn close_tab(app: &mut PaperCraftApp, pos: usize) {
         return;
     }
     if app.view.open_tabs.is_empty() {
-        crate::return_to_home(app);
+        let _ = crate::navigation::navigate_back_from_editor(app);
         return;
     }
     let next_pos = pos.min(app.view.open_tabs.len() - 1);
@@ -202,7 +202,7 @@ pub(crate) fn close_active_tab(app: &mut PaperCraftApp) {
     {
         close_tab(app, pos);
     } else if app.view.screen == AppScreen::Editor {
-        crate::return_to_home(app);
+        let _ = crate::navigation::navigate_back_from_editor(app);
     }
 }
 
@@ -231,8 +231,13 @@ pub(crate) fn close_other_tabs(app: &mut PaperCraftApp, keep_pos: usize) {
 fn apply_action(app: &mut PaperCraftApp, action: TabAction) {
     match action {
         TabAction::Home => {
-            if app.view.screen != AppScreen::Home {
-                crate::return_to_home(app);
+            let at_clean_root = app.view.screen == AppScreen::Home
+                && crate::library_folders::current_scope(app)
+                    == crate::library_folders::LibraryScope::All
+                && app.view.library_history.is_empty()
+                && !app.view.library_sidebar_drawer_open;
+            if !at_clean_root {
+                crate::navigation::navigate_to_home_root(app);
             }
         }
         TabAction::Activate(index) => {
@@ -355,6 +360,8 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
         action = draw_strip_in_frame_ui(app, ui, pos, &t, &mut out);
     });
     out.rect = panel_resp.response.rect;
+    app.view.last_tab_strip_rect =
+        (out.rect.is_finite() && out.rect.is_positive()).then_some(out.rect);
     if let Some(action) = action {
         apply_action(app, action);
         ui.ctx().request_repaint();
@@ -384,6 +391,8 @@ pub(crate) fn show_embedded(
         action = draw_strip_in_frame_ui(app, ui, pos, t, &mut out);
     });
     out.rect = frame_resp.response.rect;
+    app.view.last_tab_strip_rect =
+        (out.rect.is_finite() && out.rect.is_positive()).then_some(out.rect);
     if let Some(action) = action {
         apply_action(app, action);
         ui.ctx().request_repaint();
@@ -600,7 +609,9 @@ fn draw_home_tab(
     let home_resp = ui
         .interact(home_rect, base_id.with("home"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Home (Shortcut: H)\nBrowse, search, and organize all of your notebooks.");
+        .on_hover_text(
+            "Home (Shortcut: H)\nReturn to the main Library root to browse, search, and organize all of your notebooks.",
+        );
     let home_hover_t = crate::motion::hover_factor(
         ui.ctx(),
         base_id.with("home_hov"),
@@ -632,7 +643,7 @@ fn draw_home_tab(
         Icon::Home,
         home_fg,
     );
-    let action = (home_resp.clicked() && !style.on_home).then_some(TabAction::Home);
+    let action = home_resp.clicked().then_some(TabAction::Home);
     (home_resp, action)
 }
 

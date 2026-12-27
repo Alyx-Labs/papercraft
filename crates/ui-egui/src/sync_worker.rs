@@ -835,6 +835,7 @@ pub(crate) fn finish_workspace_switch(app: &mut PaperCraftApp, ctx: &egui::Conte
     app.view.library_folder_filter = None;
     app.view.library_favorites_only = false;
     app.view.library_tag_filter = None;
+    crate::navigation::clear_navigation_history(app);
     app.mesh_cache.clear();
     app.image_textures.clear();
     app.view.notebook_cameras.clear();
