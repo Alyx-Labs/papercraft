@@ -238,7 +238,11 @@ fn render_access_and_restrictions_panel(
 }
 
 fn render_network_access_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
-    ui.label(egui::RichText::new("Who can connect").size(13.0).color(t.text));
+    ui.label(
+        egui::RichText::new("Who can connect")
+            .size(13.0)
+            .color(t.text),
+    );
     ui.add_space(6.0);
 
     let options = [

@@ -19145,7 +19145,9 @@ mod tests {
                         for v in &m.vertices {
                             r.extend_with(v.pos);
                         }
-                        if (r.width() - 232.0).abs() < 2.0 && (r.height() - 14.0).abs() < 2.0 {
+                        if (r.width() - crate::color_picker::ALPHA_BAR_WIDTH).abs() < 2.0
+                            && (r.height() - crate::color_picker::ALPHA_BAR_HEIGHT).abs() < 2.0
+                        {
                             Some(r)
                         } else {
                             None

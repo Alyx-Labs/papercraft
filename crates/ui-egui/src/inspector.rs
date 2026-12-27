@@ -1672,9 +1672,13 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
         if shortcut_resp.changed() {
             app.set_desktop_shortcut_enabled(desktop_shortcut);
         }
+        let install_channel = app.updater.config().map_or_else(
+            || papercraft_updater::detect_install_channel(papercraft_updater::AppId::PaperCraft),
+            |cfg| cfg.install_channel,
+        );
         ui.add(
             egui::Label::new(crate::theme::ui_caption(
-                papercraft_updater::shortcut_architecture_hint(),
+                papercraft_updater::shortcut_architecture_hint_for(install_channel),
                 t.text_muted,
             ))
             .wrap(),
@@ -1803,7 +1807,9 @@ fn system_platform_label() -> String {
     }
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     {
-        papercraft_updater::current_platform_label()
+        papercraft_updater::platform_label_with_channel(papercraft_updater::detect_install_channel(
+            papercraft_updater::AppId::PaperCraft,
+        ))
     }
     #[cfg(target_arch = "wasm32")]
     {

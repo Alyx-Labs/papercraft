@@ -161,7 +161,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          dotnet tool install --global wix --version 5.0.2
+          dotnet tool update --global wix --version 5.0.2
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$dotnetTools;$env:PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $dotnetTools
+          wix --version
           wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
       - name: Package artifacts (Windows .exe)
         if: runner.os == 'Windows'

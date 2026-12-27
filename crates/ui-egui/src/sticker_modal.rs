@@ -563,11 +563,11 @@ fn draw_collection_tile(
 
             ui.add_space(5.0);
             ui.add(
-                egui::Label::new(
-                    RichText::new(folder_name)
-                        .size(12.5)
-                        .color(if enabled { t.text } else { t.text_muted }),
-                )
+                egui::Label::new(RichText::new(folder_name).size(12.5).color(if enabled {
+                    t.text
+                } else {
+                    t.text_muted
+                }))
                 .truncate(),
             );
             ui.label(

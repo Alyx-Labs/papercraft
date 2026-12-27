@@ -614,7 +614,11 @@ pub fn render_page_format_picker(
 
                 if ui.available_width() < 530.0 {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Custom Dimensions").size(12.5).color(t.text));
+                        ui.label(
+                            egui::RichText::new("Custom Dimensions")
+                                .size(12.5)
+                                .color(t.text),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let _ = ui.label(
                                 egui::RichText::new("Range: 64–8192 pt")
@@ -630,7 +634,11 @@ pub fn render_page_format_picker(
                 } else {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(egui::RichText::new("Custom Dimensions").size(12.5).color(t.text));
+                        ui.label(
+                            egui::RichText::new("Custom Dimensions")
+                                .size(12.5)
+                                .color(t.text),
+                        );
                         draw_dim_controls(ui, draft, &mut changed);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let _ = ui.label(

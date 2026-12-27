@@ -23,8 +23,8 @@ const SV_BOX_HEIGHT_WILDCARD: f32 = 128.0;
 const SV_BOX_HEIGHT_SWATCH: f32 = 124.0;
 const SV_BOX_HEIGHT_EDITOR: f32 = 114.0;
 const HUE_BAR_HEIGHT: f32 = 16.0;
-const ALPHA_BAR_HEIGHT: f32 = 16.0;
-const ALPHA_BAR_WIDTH: f32 = 232.0;
+pub(crate) const ALPHA_BAR_HEIGHT: f32 = 16.0;
+pub(crate) const ALPHA_BAR_WIDTH: f32 = 232.0;
 
 pub(crate) fn same_rgb(a: Color, b: Color) -> bool {
     (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02

@@ -2,7 +2,8 @@
 
 use egui::{CornerRadius, Margin, Sense, Stroke, Vec2};
 use papercraft_updater::{
-    AvailableUpdate, InstallCapability, UpdateStatus, format_bytes as upd_format_bytes,
+    AppId, AssetFormat, AvailableUpdate, InstallCapability, InstallChannel, UpdateStatus,
+    detect_install_channel, format_bytes as upd_format_bytes, shortcut_architecture_hint_for,
 };
 
 use crate::controller::ServerController;
@@ -302,14 +303,26 @@ fn render_desktop_shortcut_section(ctrl: &mut ServerController, ui: &mut egui::U
         ctrl.set_desktop_shortcut_enabled(shortcut_on);
     }
     ui.add_space(2.0);
+    let install_channel = ctrl.updater.config().map_or_else(
+        || detect_install_channel(AppId::PaperCraftServer),
+        |cfg| cfg.install_channel,
+    );
+    let shortcut_hint = if install_channel == InstallChannel::WindowsMsi {
+        format!(
+            "{} Updates are handled automatically by the Windows installer.",
+            shortcut_architecture_hint_for(install_channel)
+        )
+    } else {
+        format!(
+            "{} Also refreshed automatically whenever PaperCraft Server updates. Keep the executable in the permanent folder where you want to use it.",
+            shortcut_architecture_hint_for(install_channel)
+        )
+    };
     ui.add(
         egui::Label::new(
-            egui::RichText::new(format!(
-                "{} Also refreshed automatically whenever PaperCraft Server updates. Keep the executable in the permanent folder where you want to use it.",
-                papercraft_updater::shortcut_architecture_hint()
-            ))
-            .size(12.0)
-            .color(t.text_muted),
+            egui::RichText::new(shortcut_hint)
+                .size(12.0)
+                .color(t.text_muted),
         )
         .wrap(),
     );
@@ -414,6 +427,18 @@ fn render_updates_panel(
                 .size(13.0)
                 .color(t.text),
             );
+            #[cfg(target_os = "windows")]
+            {
+                let install_channel = ctrl.updater.config().map_or_else(
+                    || detect_install_channel(AppId::PaperCraftServer),
+                    |cfg| cfg.install_channel,
+                );
+                let channel_label = match install_channel {
+                    InstallChannel::WindowsMsi => "Installed",
+                    InstallChannel::Portable => "Portable",
+                };
+                draw_compact_pill(ui, None, channel_label, t.field_bg, t.border, t.text_muted);
+            }
             if papercraft_doc::is_dev_prerelease(&current_ver) {
                 draw_compact_pill(
                     ui,
@@ -491,9 +516,9 @@ fn render_update_status_details(
             ui.add_space(10.0);
             render_update_downloading_box(ctrl, update, *downloaded_bytes, *total_bytes, ui, t);
         }
-        UpdateStatus::ReadyToInstall { update, .. } => {
+        UpdateStatus::ReadyToInstall { update, staged } => {
             ui.add_space(10.0);
-            render_update_ready_box(update, ui, t, actions);
+            render_update_ready_box(update, staged.format == AssetFormat::Msi, ui, t, actions);
         }
         UpdateStatus::UpToDate { latest_version } => {
             let msg = papercraft_updater::format_up_to_date_status(
@@ -698,6 +723,7 @@ fn render_update_downloading_box(
 
 fn render_update_ready_box(
     update: &AvailableUpdate,
+    is_msi: bool,
     ui: &mut egui::Ui,
     t: &Tokens,
     actions: &mut UiActions,
@@ -722,15 +748,13 @@ fn render_update_ready_box(
                     .color(t.success_fg),
                 );
             });
+            let body = if is_msi {
+                "Stops sync server safely, runs the Windows installer to upgrade in place, and relaunches."
+            } else {
+                "Stops sync server safely, swaps the binary, refreshes your Desktop shortcut, and relaunches."
+            };
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Stops sync server safely, swaps the binary, refreshes your Desktop shortcut, and relaunches.",
-                    )
-                    .size(11.0)
-                    .color(t.text_muted),
-                )
-                .wrap(),
+                egui::Label::new(egui::RichText::new(body).size(11.0).color(t.text_muted)).wrap(),
             );
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -1637,12 +1637,7 @@ fn draw_drag_ghost_caption(
         ("Drop on page".to_string(), t.text_muted)
     };
     ui.add(
-        egui::Label::new(
-            egui::RichText::new(hint_text)
-                .size(11.0)
-                .color(hint_color),
-        )
-        .truncate(),
+        egui::Label::new(egui::RichText::new(hint_text).size(11.0).color(hint_color)).truncate(),
     );
 }
 
@@ -4330,11 +4325,7 @@ fn draw_active_footer_action_row(
 fn draw_quick_menu_section_label(ui: &mut egui::Ui, title: &str, t: &Tokens) {
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(title)
-                .size(11.0)
-                .color(t.text_muted),
-        );
+        ui.label(egui::RichText::new(title).size(11.0).color(t.text_muted));
     });
 }
 

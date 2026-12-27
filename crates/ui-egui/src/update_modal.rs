@@ -1,7 +1,10 @@
 //! Software Update modal rendering release notes, download progress, and restart confirmation.
 
 use egui::{CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
-use papercraft_updater::{InstallCapability, UpdateStatus, current_platform_label, format_bytes};
+use papercraft_updater::{
+    AppId, AssetFormat, AvailableUpdate, InstallCapability, UpdateStatus, detect_install_channel,
+    format_bytes, platform_label_with_channel,
+};
 
 use crate::PaperCraftApp;
 use crate::icons::{Icon, paint_icon};
@@ -18,6 +21,10 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             papercraft_doc::format_release_version(&c.current_version.to_string())
         });
     let is_custom_feed = app.updater.config().is_some_and(|c| c.is_custom_feed);
+    let install_channel = app.updater.config().map_or_else(
+        || detect_install_channel(AppId::PaperCraft),
+        |c| c.install_channel,
+    );
 
     match status {
         UpdateStatus::Idle | UpdateStatus::Checking { .. } => {
@@ -30,7 +37,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 "Checking for updates...",
                 &format!(
                     "Current version: {current_ver} · Platform: {}",
-                    current_platform_label()
+                    platform_label_with_channel(install_channel)
                 ),
                 true,
                 t,
@@ -61,14 +68,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             );
         }
         UpdateStatus::Available(update) => {
-            draw_release_header_card(
-                ui,
-                &papercraft_doc::format_release_version(&update.current_version.to_string()),
-                &format!("v{}", update.version),
-                update.asset.size_bytes,
-                update.is_custom_feed || is_custom_feed,
-                t,
-            );
+            draw_release_header_card(ui, &update, is_custom_feed, t);
             ui.add_space(8.0);
             draw_release_notes_box(ui, &update.notes, t);
             match &update.capability {
@@ -85,14 +85,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             downloaded_bytes,
             total_bytes,
         } => {
-            draw_release_header_card(
-                ui,
-                &papercraft_doc::format_release_version(&update.current_version.to_string()),
-                &format!("v{}", update.version),
-                update.asset.size_bytes,
-                update.is_custom_feed || is_custom_feed,
-                t,
-            );
+            draw_release_header_card(ui, &update, is_custom_feed, t);
             ui.add_space(8.0);
             draw_download_progress_box(ui, downloaded_bytes, total_bytes, t);
             if !update.notes.trim().is_empty() {
@@ -100,16 +93,14 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 draw_release_notes_box(ui, &update.notes, t);
             }
         }
-        UpdateStatus::ReadyToInstall { update, .. } => {
-            draw_release_header_card(
-                ui,
-                &papercraft_doc::format_release_version(&update.current_version.to_string()),
-                &format!("v{}", update.version),
-                update.asset.size_bytes,
-                update.is_custom_feed || is_custom_feed,
-                t,
-            );
+        UpdateStatus::ReadyToInstall { update, staged } => {
+            draw_release_header_card(ui, &update, is_custom_feed, t);
             ui.add_space(8.0);
+            let body = if staged.format == AssetFormat::Msi {
+                "PaperCraft will save any open notebooks, run the Windows installer to upgrade in place, and relaunch automatically."
+            } else {
+                "PaperCraft will save any open notebooks, install the new version, refresh your Desktop shortcut, and relaunch automatically."
+            };
             draw_status_box(
                 ui,
                 t.success_bg,
@@ -117,7 +108,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 t.success_fg,
                 Icon::CheckCircle,
                 "Download verified (SHA-256)",
-                "PaperCraft will save any open notebooks, install the new version, refresh your Desktop shortcut, and relaunch automatically.",
+                body,
                 false,
                 t,
             );
@@ -222,12 +213,14 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
 
 fn draw_release_header_card(
     ui: &mut egui::Ui,
-    current_ver: &str,
-    new_ver: &str,
-    size_bytes: u64,
+    update: &AvailableUpdate,
     is_custom_feed: bool,
     t: &Tokens,
 ) {
+    let current_ver = papercraft_doc::format_release_version(&update.current_version.to_string());
+    let new_ver = format!("v{}", update.version);
+    let show_dev_feed = update.is_custom_feed || is_custom_feed;
+    let platform = platform_label_with_channel(update.install_channel);
     egui::Frame::NONE
         .fill(t.panel_bg)
         .stroke(Stroke::new(1.0, t.border))
@@ -244,7 +237,7 @@ fn draw_release_header_card(
                         .size(14.5)
                         .color(t.text),
                 );
-                if is_custom_feed {
+                if show_dev_feed {
                     egui::Frame::NONE
                         .fill(t.accent_soft)
                         .stroke(Stroke::new(1.0, t.accent))
@@ -256,14 +249,10 @@ fn draw_release_header_card(
                 }
             });
             ui.add_space(4.0);
-            let size_label = if size_bytes > 0 {
-                format!(
-                    "{} · {}",
-                    current_platform_label(),
-                    format_bytes(size_bytes)
-                )
+            let size_label = if update.asset.size_bytes > 0 {
+                format!("{platform} · {}", format_bytes(update.asset.size_bytes))
             } else {
-                current_platform_label()
+                platform
             };
             ui.label(RichText::new(size_label).size(12.5).color(t.text_muted));
         });

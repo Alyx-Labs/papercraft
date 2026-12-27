@@ -1556,12 +1556,8 @@ pub(crate) fn draw_preview_grid_tile(
                 paint_preview(ui, thumb_rect, &style);
                 ui.add_space(6.0);
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(spec.label)
-                            .size(11.5)
-                            .color(style.fg_color),
-                    )
-                    .wrap(),
+                    egui::Label::new(RichText::new(spec.label).size(11.5).color(style.fg_color))
+                        .wrap(),
                 );
             });
         })

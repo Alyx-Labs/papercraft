@@ -248,7 +248,8 @@ class PrepareReleaseTests(unittest.TestCase):
             "server_artifact: papercraft-server-windows-x86_64-portable.exe",
             "msi_artifact: papercraft-windows-x86_64.msi",
             "server_msi_artifact: papercraft-server-windows-x86_64.msi",
-            "dotnet tool install --global wix --version 5.0.2",
+            "dotnet tool update --global wix --version 5.0.2",
+            "Add-Content -Path $env:GITHUB_PATH -Value $dotnetTools",
             "wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2",
             'cargo xtask windows-msi --skip-build --version "${{ needs.resolve.outputs.tag }}" --bin-dir "target/${{ matrix.target }}/release" --out-dir "."',
             '"windows-x86_64": ("papercraft-windows-x86_64-portable.exe", "exe")',
@@ -259,7 +260,8 @@ class PrepareReleaseTests(unittest.TestCase):
             self.assertIn(expected, release_yml)
 
         for expected in (
-            "dotnet tool install --global wix --version 5.0.2",
+            "dotnet tool update --global wix --version 5.0.2",
+            "Add-Content -Path $env:GITHUB_PATH -Value $dotnetTools",
             "wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2",
             "cargo xtask windows-msi --skip-build --bin-dir target/debug --out-dir target/msi-ci",
         ):

@@ -771,13 +771,15 @@ fn draw_sidebar_header_and_cards(
     let section = BrowseSection::from_step(current_step(app, mode));
 
     // Cover Preview Switcher Card
-    ui.label(RichText::new("Cover").size(12.5).color(
-        if section == BrowseSection::Cover {
-            t.accent
-        } else {
-            t.text_muted
-        },
-    ));
+    ui.label(
+        RichText::new("Cover")
+            .size(12.5)
+            .color(if section == BrowseSection::Cover {
+                t.accent
+            } else {
+                t.text_muted
+            }),
+    );
     ui.add_space(5.0);
     if draw_sidebar_cover_card(app, mode, ui, content_w, section == BrowseSection::Cover, t)
         .clicked()
@@ -788,13 +790,15 @@ fn draw_sidebar_header_and_cards(
     ui.add_space(12.0);
 
     // Paper Preview Switcher Card
-    ui.label(RichText::new("Paper").size(12.5).color(
-        if section == BrowseSection::Paper {
-            t.accent
-        } else {
-            t.text_muted
-        },
-    ));
+    ui.label(
+        RichText::new("Paper")
+            .size(12.5)
+            .color(if section == BrowseSection::Paper {
+                t.accent
+            } else {
+                t.text_muted
+            }),
+    );
     ui.add_space(5.0);
     if draw_sidebar_paper_card(app, mode, ui, content_w, section == BrowseSection::Paper, t)
         .clicked()
@@ -1449,16 +1453,15 @@ fn measure_tag_chip_width(ui: &egui::Ui, tag_ref: &str, editing: bool, avail_w: 
         // Frame padding (10) + inner gaps (6) + Save icon button (~26) + close icon (16) + stroke (2)
         (box_w + 60.0).min(avail_w)
     } else {
-        let text_w =
-            egui::WidgetText::from(RichText::new(format!("#{tag_ref}")).size(11.5))
-                .into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Extend),
-                    f32::INFINITY,
-                    egui::TextStyle::Body,
-                )
-                .size()
-                .x;
+        let text_w = egui::WidgetText::from(RichText::new(format!("#{tag_ref}")).size(11.5))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+            .size()
+            .x;
         // Frame padding (12) + inner gap (3) + close icon (16) + stroke/rounding margin (4)
         (text_w + 35.0).ceil().min(avail_w)
     }
