@@ -876,7 +876,7 @@ class MainActivity : GameActivity() {
 
     private fun pendingImportsDir(): File = File(filesDir, PENDING_IMPORTS_DIR)
 
-    private fun referencedStagedExportPathsFromPrefs(): Set<String> {
+    private fun referencedStagedExportPathsFromPrefs(): MutableSet<String> {
         val keep = HashSet<String>()
         try {
             val prefs = getSharedPreferences(PREFS_PENDING_EXPORTS, Context.MODE_PRIVATE)
