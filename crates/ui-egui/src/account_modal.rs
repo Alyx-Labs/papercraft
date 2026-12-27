@@ -1317,7 +1317,7 @@ pub(crate) fn render_startup_picker_switch(
     } else {
         "Change anytime in Profile → Accounts."
     };
-    ui.add(egui::Label::new(egui::RichText::new(hint).size(10.5).color(t.text_muted)).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(hint).size(11.5).color(t.text_muted)).wrap());
 }
 
 /// Returns `(icon, fg, soft_bg, border)` for local vs online/offline server infrastructure.
@@ -6738,17 +6738,15 @@ fn draw_field_label_row(ui: &mut egui::Ui, label: &str, hint: FieldHint, t: &Tok
         .size()
         .x;
     if label_w + hint_w + 12.0 > ui.available_width() {
+        ui.add(egui::Label::new(egui::RichText::new(label).size(12.5).color(t.text)).wrap());
         ui.add(
-            egui::Label::new(egui::RichText::new(label).size(11.5).strong().color(t.text)).wrap(),
-        );
-        ui.add(
-            egui::Label::new(egui::RichText::new(hint_text).size(10.5).color(hint_color)).wrap(),
+            egui::Label::new(egui::RichText::new(hint_text).size(11.5).color(hint_color)).wrap(),
         );
     } else {
         ui.horizontal_top(|ui| {
-            ui.label(egui::RichText::new(label).size(11.5).strong().color(t.text));
+            ui.label(egui::RichText::new(label).size(12.5).color(t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.label(egui::RichText::new(hint_text).size(10.5).color(hint_color));
+                ui.label(egui::RichText::new(hint_text).size(11.5).color(hint_color));
             });
         });
     }
@@ -7324,8 +7322,8 @@ pub(crate) fn draw_hairline(ui: &mut egui::Ui, t: &Tokens) {
 fn draw_metric_cell(ui: &mut egui::Ui, label: &str, value: &str, t: &Tokens) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(egui::RichText::new(label).size(10.0).color(t.text_muted));
-        ui.label(egui::RichText::new(value).size(12.0).strong().color(t.text));
+        ui.label(egui::RichText::new(label).size(11.0).color(t.text_muted));
+        ui.label(egui::RichText::new(value).size(13.0).color(t.text));
     });
 }
 

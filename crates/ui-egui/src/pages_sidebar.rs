@@ -1163,8 +1163,7 @@ fn draw_thumbnail_grid(
         ui.vertical_centered(|ui| {
             ui.label(
                 egui::RichText::new("No bookmarked pages yet")
-                    .size(12.5)
-                    .strong()
+                    .size(13.0)
                     .color(t.text),
             );
             ui.add_space(4.0);
@@ -1172,7 +1171,7 @@ fn draw_thumbnail_grid(
                 egui::RichText::new(
                     "Click the bookmark icon on any page thumbnail to pin it here.",
                 )
-                .size(11.0)
+                .size(12.0)
                 .color(t.text_muted),
             );
         });
@@ -1626,8 +1625,7 @@ fn draw_drag_ghost_caption(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!("Page {}", src_idx + 1))
-                    .size(11.5)
-                    .strong()
+                    .size(12.5)
                     .color(t.text),
             )
             .truncate(),
@@ -1641,8 +1639,7 @@ fn draw_drag_ghost_caption(
     ui.add(
         egui::Label::new(
             egui::RichText::new(hint_text)
-                .size(10.0)
-                .strong()
+                .size(11.0)
                 .color(hint_color),
         )
         .truncate(),
@@ -2306,8 +2303,7 @@ fn draw_page_tile_footer(
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(label_text)
-                                .size(11.0)
-                                .strong()
+                                .size(12.0)
                                 .color(label_color),
                         )
                         .truncate()
@@ -4336,8 +4332,7 @@ fn draw_quick_menu_section_label(ui: &mut egui::Ui, title: &str, t: &Tokens) {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(title)
-                .size(10.0)
-                .strong()
+                .size(11.0)
                 .color(t.text_muted),
         );
     });

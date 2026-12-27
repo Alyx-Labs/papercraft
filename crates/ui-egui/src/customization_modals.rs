@@ -1333,11 +1333,9 @@ pub(crate) fn draw_custom_template_chip(
                     .scope(|ui| {
                         ui.set_max_width(max_name_w);
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(name).size(11.5).strong().color(name_color),
-                            )
-                            .truncate()
-                            .sense(Sense::click()),
+                            egui::Label::new(RichText::new(name).size(12.5).color(name_color))
+                                .truncate()
+                                .sense(Sense::click()),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
@@ -1371,8 +1369,7 @@ pub(crate) fn draw_custom_templates_section(
         crate::theme::studio_row_label(
             ui,
             RichText::new("Custom Paper Templates:")
-                .size(11.5)
-                .strong()
+                .size(12.5)
                 .color(t.text),
             30.0,
         );
@@ -1561,8 +1558,7 @@ pub(crate) fn draw_preview_grid_tile(
                 ui.add(
                     egui::Label::new(
                         RichText::new(spec.label)
-                            .size(10.5)
-                            .strong()
+                            .size(11.5)
                             .color(style.fg_color),
                     )
                     .wrap(),

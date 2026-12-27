@@ -180,13 +180,12 @@ fn render_url_copy_strip(
                     |ui| {
                         ui.set_width(left_w);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(egui::RichText::new(label).size(11.0).color(t.text_muted));
+                        ui.label(egui::RichText::new(label).size(12.0).color(t.text_muted));
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(url)
-                                    .size(12.5)
+                                    .size(13.0)
                                     .monospace()
-                                    .strong()
                                     .color(t.text),
                             )
                             .wrap(),
@@ -239,12 +238,7 @@ fn render_access_and_restrictions_panel(
 }
 
 fn render_network_access_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
-    ui.label(
-        egui::RichText::new("Who can connect")
-            .size(12.5)
-            .strong()
-            .color(t.text),
-    );
+    ui.label(egui::RichText::new("Who can connect").size(13.0).color(t.text));
     ui.add_space(6.0);
 
     let options = [
@@ -347,8 +341,7 @@ fn render_registration_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("Account Sign-Ups")
-                .size(12.5)
-                .strong()
+                .size(13.0)
                 .color(t.text),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -393,7 +386,7 @@ fn render_registration_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t
     ui.add(
         egui::Label::new(
             egui::RichText::new(explanation)
-                .size(11.5)
+                .size(12.0)
                 .color(t.text_muted),
         )
         .wrap(),

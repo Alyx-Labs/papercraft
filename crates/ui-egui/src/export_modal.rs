@@ -458,7 +458,7 @@ fn export_primary_action_button(
     } else {
         t.text_muted
     };
-    let galley = egui::WidgetText::from(RichText::new(label).size(12.0).strong().color(text_color))
+    let galley = egui::WidgetText::from(RichText::new(label).size(13.0).color(text_color))
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
@@ -1253,8 +1253,7 @@ fn draw_scope_selector_grid_row(
             |ui| {
                 ui.label(
                     RichText::new("Page Selection")
-                        .size(11.5)
-                        .strong()
+                        .size(12.5)
                         .color(t.text_muted),
                 );
             },
@@ -1278,8 +1277,7 @@ fn draw_scope_selector_grid_row(
     } else {
         ui.label(
             RichText::new("Page Selection")
-                .size(11.5)
-                .strong()
+                .size(12.5)
                 .color(t.text_muted),
         );
         draw_page_scope_pills(
@@ -1362,9 +1360,6 @@ fn draw_separate_files_grid_row(
     page_count: usize,
     t: &Tokens,
 ) {
-    const SWITCH_COL_W: f32 = crate::icons::TOGGLE_SWITCH_WIDTH;
-    const OPTION_COL_GAP: f32 = 16.0;
-
     let scope_supported = is_document_section_option(option);
     let split_count = resolved.pages.as_deref().map_or(page_count, <[usize]>::len);
     let can_split = split_count > 1;
@@ -1382,7 +1377,6 @@ fn draw_separate_files_grid_row(
         app.view.export_separate_files
     };
     let can_toggle_separate = scope_supported && !is_print && can_split && !force_separate_image;
-    let interactive = can_toggle_separate && ui.is_enabled();
     let hint = if is_print {
         "Prints selected pages in order through your system print dialog."
     } else if !scope_supported {
@@ -1398,73 +1392,21 @@ fn draw_separate_files_grid_row(
     };
 
     let row_w = ui.available_width();
-    let row_h = if row_w >= 420.0 { 38.0 } else { 54.0 };
-    let text_col_w = (row_w - SWITCH_COL_W - OPTION_COL_GAP).max(120.0);
-    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
-    let left_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(text_col_w, row_h));
-    let right_rect = egui::Rect::from_min_size(
-        pos2(row_rect.right() - SWITCH_COL_W, row_rect.top()),
-        Vec2::new(SWITCH_COL_W, row_h),
+    let row_h = if row_w >= 420.0 { 42.0 } else { 58.0 };
+    let resp = crate::icons::toggle_switch_row_detailed(
+        ui,
+        "export_separate_files_switch",
+        crate::icons::ToggleSwitchRowSpec {
+            label: "Export pages as separate files",
+            subtitle: Some(hint),
+            tooltip: "Export each page separately or combine pages in selection order",
+            enabled: can_toggle_separate,
+            min_height: row_h,
+        },
+        &mut checked,
+        t,
     );
-
-    let label_resp = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(left_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                let title_resp = ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new("Export pages as separate files")
-                                .size(11.5)
-                                .color(t.text),
-                        )
-                        .wrap()
-                        .sense(if interactive {
-                            Sense::click()
-                        } else {
-                            Sense::hover()
-                        }),
-                    )
-                    .on_hover_text(
-                        "Export each page separately or combine pages in selection order",
-                    );
-                ui.add(egui::Label::new(RichText::new(hint).size(10.5).color(t.text_muted)).wrap());
-                title_resp
-            },
-        )
-        .inner
-        .on_hover_cursor(if interactive {
-            egui::CursorIcon::PointingHand
-        } else {
-            egui::CursorIcon::Default
-        });
-    let label_clicked = interactive && label_resp.clicked();
-    if label_clicked {
-        checked = !checked;
-    }
-
-    let switch_resp = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(right_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                crate::icons::toggle_switch(
-                    ui,
-                    "export_separate_files_switch",
-                    &mut checked,
-                    can_toggle_separate,
-                    t,
-                )
-            },
-        )
-        .inner
-        .on_hover_text("Export each page separately or combine pages in selection order");
-
-    if can_toggle_separate && (label_clicked || switch_resp.changed()) {
+    if can_toggle_separate && resp.changed() {
         app.view.export_separate_files = checked;
         app.view.export_feedback = None;
     }
@@ -1613,7 +1555,7 @@ fn draw_pdf_export_progress_card(ui: &mut egui::Ui, progress: &PdfExportProgress
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(12.5).strong().color(t.text));
+                ui.label(RichText::new(title).size(13.0).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!(
@@ -1621,7 +1563,7 @@ fn draw_pdf_export_progress_card(ui: &mut egui::Ui, progress: &PdfExportProgress
                             progress.pages_done.min(progress.pages_total),
                             progress.pages_total.max(1)
                         ))
-                        .size(11.5)
+                        .size(12.5)
                         .color(t.text_muted),
                     );
                 });
@@ -1632,21 +1574,21 @@ fn draw_pdf_export_progress_card(ui: &mut egui::Ui, progress: &PdfExportProgress
                     .desired_height(6.0)
                     .fill(t.accent),
             );
-            ui.label(RichText::new(subtitle).size(11.0).color(t.text_muted));
+            ui.label(RichText::new(subtitle).size(12.0).color(t.text_muted));
         });
 }
 
 fn draw_section_heading(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tokens) {
     if ui.available_width() >= 440.0 {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(13.0).strong().color(t.text));
+            ui.label(crate::theme::ui_heading(title, 13.5, t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(subtitle).size(11.0).color(t.text_muted));
+                ui.label(RichText::new(subtitle).size(12.0).color(t.text_muted));
             });
         });
     } else {
-        ui.label(RichText::new(title).size(13.0).strong().color(t.text));
-        ui.add(egui::Label::new(RichText::new(subtitle).size(11.0).color(t.text_muted)).wrap());
+        ui.label(crate::theme::ui_heading(title, 13.5, t.text));
+        ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(t.text_muted)).wrap());
     }
     ui.add_space(8.0);
 }
@@ -1690,7 +1632,7 @@ fn extension_badge_metrics(
     let color = if selected { t.accent } else { t.text_muted };
     let galley = ui.painter().layout_no_wrap(
         spec.extension_tag.to_string(),
-        crate::theme::ui_bold_font(10.5),
+        crate::theme::ui_regular_font(11.0),
         color,
     );
     (

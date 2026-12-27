@@ -103,8 +103,7 @@ fn render_storage_panel(
 
         ui.label(
             egui::RichText::new("Where to save your notebooks")
-                .size(12.5)
-                .strong()
+                .size(13.0)
                 .color(t.text),
         );
         ui.add_space(6.0);
@@ -206,9 +205,9 @@ fn render_numeric_setting_row<Num: egui::emath::Numeric>(
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(egui::RichText::new(title).size(12.0).strong().color(t.text));
+                ui.label(egui::RichText::new(title).size(13.0).color(t.text));
                 ui.add(
-                    egui::Label::new(egui::RichText::new(subtitle).size(11.0).color(t.text_muted))
+                    egui::Label::new(egui::RichText::new(subtitle).size(12.0).color(t.text_muted))
                         .wrap(),
                 );
             },
@@ -245,7 +244,7 @@ fn render_startup_panel(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Toke
         ui.add(
             egui::Label::new(
                 egui::RichText::new("Recommended if you want sync ready right after launch.")
-                    .size(11.0)
+                    .size(12.0)
                     .color(t.text_muted),
             )
             .wrap(),
@@ -269,7 +268,7 @@ fn render_startup_panel(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Toke
                 egui::RichText::new(
                     "Hides this window on manual launches too; sign-in launches use the switch below.",
                 )
-                .size(11.0)
+                .size(12.0)
                 .color(t.text_muted),
             )
             .wrap(),
@@ -309,7 +308,7 @@ fn render_desktop_shortcut_section(ctrl: &mut ServerController, ui: &mut egui::U
                 "{} Also refreshed automatically whenever PaperCraft Server updates. Keep the executable in the permanent folder where you want to use it.",
                 papercraft_updater::shortcut_architecture_hint()
             ))
-            .size(11.0)
+            .size(12.0)
             .color(t.text_muted),
         )
         .wrap(),
@@ -340,7 +339,7 @@ fn render_autostart_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
                 "{} Turn off to launch PaperCraft Server only manually.",
                 papercraft_updater::autostart_architecture_hint()
             ))
-            .size(11.0)
+            .size(12.0)
             .color(t.text_muted),
         )
         .wrap(),
@@ -368,7 +367,7 @@ fn render_autostart_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
                 egui::RichText::new(
                     "Leave off to keep PaperCraft Server hidden in the system tray when your computer starts. Open it anytime from the tray icon.",
                 )
-                .size(11.0)
+                .size(12.0)
                 .color(t.text_muted),
             )
             .wrap(),
@@ -412,8 +411,7 @@ fn render_updates_panel(
                     papercraft_doc::format_release_version(&current_ver),
                     papercraft_updater::PUBLISHER_NAME
                 ))
-                .size(12.0)
-                .strong()
+                .size(13.0)
                 .color(t.text),
             );
             if papercraft_doc::is_dev_prerelease(&current_ver) {
@@ -464,7 +462,7 @@ fn render_updates_panel(
                 egui::RichText::new(
                     "Checks GitHub Releases quietly when PaperCraft Server starts. Turn off for completely offline use.",
                 )
-                .size(11.0)
+                .size(12.0)
                 .color(t.text_muted),
             )
             .wrap(),
@@ -679,7 +677,7 @@ fn render_update_downloading_box(
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(egui::RichText::new(title).size(12.0).strong().color(t.text));
+                ui.label(egui::RichText::new(title).size(13.0).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if secondary_button(ui, "Cancel", true, t).clicked() {
@@ -687,9 +685,8 @@ fn render_update_downloading_box(
                     }
                     ui.label(
                         egui::RichText::new(readout)
-                            .size(11.5)
+                            .size(12.0)
                             .monospace()
-                            .strong()
                             .color(t.accent),
                     );
                 });
@@ -721,8 +718,7 @@ fn render_update_ready_box(
                         "Update v{} verified and ready to install",
                         update.version
                     ))
-                    .size(12.0)
-                    .strong()
+                    .size(13.0)
                     .color(t.success_fg),
                 );
             });

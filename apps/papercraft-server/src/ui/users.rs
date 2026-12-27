@@ -1092,8 +1092,7 @@ fn render_delete_confirmation_drawer(
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("Manual Confirmation")
-                        .size(11.5)
-                        .strong()
+                        .size(12.5)
                         .color(t.text),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1275,12 +1274,7 @@ fn render_trashed_table_row(
                     |ui| {
                         ui.set_width(cols.expires_w);
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(
-                            egui::RichText::new(expires_date)
-                                .size(12.0)
-                                .strong()
-                                .color(t.text),
-                        );
+                        ui.label(egui::RichText::new(expires_date).size(13.0).color(t.text));
                         let (pill_fill, pill_border, pill_fg) = if urgent {
                             (t.danger_bg, t.danger_border, t.danger_fg)
                         } else {
@@ -1421,12 +1415,7 @@ fn draw_col_header(ui: &mut egui::Ui, width: f32, label: &str, right_align: bool
     };
     ui.allocate_ui_with_layout(Vec2::new(width, 16.0), layout, |ui| {
         ui.set_width(width);
-        ui.label(
-            egui::RichText::new(label)
-                .size(10.5)
-                .strong()
-                .color(t.text_muted),
-        );
+        ui.label(egui::RichText::new(label).size(11.5).color(t.text_muted));
     });
 }
 
@@ -1551,13 +1540,8 @@ fn draw_name_and_handle_row(
         ui.scope(|ui| {
             ui.set_max_width(name_budget);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&primary_name)
-                        .size(13.0)
-                        .strong()
-                        .color(t.text),
-                )
-                .truncate(),
+                egui::Label::new(egui::RichText::new(&primary_name).size(13.5).color(t.text))
+                    .truncate(),
             )
             .on_hover_text(&primary_name);
         });
@@ -1632,8 +1616,7 @@ fn render_users_empty_state(registration_open: bool, ui: &mut egui::Ui, t: &Toke
 
                 ui.label(
                     egui::RichText::new("No registered users yet")
-                        .size(14.0)
-                        .strong()
+                        .size(14.5)
                         .color(t.text),
                 );
                 let hint = if registration_open {
@@ -1677,8 +1660,7 @@ fn render_trash_empty_state(ui: &mut egui::Ui, t: &Tokens) {
 
                 ui.label(
                     egui::RichText::new("Server Trash is empty")
-                        .size(14.0)
-                        .strong()
+                        .size(14.5)
                         .color(t.text),
                 );
                 ui.add(

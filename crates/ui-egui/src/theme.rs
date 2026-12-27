@@ -1556,14 +1556,14 @@ pub(crate) fn ui_label(text: impl Into<String>, size: f32, color: Color32) -> eg
 #[inline]
 #[must_use]
 pub(crate) fn ui_subtitle(text: impl Into<String>, color: Color32) -> egui::RichText {
-    ui_label(text, 11.5, color)
+    ui_label(text, 12.5, color)
 }
 
 /// Standard muted caption text for secondary UI descriptions.
 #[inline]
 #[must_use]
 pub(crate) fn ui_caption(text: impl Into<String>, color: Color32) -> egui::RichText {
-    ui_label(text, 11.0, color)
+    ui_label(text, 12.0, color)
 }
 
 /// Builds the single-line release-stage label (e.g. `"DEV PREVIEW"`, `"DEV"`, `"ALPHA"`, `"BETA"`)
@@ -1575,7 +1575,7 @@ pub(crate) fn brand_stage_job(label: &str, t: &Tokens) -> egui::text::LayoutJob 
         label,
         0.0,
         egui::TextFormat {
-            font_id: ui_bold_font(10.5),
+            font_id: ui_regular_font(11.0),
             color: t.header_fg_muted,
             extra_letter_spacing: 0.7,
             ..Default::default()

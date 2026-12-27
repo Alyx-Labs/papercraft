@@ -796,16 +796,16 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
 }
 
 /// Outer width (in logical points) of the capsule boolean toggle switch.
-pub const TOGGLE_SWITCH_WIDTH: f32 = 44.0;
+pub const TOGGLE_SWITCH_WIDTH: f32 = 50.0;
 /// Outer height (in logical points) of the capsule boolean toggle switch.
-pub const TOGGLE_SWITCH_HEIGHT: f32 = 20.0;
+pub const TOGGLE_SWITCH_HEIGHT: f32 = 24.0;
 const TOGGLE_THUMB_PAD: f32 = 2.0;
-const TOGGLE_THUMB_WIDTH: f32 = 24.0;
-const TOGGLE_THUMB_HEIGHT: f32 = 16.0;
+const TOGGLE_THUMB_WIDTH: f32 = 28.0;
+const TOGGLE_THUMB_HEIGHT: f32 = 20.0;
 const TOGGLE_THUMB_PRESS_EXPAND_W: f32 = 3.0;
-const TOGGLE_THUMB_PRESS_EXPAND_H: f32 = 0.8;
+const TOGGLE_THUMB_PRESS_EXPAND_H: f32 = 1.0;
 
-/// Renders an animated boolean capsule toggle switch (`44x20`) with a wide elongated thumb,
+/// Renders an animated boolean capsule toggle switch (`50x24`) with a wide elongated thumb,
 /// borderless pill track, and soft elevation shadow styled with active theme tokens.
 pub fn toggle_switch(
     ui: &mut egui::Ui,
@@ -928,8 +928,8 @@ pub fn toggle_switch(
     }
 }
 
-/// Renders a labeled settings row with a clickable label on the left and a right-aligned pill
-/// switch, with explicit `enabled` state control.
+/// Renders a labeled settings row using right-to-left auto layout so every pill switch aligns
+/// flush to the right edge regardless of label length or wrapping, with explicit `enabled` control.
 pub fn toggle_switch_row_enabled(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
@@ -941,52 +941,69 @@ pub fn toggle_switch_row_enabled(
 ) -> egui::Response {
     let was_on = *on;
     let interactive = enabled && ui.is_enabled();
-    let switch_w = TOGGLE_SWITCH_WIDTH;
-    let gap = 8.0_f32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let label_w = (ui.available_width() - switch_w - gap).max(80.0);
-        let label_color = if interactive { t.text } else { t.text_muted };
-        let label_sense = if interactive {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let mut label_resp = ui
-            .allocate_ui_with_layout(
-                Vec2::new(label_w, 20.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(label).size(12.0).color(label_color))
+    let gap = 10.0_f32;
+    let row_w = ui.available_width().max(TOGGLE_SWITCH_WIDTH);
+    let label_w = (row_w - TOGGLE_SWITCH_WIDTH - gap).max(24.0);
+    let label_color = if interactive { t.text } else { t.text_muted };
+    let label_sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let text_h = egui::WidgetText::from(egui::RichText::new(label).size(13.0))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            label_w,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y;
+    let row_h = text_h.max(TOGGLE_SWITCH_HEIGHT);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, row_h),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut switch_resp = toggle_switch(ui, id_salt, on, enabled, t);
+            if !tooltip.is_empty() {
+                switch_resp = switch_resp.on_hover_text(tooltip);
+            }
+
+            ui.add_space(gap);
+            let mut label_resp = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(label_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(label).size(13.0).color(label_color),
+                            )
                             .wrap()
                             .sense(label_sense),
-                    )
-                },
-            )
-            .inner;
-        if interactive {
-            label_resp = label_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        if !tooltip.is_empty() {
-            label_resp = label_resp.on_hover_text(tooltip);
-        }
-        if interactive && label_resp.clicked() {
-            *on = !*on;
-        }
+                        )
+                    },
+                )
+                .inner;
+            if interactive {
+                label_resp = label_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            if !tooltip.is_empty() {
+                label_resp = label_resp.on_hover_text(tooltip);
+            }
+            if interactive && label_resp.clicked() {
+                *on = !*on;
+            }
 
-        ui.add_space(gap);
-        let mut switch_resp = toggle_switch(ui, id_salt, on, enabled, t);
-        if !tooltip.is_empty() {
-            switch_resp = switch_resp.on_hover_text(tooltip);
-        }
-
-        let mut combined = label_resp.union(switch_resp);
-        if *on != was_on {
-            combined.mark_changed();
-        }
-        combined
-    })
+            let mut combined = label_resp.union(switch_resp);
+            if *on != was_on {
+                combined.mark_changed();
+            }
+            combined
+        },
+    )
     .inner
 }
 
@@ -1243,6 +1260,85 @@ mod tests {
                 out.drop_without_applying_deltas();
             }
             assert!(value, "disabled switch must ignore clicks");
+        }
+    }
+
+    #[test]
+    fn toggle_switch_rows_align_flush_right_including_indented_row() {
+        let ctx = egui::Context::default();
+        let t = crate::theme::Tokens::light();
+        let mut a = false;
+        let mut b = true;
+        let mut c = false;
+        let mut container_right = 0.0_f32;
+
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 220.0))),
+                time: Some(0.05),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(280.0);
+                container_right = ui.available_rect_before_wrap().right();
+                let _ = toggle_switch_row(ui, "srv_align_a", "On", "tip", &mut a, &t);
+                let _ = toggle_switch_row(
+                    ui,
+                    "srv_align_b",
+                    "A much longer server toggle label that wraps across two lines",
+                    "tip",
+                    &mut b,
+                    &t,
+                );
+                ui.indent("srv_align_indent", |ui| {
+                    let _ = toggle_switch_row_enabled(
+                        ui,
+                        "srv_align_c",
+                        "Open control window at system startup",
+                        "tip",
+                        &mut c,
+                        true,
+                        &t,
+                    );
+                });
+            },
+        );
+
+        let mut tracks = Vec::new();
+        fn collect_tracks(shape: &egui::Shape, out: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if rs.blur_width == 0.0
+                        && (rs.rect.width() - TOGGLE_SWITCH_WIDTH).abs() < 0.5
+                        && (rs.rect.height() - TOGGLE_SWITCH_HEIGHT).abs() < 0.5 =>
+                {
+                    out.push(rs.rect);
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_tracks(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            collect_tracks(&clipped.shape, &mut tracks);
+        }
+        out.drop_without_applying_deltas();
+
+        assert_eq!(tracks.len(), 3, "expected 3 switch tracks, got {tracks:?}");
+        let expected_right = tracks[0].right();
+        for rect in &tracks {
+            assert!(
+                (rect.right() - expected_right).abs() < 0.05,
+                "server switches must stay right-aligned without zigzag: expected {expected_right}, got {rect:?}"
+            );
+            assert!(
+                (rect.right() - container_right).abs() < 0.5,
+                "server switch right edge ({}) should match container right ({container_right})",
+                rect.right()
+            );
         }
     }
 }

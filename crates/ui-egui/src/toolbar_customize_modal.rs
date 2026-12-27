@@ -504,7 +504,7 @@ fn paint_drag_overlay(ctx: &egui::Context, spec: DragOverlaySpec, t: &Tokens) {
 }
 
 fn draw_section_label(ui: &mut egui::Ui, text: &str, t: &Tokens) {
-    ui.label(RichText::new(text).size(11.0).strong().color(t.text_muted));
+    ui.label(RichText::new(text).size(12.0).color(t.text_muted));
 }
 
 struct RowRenderSpec {
@@ -562,18 +562,13 @@ fn draw_tool_row(ui: &mut egui::Ui, spec: RowRenderSpec, t: &Tokens) -> RowRende
             ui.set_max_width(text_w);
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(
-                egui::Label::new(
-                    RichText::new(spec.tool.label())
-                        .size(13.0)
-                        .strong()
-                        .color(t.text),
-                )
-                .truncate(),
+                egui::Label::new(RichText::new(spec.tool.label()).size(13.5).color(t.text))
+                    .truncate(),
             );
             ui.add(
                 egui::Label::new(
                     RichText::new(spec.tool.description())
-                        .size(11.0)
+                        .size(12.0)
                         .color(t.text_muted),
                 )
                 .wrap(),

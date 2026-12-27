@@ -22,8 +22,8 @@ const POPOVER_WIDTH: f32 = 288.0;
 const SV_BOX_HEIGHT_WILDCARD: f32 = 128.0;
 const SV_BOX_HEIGHT_SWATCH: f32 = 124.0;
 const SV_BOX_HEIGHT_EDITOR: f32 = 114.0;
-const HUE_BAR_HEIGHT: f32 = 14.0;
-const ALPHA_BAR_HEIGHT: f32 = 14.0;
+const HUE_BAR_HEIGHT: f32 = 16.0;
+const ALPHA_BAR_HEIGHT: f32 = 16.0;
 const ALPHA_BAR_WIDTH: f32 = 232.0;
 
 pub(crate) fn same_rgb(a: Color, b: Color) -> bool {
@@ -873,12 +873,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
 
     let mut chosen_action: Option<(String, String, PaletteRowAction, egui::Id)> = None;
 
-    ui.label(
-        RichText::new("Built-in")
-            .size(10.5)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new("Built-in").size(11.5).color(t.text_muted));
     ui.add_space(4.0);
     for preset in builtins {
         let (act, act_id) = draw_palette_row(
@@ -901,17 +896,12 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
     } else {
         format!("My Palettes ({})", customs.len())
     };
-    ui.label(
-        RichText::new(custom_heading)
-            .size(10.5)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new(custom_heading).size(11.5).color(t.text_muted));
     ui.add_space(4.0);
     if customs.is_empty() {
         ui.label(
             RichText::new("No custom palettes yet.")
-                .size(11.0)
+                .size(12.0)
                 .color(t.text_muted),
         );
     } else {
@@ -1569,8 +1559,7 @@ fn render_palette_editor_mode(
         } else {
             ui.label(
                 RichText::new("Delete palette?")
-                    .size(11.5)
-                    .strong()
+                    .size(12.5)
                     .color(t.danger_fg),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1946,11 +1935,11 @@ fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -
 
     ui.horizontal(|ui| {
         ui.set_width(row_w);
-        ui.set_height(22.0);
+        ui.set_height(24.0);
         ui.spacing_mut().item_spacing.x = 8.0;
 
         let (alloc_rect, bar_resp) =
-            ui.allocate_exact_size(Vec2::new(alpha_bar_w, 22.0), Sense::click_and_drag());
+            ui.allocate_exact_size(Vec2::new(alpha_bar_w, 24.0), Sense::click_and_drag());
         let bar_rect = Rect::from_center_size(
             alloc_rect.center(),
             Vec2::new(alpha_bar_w, ALPHA_BAR_HEIGHT),

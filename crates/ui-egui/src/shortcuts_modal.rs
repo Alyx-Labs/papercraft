@@ -403,12 +403,7 @@ fn draw_entry_stack(
 }
 
 fn draw_section_heading(ui: &mut egui::Ui, heading: &str, t: &Tokens) {
-    ui.label(
-        RichText::new(heading)
-            .size(10.5)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new(heading).size(11.5).color(t.text_muted));
 }
 
 fn draw_shortcut_row(

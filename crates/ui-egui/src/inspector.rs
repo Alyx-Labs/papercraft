@@ -74,7 +74,7 @@ fn draw_stylus_button_row(
                     .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(badge_label).size(9.8).color(badge_fg))
+                            egui::Label::new(RichText::new(badge_label).size(10.5).color(badge_fg))
                                 .selectable(false),
                         );
                     });
@@ -82,7 +82,7 @@ fn draw_stylus_button_row(
             if ui.available_width() >= 185.0 {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(spec.title).size(12.2).color(title_color))
+                        egui::Label::new(RichText::new(spec.title).size(13.0).color(title_color))
                             .selectable(false)
                             .truncate(),
                     );
@@ -92,7 +92,7 @@ fn draw_stylus_button_row(
                 });
             } else {
                 ui.add(
-                    egui::Label::new(RichText::new(spec.title).size(12.2).color(title_color))
+                    egui::Label::new(RichText::new(spec.title).size(13.0).color(title_color))
                         .selectable(false)
                         .wrap(),
                 );
@@ -178,7 +178,7 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
 const POINTER_TILE_CORNER_RADIUS: u8 = 10;
 const POINTER_TILE_BORDER_WIDTH: f32 = 1.0;
 const POINTER_TILE_STROKE_PAD: i8 = 1;
-const POINTER_SLIDER_TRACK_H: f32 = 8.0;
+const POINTER_SLIDER_TRACK_H: f32 = 10.0;
 const POINTER_SLIDER_THUMB_W: f32 = crate::icons::TOGGLE_THUMB_WIDTH;
 const POINTER_SLIDER_THUMB_H: f32 = crate::icons::TOGGLE_THUMB_HEIGHT;
 
@@ -209,7 +209,7 @@ fn draw_pointer_size_slider(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
     let track_rect = Rect::from_min_max(
         pos2(
             rect.left() + 2.0,
@@ -377,7 +377,7 @@ fn draw_pointer_style_tile(
                 );
             }
             ui.add_space(5.0);
-            let label = RichText::new(style.label()).size(11.5).color(label_color);
+            let label = RichText::new(style.label()).size(12.5).color(label_color);
             ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(label).selectable(false).truncate());
             });
@@ -416,12 +416,11 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                     paint_icon(ui.painter(), icon_rect, Icon::PrecisionEraser, t.accent_icon_fg());
                     ui.add(
-                        egui::Label::new(
-                            RichText::new("Canvas Pointer")
-                                .size(15.0)
-                                .strong()
-                                .color(t.text),
-                        )
+                        egui::Label::new(crate::theme::ui_heading(
+                            "Canvas Pointer",
+                            15.5,
+                            t.text,
+                        ))
                         .truncate(),
                     );
                 },
@@ -438,7 +437,7 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         ui.add(
             egui::Label::new(
                 RichText::new("Pen cursor appearance on the page.")
-                    .size(11.0)
+                    .size(12.0)
                     .color(t.text_muted),
             )
             .wrap(),
@@ -486,13 +485,13 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                     paint_icon(ui.painter(), icon_rect, Icon::EyeOff, icon_color);
                     let title = RichText::new(PenPointerStyle::None.label())
-                        .size(12.0)
+                        .size(13.0)
                         .color(title_color);
                     ui.add(egui::Label::new(title).selectable(false));
                     ui.add(
                         egui::Label::new(
                             RichText::new("System cursor")
-                                .size(10.5)
+                                .size(11.5)
                                 .color(t.text_muted),
                         )
                         .selectable(false)
@@ -518,7 +517,7 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         let label_color = if custom_active { t.text } else { t.text_muted };
         ui.horizontal(|ui| {
             ui.add(
-                egui::Label::new(RichText::new("Pointer size").size(12.0).color(label_color))
+                egui::Label::new(RichText::new("Pointer size").size(13.0).color(label_color))
                     .selectable(false),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -531,7 +530,7 @@ fn draw_canvas_pointer_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                         ui.add(
                             egui::Label::new(crate::theme::ui_label_strong(
                                 format!("{size_pct}%"),
-                                11.0,
+                                12.0,
                                 label_color,
                             ))
                             .selectable(false),
@@ -608,7 +607,7 @@ fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
                         .circle_filled(dot_rect.center(), 4.0, t.text_muted);
                     ui.label(
                         RichText::new("No stylus detected")
-                            .size(11.5)
+                            .size(12.5)
                             .color(t.text_muted),
                     );
                 });
@@ -659,7 +658,7 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!("Connected · {device_label}"))
-                                        .size(11.5)
+                                        .size(12.5)
                                         .color(t.success_fg),
                                 )
                                 .truncate(),
@@ -921,14 +920,11 @@ fn draw_infinite_preset_card(
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let mut title = RichText::new(&clean.name).size(11.5).color(if active {
+                    let title = RichText::new(&clean.name).size(12.5).color(if active {
                         t.accent
                     } else {
                         t.text
                     });
-                    if active {
-                        title = title.strong();
-                    }
                     ui.add(egui::Label::new(title).truncate().selectable(false));
                     let meta = if editable {
                         format!(
@@ -940,7 +936,7 @@ fn draw_infinite_preset_card(
                         "Built in".to_string()
                     };
                     ui.add(
-                        egui::Label::new(RichText::new(meta).size(9.5).color(t.text_muted))
+                        egui::Label::new(RichText::new(meta).size(10.5).color(t.text_muted))
                             .truncate()
                             .selectable(false),
                     );
@@ -1111,7 +1107,7 @@ fn draw_appearance_controls(
             RichText::new(
                 "Switch between Light, Dark, or your Infinite theme presets. Document paper, ink, and exports stay unchanged.",
             )
-            .size(11.0)
+            .size(12.0)
             .color(t.text_muted),
         )
         .wrap(),
@@ -1147,7 +1143,7 @@ fn draw_appearance_controls(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Theme Presets").size(12.0).color(t.text));
+                    ui.label(RichText::new("Theme Presets").size(13.0).color(t.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let add_tip = if can_add_preset {
                             "Create a new custom Infinite theme preset"
@@ -1414,7 +1410,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 .show(ui, |ui| {
                     ui.label(crate::theme::ui_label_strong(
                         format!("{current_pct}%"),
-                        12.0,
+                        13.0,
                         if is_default { t.text } else { t.accent },
                     ));
                 });
@@ -1430,7 +1426,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
 
         if ui.available_width() >= 276.0 {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Current scale").size(12.0).color(t.text));
+                ui.label(RichText::new("Current scale").size(13.0).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if compact_icon_button(ui, Icon::Reset, Some("Reset"), false, !is_default, t)
@@ -1478,7 +1474,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 });
             });
         } else {
-            ui.label(RichText::new("Current scale").size(12.0).color(t.text));
+            ui.label(RichText::new("Current scale").size(13.0).color(t.text));
             ui.add_space(4.0);
             if ui.available_width() >= 192.0 {
                 ui.horizontal(|ui| {
@@ -1605,7 +1601,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(7, 3))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(text).size(10.5).color(t.accent));
+                    ui.label(RichText::new(text).size(11.5).color(t.accent));
                 });
         };
         let draw_version_badges = |ui: &mut egui::Ui| {
@@ -1633,14 +1629,14 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
             + if is_custom_feed { 65.0 } else { 0.0 };
         if ui.available_width() >= min_inline_w {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Installed version").size(12.0).color(t.text));
+                ui.label(RichText::new("Installed version").size(13.0).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     draw_version_badges(ui);
                 });
             });
         } else {
-            ui.label(RichText::new("Installed version").size(12.0).color(t.text));
+            ui.label(RichText::new("Installed version").size(13.0).color(t.text));
             ui.add_space(4.0);
             crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), 22.0, |ui| {
                 draw_version_badges(ui);
@@ -1685,7 +1681,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
         );
         if let Some((true, ref msg)) = app.view.desktop_shortcut_feedback {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(msg).size(11.0).color(t.danger_fg)).wrap());
+            ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(t.danger_fg)).wrap());
         }
 
         ui.add_space(8.0);
@@ -1737,7 +1733,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
             ),
             UpdateStatus::Error { message, .. } => (message.clone(), t.danger_fg),
         };
-        ui.add(egui::Label::new(RichText::new(status_line).size(11.5).color(status_color)).wrap());
+        ui.add(egui::Label::new(RichText::new(status_line).size(12.5).color(status_color)).wrap());
 
         ui.add_space(8.0);
         crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 6.0), 28.0, |ui| {
@@ -1787,11 +1783,11 @@ fn draw_system_info_row(
         ui.scope(|ui| {
             ui.set_max_width(max_label_w);
             ui.add(
-                egui::Label::new(RichText::new(label).size(11.5).color(t.text_muted)).truncate(),
+                egui::Label::new(RichText::new(label).size(12.5).color(t.text_muted)).truncate(),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let text = crate::theme::ui_label_strong(value, 11.5, t.text);
+            let text = crate::theme::ui_label_strong(value, 12.5, t.text);
             let resp = ui.add(egui::Label::new(text).truncate());
             if let Some(tip) = tooltip {
                 resp.on_hover_text(tip);
@@ -2061,7 +2057,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         {
             ui.add_space(6.0);
             ui.add(
-                egui::Label::new(RichText::new(quota_note).size(10.5).color(t.text_muted)).wrap(),
+                egui::Label::new(RichText::new(quota_note).size(11.5).color(t.text_muted)).wrap(),
             );
         }
         if let Some(err) = app
@@ -2073,7 +2069,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ui.add(
                 egui::Label::new(
                     RichText::new(format!("Storage error: {err}"))
-                        .size(11.0)
+                        .size(12.0)
                         .color(t.danger_fg),
                 )
                 .wrap(),
@@ -2088,7 +2084,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             ui.add(
                 egui::Label::new(
                     RichText::new(format!("Preserved unreadable records: {summary}"))
-                        .size(10.5)
+                        .size(11.5)
                         .color(t.warning_fg),
                 )
                 .wrap(),

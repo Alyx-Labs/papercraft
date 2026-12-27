@@ -526,12 +526,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             let left_w = (ui.available_width() - right_w - 12.0).max(160.0);
             ui.vertical(|ui| {
                 ui.set_width(left_w);
-                ui.label(
-                    RichText::new("Preset name")
-                        .size(11.5)
-                        .strong()
-                        .color(t.text),
-                );
+                ui.label(RichText::new("Preset name").size(12.5).color(t.text));
                 ui.add_space(4.0);
                 if draw_name_input(
                     ui,
@@ -544,7 +539,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             });
             ui.vertical(|ui| {
                 ui.set_width(right_w);
-                ui.label(RichText::new("Base mode").size(11.5).strong().color(t.text));
+                ui.label(RichText::new("Base mode").size(12.5).color(t.text));
                 ui.add_space(4.0);
                 if draw_base_mode_switch(ui, &mut app.view.infinite_preset_editor.base_theme, t) {
                     base_mode_changed = true;
@@ -552,12 +547,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             });
         });
     } else {
-        ui.label(
-            RichText::new("Preset name")
-                .size(11.5)
-                .strong()
-                .color(t.text),
-        );
+        ui.label(RichText::new("Preset name").size(12.5).color(t.text));
         ui.add_space(4.0);
         let w = ui.available_width().max(120.0);
         if draw_name_input(ui, name_input_id, w, &mut app.view.infinite_preset_editor) {
@@ -565,7 +555,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Base mode").size(11.5).strong().color(t.text));
+            ui.label(RichText::new("Base mode").size(12.5).color(t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if draw_base_mode_switch(ui, &mut app.view.infinite_preset_editor.base_theme, t) {
                     base_mode_changed = true;
@@ -685,17 +675,25 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     });
 
     ui.add_space(10.0);
-    if checkbox_row(
+    let mut auto_contrast = app.view.infinite_preset_editor.auto_contrast;
+    if crate::icons::toggle_switch_row_detailed(
         ui,
-        app.view.infinite_preset_editor.auto_contrast,
-        "Auto-contrast",
-        "Automatically keep icon, border, button, and accent contrast readable against the theme color.",
+        "infinite_preset_auto_contrast_switch",
+        crate::icons::ToggleSwitchRowSpec {
+            label: "Auto-contrast",
+            subtitle: Some(
+                "Automatically keep icon, border, button, and accent contrast readable against the theme color.",
+            ),
+            tooltip: "Automatically keep icon, border, button, and accent contrast readable against the theme color.",
+            enabled: true,
+            min_height: 0.0,
+        },
+        &mut auto_contrast,
         t,
     )
-    .clicked()
+    .changed()
     {
-        app.view.infinite_preset_editor.auto_contrast =
-            !app.view.infinite_preset_editor.auto_contrast;
+        app.view.infinite_preset_editor.auto_contrast = auto_contrast;
         app.view
             .infinite_preset_editor
             .sync_derived_button_if_auto();
@@ -720,7 +718,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 }
 
 fn draw_tab_description(ui: &mut egui::Ui, text: &str, t: &Tokens) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(t.text_muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.text_muted)).wrap());
     ui.add_space(8.0);
 }
 
@@ -1325,53 +1323,4 @@ fn draw_sv_hue_hex_picker(
     });
 
     picked_out
-}
-
-fn checkbox_row(
-    ui: &mut egui::Ui,
-    checked: bool,
-    label: &str,
-    subtitle: &str,
-    t: &Tokens,
-) -> egui::Response {
-    let outer = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-        let hover_t =
-            crate::motion::hover_factor(ui.ctx(), box_resp.id.with("hov"), box_resp.hovered());
-        let check_t = crate::motion::hover_factor(ui.ctx(), box_resp.id.with("chk"), checked);
-        if ui.is_rect_visible(box_rect) {
-            let p = ui.painter();
-            let off_fill = crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hover_t);
-            let on_fill = crate::motion::lerp_color(t.accent, t.accent_hover, hover_t);
-            let fill = crate::motion::lerp_color(off_fill, on_fill, check_t);
-            let off_border =
-                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hover_t);
-            let border = crate::motion::lerp_color(off_border, t.accent, check_t);
-            p.rect(
-                box_rect,
-                CornerRadius::same(4),
-                fill,
-                Stroke::new(1.0, border),
-                StrokeKind::Inside,
-            );
-            if checked {
-                let check_rect = Rect::from_center_size(box_rect.center(), Vec2::splat(11.5));
-                paint_icon(p, check_rect, Icon::Check, t.on_accent);
-            }
-        }
-        let lbl_resp = ui.add(
-            egui::Label::new(RichText::new(label).size(12.0).color(t.text))
-                .sense(Sense::click())
-                .wrap(),
-        );
-        box_resp.union(lbl_resp)
-    });
-    let resp = outer
-        .inner
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(subtitle);
-    ui.add_space(2.0);
-    ui.add(egui::Label::new(RichText::new(subtitle).size(10.5).color(t.text_muted)).wrap());
-    resp
 }

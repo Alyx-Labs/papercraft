@@ -1269,7 +1269,7 @@ fn draw_color_preview_card(
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(8, 3))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(label).size(10.5).strong().color(pill_fg));
+                                ui.label(RichText::new(label).size(11.5).color(pill_fg));
                             });
                     });
                 }

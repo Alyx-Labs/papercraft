@@ -127,18 +127,18 @@ fn draw_credit_group(
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
-                        ui.label(RichText::new(row.name).size(11.8).strong().color(t.text));
+                        ui.label(RichText::new(row.name).size(12.5).color(t.text));
                         Frame::new()
                             .fill(t.accent_soft)
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(5, 1))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(row.license).size(10.0).color(t.accent));
+                                ui.label(RichText::new(row.license).size(11.0).color(t.accent));
                             });
                     });
                     ui.add_space(2.0);
                     ui.add(
-                        egui::Label::new(RichText::new(row.summary).size(10.8).color(t.text_muted))
+                        egui::Label::new(RichText::new(row.summary).size(11.5).color(t.text_muted))
                             .wrap(),
                     );
                 });
@@ -147,7 +147,7 @@ fn draw_credit_group(
 }
 
 fn draw_notice_block(ui: &mut egui::Ui, heading: &str, body: &str, t: &Tokens) {
-    ui.label(RichText::new(heading).size(11.5).strong().color(t.text));
+    ui.label(RichText::new(heading).size(12.5).color(t.text));
     ui.add_space(4.0);
     Frame::new()
         .fill(t.panel_bg)
@@ -232,8 +232,7 @@ pub(crate) fn render_body(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
             ui.label(
                 RichText::new("Full Redistribution & Font License Texts")
-                    .size(12.2)
-                    .strong()
+                    .size(13.0)
                     .color(t.text),
             );
             let lbl = if show_full {

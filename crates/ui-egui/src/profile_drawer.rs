@@ -817,18 +817,13 @@ fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             paint_icon(ui.painter(), ir, Icon::Library, t.accent);
-            ui.label(
-                egui::RichText::new("Storage")
-                    .size(13.5)
-                    .strong()
-                    .color(t.text),
-            );
+            ui.label(egui::RichText::new("Storage").size(14.0).color(t.text));
         });
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!("{active_notebooks} · {trash_count} in Trash"))
-                    .size(11.5)
+                    .size(12.5)
                     .color(t.text),
             )
             .wrap(),

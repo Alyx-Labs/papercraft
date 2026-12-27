@@ -771,7 +771,7 @@ fn draw_sidebar_header_and_cards(
     let section = BrowseSection::from_step(current_step(app, mode));
 
     // Cover Preview Switcher Card
-    ui.label(RichText::new("Cover").size(11.5).strong().color(
+    ui.label(RichText::new("Cover").size(12.5).color(
         if section == BrowseSection::Cover {
             t.accent
         } else {
@@ -788,7 +788,7 @@ fn draw_sidebar_header_and_cards(
     ui.add_space(12.0);
 
     // Paper Preview Switcher Card
-    ui.label(RichText::new("Paper").size(11.5).strong().color(
+    ui.label(RichText::new("Paper").size(12.5).color(
         if section == BrowseSection::Paper {
             t.accent
         } else {
@@ -906,12 +906,7 @@ fn draw_title_input_block(
     ui: &mut egui::Ui,
     t: &Tokens,
 ) {
-    ui.label(
-        RichText::new("Title")
-            .size(11.5)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new("Title").size(12.5).color(t.text_muted));
     ui.add_space(5.0);
 
     let edit_id = ui.make_persistent_id((mode.id_salt(), "title_input"));
@@ -1206,19 +1201,9 @@ fn draw_organization_controls(
 
     // Row 1 labels: Folder + Favorite
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Folder")
-                .size(11.0)
-                .strong()
-                .color(t.text_muted),
-        );
+        ui.label(RichText::new("Folder").size(12.0).color(t.text_muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new("Favorite")
-                    .size(11.0)
-                    .strong()
-                    .color(t.text_muted),
-            );
+            ui.label(RichText::new("Favorite").size(12.0).color(t.text_muted));
         });
     });
     ui.add_space(4.0);
@@ -1345,12 +1330,7 @@ fn draw_organization_controls(
     });
 
     ui.add_space(10.0);
-    ui.label(
-        RichText::new("Tags")
-            .size(11.0)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new("Tags").size(12.0).color(t.text_muted));
     ui.add_space(4.0);
 
     let add_btn_id = ui.make_persistent_id((mode.id_salt(), "tag_add_btn"));
@@ -1369,7 +1349,7 @@ fn draw_organization_controls(
                 .id(ui.make_persistent_id((mode.id_salt(), "sidebar_tag_input")))
                 .margin(Margin::symmetric(8, 3))
                 .align(Align2::LEFT_CENTER)
-                .font(FontId::proportional(11.5))
+                .font(FontId::proportional(12.5))
                 .hint_text("Add tags..."),
         );
         crate::record_text_edit_snapshot(ui.ctx(), &tag_resp, tag_buf, false, false);
@@ -1470,7 +1450,7 @@ fn measure_tag_chip_width(ui: &egui::Ui, tag_ref: &str, editing: bool, avail_w: 
         (box_w + 60.0).min(avail_w)
     } else {
         let text_w =
-            egui::WidgetText::from(RichText::new(format!("#{tag_ref}")).size(10.5).strong())
+            egui::WidgetText::from(RichText::new(format!("#{tag_ref}")).size(11.5))
                 .into_galley(
                     ui,
                     Some(egui::TextWrapMode::Extend),
@@ -1634,8 +1614,7 @@ fn draw_active_tag_chips(
                                         .add(
                                             egui::Label::new(
                                                 RichText::new(format!("#{tag_ref}"))
-                                                    .size(10.5)
-                                                    .strong()
+                                                    .size(11.5)
                                                     .color(vis.selected_text),
                                             )
                                             .sense(Sense::click()),

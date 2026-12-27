@@ -241,8 +241,7 @@ fn draw_release_header_card(
                 paint_icon(ui.painter(), icon_rect, Icon::MoveDown, t.accent_icon_fg());
                 ui.label(
                     RichText::new(format!("{current_ver} -> {new_ver}"))
-                        .size(14.0)
-                        .strong()
+                        .size(14.5)
                         .color(t.text),
                 );
                 if is_custom_feed {
@@ -252,12 +251,7 @@ fn draw_release_header_card(
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(6, 2))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Dev feed")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(t.accent),
-                            );
+                            ui.label(RichText::new("Dev feed").size(11.5).color(t.accent));
                         });
                 }
             });
@@ -271,7 +265,7 @@ fn draw_release_header_card(
             } else {
                 current_platform_label()
             };
-            ui.label(RichText::new(size_label).size(11.5).color(t.text_muted));
+            ui.label(RichText::new(size_label).size(12.5).color(t.text_muted));
         });
 }
 
@@ -289,12 +283,7 @@ fn draw_release_notes_box(ui: &mut egui::Ui, notes: &str, t: &Tokens) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("What's new")
-                    .size(12.0)
-                    .strong()
-                    .color(t.text),
-            );
+            ui.label(RichText::new("What's new").size(13.0).color(t.text));
             ui.add_space(4.0);
             let notes_scroll_id = ui.make_persistent_id("papercraft_update_notes_scroll");
             let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), notes_scroll_id);
@@ -307,7 +296,7 @@ fn draw_release_notes_box(ui: &mut egui::Ui, notes: &str, t: &Tokens) {
             }
             let scroll_out = area.show(ui, |ui| {
                 ui.add(
-                    egui::Label::new(RichText::new(display).size(11.5).color(t.text_muted)).wrap(),
+                    egui::Label::new(RichText::new(display).size(12.5).color(t.text_muted)).wrap(),
                 );
             });
             if scroll_out.inner_rect.width() >= 24.0 {
@@ -362,14 +351,9 @@ fn draw_download_progress_box(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(status_label)
-                        .size(12.0)
-                        .strong()
-                        .color(t.text),
-                );
+                ui.label(RichText::new(status_label).size(13.0).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(crate::theme::ui_label_strong(readout, 11.5, t.accent));
+                    ui.label(crate::theme::ui_label_strong(readout, 12.5, t.accent));
                 });
             });
             ui.add_space(7.0);
@@ -453,7 +437,7 @@ fn draw_status_box(
                 ui.label(RichText::new(title).size(12.5).strong().color(fg));
             });
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(body).size(11.5).color(t.text_muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(body).size(12.5).color(t.text_muted)).wrap());
         });
 }
 
@@ -476,7 +460,7 @@ fn draw_notice_box(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), ir, Icon::AlertCircle, fg);
-                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(fg)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(fg)).wrap());
             });
         });
 }

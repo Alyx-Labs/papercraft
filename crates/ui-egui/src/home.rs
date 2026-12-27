@@ -1211,8 +1211,7 @@ fn draw_home_header_vertical(
                 ui.add(
                     egui::Label::new(
                         RichText::new(stage_label)
-                            .size(8.5)
-                            .strong()
+                            .size(9.5)
                             .color(t.header_fg_muted),
                     )
                     .selectable(false),
@@ -1752,8 +1751,7 @@ fn draw_section_header_title(
 
     let badge_galley = egui::WidgetText::from(
         RichText::new(badge_text)
-            .size(11.0)
-            .strong()
+            .size(11.5)
             .color(vis.selected_text),
     )
     .into_galley(

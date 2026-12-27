@@ -2215,7 +2215,7 @@ impl SidebarEdgeSize {
                 chevron_gap: 4.0,
                 chevron_dim: 12.0,
                 pad_inner: 8.0,
-                font_size: 12.0,
+                font_size: 12.5,
                 inner_radius: 9,
             },
             Self::Toolbar => EdgeMetrics {
@@ -2606,7 +2606,7 @@ impl SwitchLayout {
                 track_h: 28.0,
                 track_radius: 9,
                 pill_radius: 7,
-                font_size: 11.8,
+                font_size: 12.5,
                 icon_dim: 14.0,
                 pad_x: 7.0,
                 gap: 4.5,
@@ -2616,7 +2616,7 @@ impl SwitchLayout {
                 track_h: 32.0,
                 track_radius: 11,
                 pill_radius: 9,
-                font_size: 13.0,
+                font_size: 13.5,
                 icon_dim: 16.0,
                 pad_x: 8.5,
                 gap: 5.5,
@@ -2636,7 +2636,7 @@ impl SwitchLayout {
                 track_h: 32.0,
                 track_radius: 11,
                 pill_radius: 9,
-                font_size: 12.0,
+                font_size: 12.5,
                 icon_dim: 14.0,
                 pad_x: 7.0,
                 gap: 4.5,
@@ -3382,14 +3382,14 @@ pub fn chip_close_button(ui: &mut egui::Ui, tooltip: &str, color: Color32, t: &T
 }
 
 /// Outer width (in logical points) of the capsule boolean toggle switch.
-pub const TOGGLE_SWITCH_WIDTH: f32 = 44.0;
+pub const TOGGLE_SWITCH_WIDTH: f32 = 50.0;
 /// Outer height (in logical points) of the capsule boolean toggle switch.
-pub const TOGGLE_SWITCH_HEIGHT: f32 = 20.0;
+pub const TOGGLE_SWITCH_HEIGHT: f32 = 24.0;
 const TOGGLE_THUMB_PAD: f32 = 2.0;
-pub(crate) const TOGGLE_THUMB_WIDTH: f32 = 24.0;
-pub(crate) const TOGGLE_THUMB_HEIGHT: f32 = 16.0;
+pub(crate) const TOGGLE_THUMB_WIDTH: f32 = 28.0;
+pub(crate) const TOGGLE_THUMB_HEIGHT: f32 = 20.0;
 const TOGGLE_THUMB_PRESS_EXPAND_W: f32 = 3.0;
-const TOGGLE_THUMB_PRESS_EXPAND_H: f32 = 0.8;
+const TOGGLE_THUMB_PRESS_EXPAND_H: f32 = 1.0;
 
 /// Returns a neutral capsule track color that preserves contrast behind a theme-colored
 /// `thumb_color` across Light, Dark, and Infinite themes.
@@ -3413,7 +3413,7 @@ fn neutral_contrast_track(thumb_color: Color32, t: &Tokens) -> Color32 {
     }
 }
 
-/// Renders an animated boolean capsule toggle switch (`44x20`) with a theme-colored elongated
+/// Renders an animated boolean capsule toggle switch (`50x24`) with a theme-colored elongated
 /// thumb when ON, borderless neutral contrast pill track, and soft elevation shadow.
 pub fn toggle_switch(
     ui: &mut egui::Ui,
@@ -3686,6 +3686,139 @@ pub(crate) fn paint_capsule_slider(
     thumb_rect
 }
 
+/// Configuration for a right-aligned capsule toggle switch row.
+pub struct ToggleSwitchRowSpec<'a> {
+    pub label: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub tooltip: &'a str,
+    pub enabled: bool,
+    pub min_height: f32,
+}
+
+fn measure_toggle_row_text_height(
+    ui: &egui::Ui,
+    label: &str,
+    subtitle: Option<&str>,
+    label_w: f32,
+) -> f32 {
+    let title_h = egui::WidgetText::from(egui::RichText::new(label).size(13.0))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            label_w,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y;
+    let Some(sub) = subtitle.filter(|s| !s.is_empty()) else {
+        return title_h;
+    };
+    let sub_h = egui::WidgetText::from(egui::RichText::new(sub).size(11.5))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            label_w,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y;
+    title_h + 2.0 + sub_h
+}
+
+/// Renders a settings row using right-to-left auto layout so every toggle switch aligns flush
+/// to the right edge regardless of label length or wrapping, with optional subtitle and height floor.
+pub fn toggle_switch_row_detailed(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    spec: ToggleSwitchRowSpec<'_>,
+    on: &mut bool,
+    t: &Tokens,
+) -> Response {
+    let was_on = *on;
+    let interactive = spec.enabled && ui.is_enabled();
+    let gap = 10.0_f32;
+    let row_w = ui.available_width().max(TOGGLE_SWITCH_WIDTH);
+    let label_w = (row_w - TOGGLE_SWITCH_WIDTH - gap).max(24.0);
+    let text_h = measure_toggle_row_text_height(ui, spec.label, spec.subtitle, label_w);
+    let min_h = if spec.min_height.is_finite() {
+        spec.min_height.max(0.0)
+    } else {
+        0.0
+    };
+    let row_h = text_h.max(TOGGLE_SWITCH_HEIGHT).max(min_h);
+    let label_color = if interactive { t.text } else { t.text_muted };
+    let label_sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, row_h),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut switch_resp = toggle_switch(ui, id_salt, on, spec.enabled, t);
+            if !spec.tooltip.is_empty() {
+                switch_resp = switch_resp.on_hover_text(spec.tooltip);
+            }
+
+            ui.add_space(gap);
+            let mut label_resp = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(label_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let title_label = egui::Label::new(
+                            egui::RichText::new(spec.label)
+                                .size(13.0)
+                                .color(label_color),
+                        )
+                        .wrap()
+                        .sense(label_sense);
+                        if let Some(sub) = spec.subtitle.filter(|s| !s.is_empty()) {
+                            let top_pad = ((row_h - text_h) * 0.5).max(0.0);
+                            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if top_pad > 0.0 {
+                                    ui.add_space(top_pad);
+                                }
+                                let title_resp = ui.add(title_label);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(sub).size(11.5).color(t.text_muted),
+                                    )
+                                    .wrap(),
+                                );
+                                title_resp
+                            })
+                            .inner
+                        } else {
+                            ui.add(title_label)
+                        }
+                    },
+                )
+                .inner;
+            if interactive {
+                label_resp = label_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            if !spec.tooltip.is_empty() {
+                label_resp = label_resp.on_hover_text(spec.tooltip);
+            }
+            if interactive && label_resp.clicked() {
+                *on = !*on;
+            }
+
+            let mut combined = label_resp.union(switch_resp);
+            if *on != was_on {
+                combined.mark_changed();
+            }
+            combined
+        },
+    )
+    .inner
+}
+
 /// Renders a labeled settings row with a clickable label on the left and a right-aligned pill
 /// switch, with explicit `enabled` state control.
 pub fn toggle_switch_row_enabled(
@@ -3697,55 +3830,19 @@ pub fn toggle_switch_row_enabled(
     enabled: bool,
     t: &Tokens,
 ) -> Response {
-    let was_on = *on;
-    let interactive = enabled && ui.is_enabled();
-    let switch_w = TOGGLE_SWITCH_WIDTH;
-    let gap = 8.0_f32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let label_w = (ui.available_width() - switch_w - gap).max(24.0);
-        let label_color = if interactive { t.text } else { t.text_muted };
-        let label_sense = if interactive {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let mut label_resp = ui
-            .allocate_ui_with_layout(
-                Vec2::new(label_w, 20.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(label).size(12.0).color(label_color))
-                            .wrap()
-                            .sense(label_sense),
-                    )
-                },
-            )
-            .inner;
-        if interactive {
-            label_resp = label_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        if !tooltip.is_empty() {
-            label_resp = label_resp.on_hover_text(tooltip);
-        }
-        if interactive && label_resp.clicked() {
-            *on = !*on;
-        }
-
-        ui.add_space(gap);
-        let mut switch_resp = toggle_switch(ui, id_salt, on, enabled, t);
-        if !tooltip.is_empty() {
-            switch_resp = switch_resp.on_hover_text(tooltip);
-        }
-
-        let mut combined = label_resp.union(switch_resp);
-        if *on != was_on {
-            combined.mark_changed();
-        }
-        combined
-    })
-    .inner
+    toggle_switch_row_detailed(
+        ui,
+        id_salt,
+        ToggleSwitchRowSpec {
+            label,
+            subtitle: None,
+            tooltip,
+            enabled,
+            min_height: 0.0,
+        },
+        on,
+        t,
+    )
 }
 
 /// Renders a labeled settings row with a clickable label on the left and a right-aligned pill switch.
@@ -3765,7 +3862,7 @@ pub fn section_card_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle:
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
         paint_icon(ui.painter(), icon_rect, icon, t.accent_icon_fg());
-        ui.add(egui::Label::new(crate::theme::ui_heading(title, 15.0, t.text)).wrap());
+        ui.add(egui::Label::new(crate::theme::ui_heading(title, 15.5, t.text)).wrap());
     });
     ui.add(egui::Label::new(crate::theme::ui_subtitle(subtitle, t.text_muted)).wrap());
     ui.add_space(4.0);
@@ -5828,10 +5925,15 @@ mod tests {
             out.drop_without_applying_deltas();
         }
 
-        fn find_fills(shape: &egui::Shape, out: &mut Vec<(Color32, Color32, u8)>) {
+        fn find_fills(shape: &egui::Shape, out: &mut Vec<(Color32, Color32, u8, f32)>) {
             match shape {
                 egui::Shape::Rect(rect) => {
-                    out.push((rect.fill, rect.stroke.color, rect.corner_radius.nw));
+                    out.push((
+                        rect.fill,
+                        rect.stroke.color,
+                        rect.corner_radius.nw,
+                        rect.blur_width,
+                    ));
                 }
                 egui::Shape::Vec(items) => {
                     for item in items {
@@ -5846,15 +5948,18 @@ mod tests {
             find_fills(&clipped.shape, &mut rects);
         }
 
+        let thumb_r = (super::TOGGLE_THUMB_HEIGHT * 0.5).round() as u8;
+        let track_r = (super::TOGGLE_SWITCH_HEIGHT * 0.5).round() as u8;
         assert!(
             rects
                 .iter()
-                .any(|&(fill, _, r)| r == 8 && fill == t.primary_btn_bg),
+                .any(|&(fill, _, r, blur)| blur == 0.0 && r == thumb_r && fill == t.primary_btn_bg),
             "expected ON switch capsule knob to use primary_btn_bg {:?}, got {rects:?}",
             t.primary_btn_bg
         );
         assert!(
-            rects.iter().any(|&(fill, stroke, r)| r == 10
+            rects.iter().any(|&(fill, stroke, r, blur)| blur == 0.0
+                && r == track_r
                 && stroke == Color32::TRANSPARENT
                 && fill != t.primary_btn_bg
                 && fill != t.accent
@@ -5863,7 +5968,7 @@ mod tests {
             t.primary_btn_bg
         );
         assert!(
-            !rects.iter().any(|&(fill, _, _)| fill == t.accent),
+            !rects.iter().any(|&(fill, _, _, _)| fill == t.accent),
             "ON switch must not fall back to accent {:?} when primary_btn_bg is customized",
             t.accent
         );
@@ -6067,5 +6172,107 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn toggle_switch_rows_align_flush_right_without_zigzag_across_labels() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let mut a = false;
+        let mut b = true;
+        let mut c = false;
+        let mut d = true;
+        let mut container_right = 0.0_f32;
+
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 260.0))),
+                time: Some(0.05),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(260.0);
+                container_right = ui.available_rect_before_wrap().right();
+                let _ = toggle_switch_row(ui, "align_short", "Auto", "tip", &mut a, &t);
+                let _ = toggle_switch_row(
+                    ui,
+                    "align_medium",
+                    "Draw with stylus only",
+                    "tip",
+                    &mut b,
+                    &t,
+                );
+                let _ = toggle_switch_row(
+                    ui,
+                    "align_wrap",
+                    "A very long toggle label that wraps across multiple lines inside the settings card",
+                    "tip",
+                    &mut c,
+                    &t,
+                );
+                let _ = super::toggle_switch_row_detailed(
+                    ui,
+                    "align_sub",
+                    super::ToggleSwitchRowSpec {
+                        label: "Export pages as separate files",
+                        subtitle: Some("Saves each selected page as its own numbered file."),
+                        tooltip: "tip",
+                        enabled: true,
+                        min_height: 0.0,
+                    },
+                    &mut d,
+                    &t,
+                );
+            },
+        );
+
+        let mut tracks = Vec::new();
+        fn collect_tracks(shape: &egui::Shape, out: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if rs.blur_width == 0.0
+                        && (rs.rect.width() - super::TOGGLE_SWITCH_WIDTH).abs() < 0.5
+                        && (rs.rect.height() - super::TOGGLE_SWITCH_HEIGHT).abs() < 0.5 =>
+                {
+                    out.push(rs.rect);
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_tracks(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            collect_tracks(&clipped.shape, &mut tracks);
+        }
+        out.drop_without_applying_deltas();
+
+        assert_eq!(
+            tracks.len(),
+            4,
+            "expected 4 toggle switch tracks, got {tracks:?}"
+        );
+        let expected_right = tracks[0].right();
+        for rect in &tracks {
+            assert!(
+                (rect.right() - expected_right).abs() < 0.05,
+                "switches must align flush right without zigzag: expected {expected_right}, got {rect:?}"
+            );
+            assert!(
+                (rect.right() - container_right).abs() < 0.5,
+                "switch right edge ({}) should match container right ({container_right})",
+                rect.right()
+            );
+        }
+        assert!(
+            tracks[2].top() > tracks[1].bottom() + 2.0,
+            "multi-line wrapping row must expand vertically without overlapping adjacent switch"
+        );
+        assert!(
+            tracks[3].top() > tracks[2].bottom() + 2.0,
+            "subtitle row must clear preceding wrapping switch row"
+        );
     }
 }

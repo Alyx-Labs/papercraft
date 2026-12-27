@@ -463,13 +463,8 @@ fn draw_new_collection_tile(ui: &mut egui::Ui, tile_w: f32, box_h: f32, t: &Toke
 
             ui.add_space(5.0);
             ui.add(
-                egui::Label::new(
-                    RichText::new("New collection")
-                        .size(11.5)
-                        .strong()
-                        .color(t.text),
-                )
-                .truncate(),
+                egui::Label::new(RichText::new("New collection").size(12.5).color(t.text))
+                    .truncate(),
             );
             if resp
                 .on_hover_text("Create a new collection and save this sticker inside it")
@@ -570,15 +565,14 @@ fn draw_collection_tile(
             ui.add(
                 egui::Label::new(
                     RichText::new(folder_name)
-                        .size(11.5)
-                        .strong()
+                        .size(12.5)
                         .color(if enabled { t.text } else { t.text_muted }),
                 )
                 .truncate(),
             );
             ui.label(
                 RichText::new(members.len().to_string())
-                    .size(10.5)
+                    .size(11.5)
                     .color(t.text_muted),
             );
 
@@ -601,13 +595,13 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     let inner_w = ui.available_width().max(200.0).floor_ui();
     let short_vp = crate::safe_viewport_rect(app, ui.ctx()).height() < 480.0;
 
-    ui.label(RichText::new("Name").size(13.0).strong().color(t.text));
+    ui.label(RichText::new("Name").size(13.5).color(t.text));
     ui.add(
         egui::Label::new(
             RichText::new(
                 "Name this collection to organize your stickers. Leave blank for \"Untitled collection\".",
             )
-            .size(11.0)
+            .size(12.0)
             .color(t.text_muted),
         )
         .wrap(),
@@ -678,12 +672,7 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
                 }
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Selected element")
-                            .size(12.5)
-                            .strong()
-                            .color(t.text),
-                    );
+                    ui.label(RichText::new("Selected element").size(13.0).color(t.text));
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!(

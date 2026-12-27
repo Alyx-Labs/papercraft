@@ -96,7 +96,7 @@ impl ActiveModal {
                 title: "Export Notebook",
                 subtitle: "Choose an export format or print pages directly.",
                 width: 672.0,
-                min_body_height: 476.0,
+                min_body_height: 480.0,
             },
             Self::NewNotebook => DialogSpec {
                 icon: Icon::Notebook,
@@ -138,14 +138,14 @@ impl ActiveModal {
                 title: "Account & Server Sync",
                 subtitle: "Manage local and server accounts.",
                 width: 530.0,
-                min_body_height: 461.0,
+                min_body_height: 464.0,
             },
             Self::AddAccount => DialogSpec {
                 icon: Icon::Account,
                 title: "Add Account",
                 subtitle: "Create a local account or sign in.",
                 width: 460.0,
-                min_body_height: 409.0,
+                min_body_height: 412.0,
             },
             Self::TransferPages => DialogSpec {
                 icon: Icon::Transfer,
@@ -208,7 +208,7 @@ impl ActiveModal {
                 title: "Choose an Account",
                 subtitle: "Pick, create, or sign in to an account.",
                 width: 820.0,
-                min_body_height: 363.0,
+                min_body_height: 365.0,
             },
             Self::ConvertLocalAccount => DialogSpec {
                 icon: Icon::Sync,
@@ -278,7 +278,7 @@ impl ActiveModal {
                 title: "Customize Toolbar",
                 subtitle: "Show, hide, or reorder toolbar tools.",
                 width: 560.0,
-                min_body_height: 691.0,
+                min_body_height: 693.0,
             },
         }
     }

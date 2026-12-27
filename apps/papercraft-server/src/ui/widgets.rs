@@ -74,7 +74,7 @@ pub fn draw_page_header(
         if !subtitle.is_empty() {
             ui.add_space(4.0);
             ui.add(
-                egui::Label::new(egui::RichText::new(subtitle).size(12.0).color(t.text_muted))
+                egui::Label::new(egui::RichText::new(subtitle).size(12.5).color(t.text_muted))
                     .wrap(),
             );
         }
@@ -108,12 +108,12 @@ pub fn draw_section_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle:
         ui.spacing_mut().item_spacing.x = 7.0;
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_icon(ui.painter(), ir, icon, t.accent);
-        ui.label(egui::RichText::new(title).size(14.0).strong().color(t.text));
+        ui.label(egui::RichText::new(title).size(15.0).strong().color(t.text));
     });
     if !subtitle.is_empty() {
         ui.add_space(3.0);
         ui.add(
-            egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_muted)).wrap(),
+            egui::Label::new(egui::RichText::new(subtitle).size(12.5).color(t.text_muted)).wrap(),
         );
     }
 }
@@ -164,7 +164,7 @@ pub fn draw_status_pill(ui: &mut egui::Ui, status: &ServerStatus, on_header: boo
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 paint_icon(ui.painter(), ir, icon, fg);
-                ui.label(egui::RichText::new(label).size(12.0).strong().color(fg));
+                ui.label(egui::RichText::new(label).size(12.5).color(fg));
             });
         });
 }
@@ -278,14 +278,9 @@ pub fn draw_metric_cell(
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
                 paint_icon(ui.painter(), ir, ic, t.text_muted);
             }
-            ui.label(egui::RichText::new(label).size(11.0).color(t.text_muted));
+            ui.label(egui::RichText::new(label).size(12.0).color(t.text_muted));
         });
-        ui.label(
-            egui::RichText::new(value)
-                .size(value_size)
-                .strong()
-                .color(t.text),
-        );
+        ui.label(egui::RichText::new(value).size(value_size).color(t.text));
     });
 }
 

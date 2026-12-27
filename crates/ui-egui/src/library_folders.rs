@@ -833,12 +833,7 @@ fn draw_menu_quick_colors(
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("Quick Color")
-                .size(10.5)
-                .strong()
-                .color(t.text_muted),
-        );
+        ui.label(RichText::new("Quick Color").size(11.5).color(t.text_muted));
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -995,12 +990,7 @@ fn move_folder_menu_contents(
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
-    ui.label(
-        RichText::new("Move to")
-            .size(10.5)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new("Move to").size(11.5).color(t.text_muted));
     ui.add_space(2.0);
     let existing: Vec<String> = tree.iter().map(|entry| entry.path.clone()).collect();
     let current_parent = folder_parent(&node.path);
@@ -1159,12 +1149,7 @@ pub(crate) fn move_to_folder_menu_contents(
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
-    ui.label(
-        RichText::new("Move to")
-            .size(10.5)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new("Move to").size(11.5).color(t.text_muted));
     ui.add_space(2.0);
     let move_scroll_id = ui.make_persistent_id(("papercraft_move_to_folder_scroll", index));
     let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), move_scroll_id);
