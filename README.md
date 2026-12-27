@@ -145,7 +145,8 @@ Pre-built binaries are published on [GitHub Releases (`v0.17.2-beta`)](https://g
   <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><b>Download APK →</b></a> ·
   <a href="https://f-droid.org/packages/ink.papercraft.app/">F-Droid</a> ·
   <a href="distribution/android/obtainium/papercraft.obtainium.json">Obtainium config</a>
-  <sub>(install badges at the top of this page)</sub>
+  <sub>(install badges at the top of this page)</sub><br>
+  <sub><b>Note:</b> F-Droid usually takes around 4–5 days to update, so it is typically behind the latest GitHub Releases.</sub>
 </p>
 
 > [!NOTE]
@@ -237,7 +238,7 @@ Pre-built binaries are published on [GitHub Releases (`v0.17.2-beta`)](https://g
 | **Linux (`x86_64`, Wayland & X11)** | Public Beta (CI-verified) | Wayland `zwp_tablet_v2` stylus support, `ksni` server tray, `zenity`/`kdialog` dialogs, `wl-clipboard`/`xclip`/`xsel` clipboard paste |
 | **macOS (`arm64` & `x86_64`)** | Experimental (Beta) | Built in CI for Apple Silicon & Intel (`osascript` dialogs, `pbpaste`/`pbcopy`); pending physical Mac testing |
 | **Web (WebAssembly)** | Public Beta | Runs 100% client-side ([web.papercraft.ink](https://web.papercraft.ink/)) with IndexedDB persistence, cross-tab sync, and W3C `PointerEvent` stylus input |
-| **Android (`arm64-v8a`)** | Public Beta — Releases & [F-Droid](https://f-droid.org/packages/ink.papercraft.app/) | Android 8.0+ (`minSdk` 26) with stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional sync |
+| **Android (`arm64-v8a`)** | Public Beta — Releases & [F-Droid](https://f-droid.org/packages/ink.papercraft.app/) | Android 8.0+ (`minSdk` 26) with stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional sync *(F-Droid typically lags ~4–5 days behind GitHub Releases)* |
 | **iOS & iPadOS** | Upcoming | Planned lightweight port on the same decoupled `L0–L5` Rust engine |
 
 ### System requirements
