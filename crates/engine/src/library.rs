@@ -2229,10 +2229,29 @@ mod tests {
             Some("#14221C".to_string())
         );
 
+        assert_infinite_bg_canvas_and_reset(&mut reopened);
+    }
+
+    fn assert_infinite_bg_canvas_and_reset(reopened: &mut Session) {
         reopened
             .execute("theme.set", &json!({ "clear_infinite_canvas_color": true }))
             .unwrap();
         assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
+
+        reopened
+            .execute(
+                "theme.set",
+                &json!({ "infinite_background_color_hex": "#FCE7F3" }),
+            )
+            .unwrap();
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
+                .background_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FCE7F3".to_string())
+        );
 
         reopened
             .execute(
@@ -2249,6 +2268,7 @@ mod tests {
         assert!(reopened.prefs.infinite_theme.custom_color.is_none());
         assert!((reopened.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(reopened.prefs.infinite_theme.auto_contrast);
+        assert!(reopened.prefs.infinite_theme.background_color.is_none());
         assert!(reopened.prefs.infinite_theme.icon_color.is_none());
         assert!(reopened.prefs.infinite_theme.button_color.is_none());
         assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
@@ -2308,6 +2328,14 @@ mod tests {
             reopened
                 .execute(
                     "theme.set",
+                    &json!({ "infinite_background_color_hex": "bad-hex" })
+                )
+                .is_err()
+        );
+        assert!(
+            reopened
+                .execute(
+                    "theme.set",
                     &json!({ "infinite_icon_color_hex": "bad-hex" })
                 )
                 .is_err()
@@ -2343,6 +2371,7 @@ mod tests {
                     "color_hex": "#2563EB",
                     "tint_intensity": 80.0,
                     "auto_contrast": false,
+                    "background_color_hex": "#FAF5EC",
                     "icon_color_hex": "#FFFFFF",
                     "button_color_hex": "#CD0909",
                     "canvas_color_hex": "#1E293B"
@@ -2363,6 +2392,14 @@ mod tests {
         );
         assert!((session.prefs.infinite_theme.tint_intensity - 80.0).abs() < 0.5);
         assert!(!session.prefs.infinite_theme.auto_contrast);
+        assert_eq!(
+            session
+                .prefs
+                .infinite_theme
+                .background_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FAF5EC".to_string())
+        );
         assert_eq!(
             session
                 .prefs
@@ -2402,6 +2439,7 @@ mod tests {
                     "color_hex": "#16A34A",
                     "tint_intensity": 65.0,
                     "auto_contrast": true,
+                    "clear_background_color": true,
                     "clear_icon_color": true,
                     "clear_button_color": true,
                     "clear_canvas_color": true,
@@ -2444,6 +2482,7 @@ mod tests {
         );
         assert!((session.prefs.infinite_theme.tint_intensity - 65.0).abs() < 0.5);
         assert!(session.prefs.infinite_theme.auto_contrast);
+        assert!(session.prefs.infinite_theme.background_color.is_none());
         assert!(session.prefs.infinite_theme.icon_color.is_none());
         assert!(session.prefs.infinite_theme.button_color.is_none());
         assert!(session.prefs.infinite_theme.canvas_color.is_none());
@@ -2463,6 +2502,14 @@ mod tests {
         );
         assert!((session.prefs.infinite_theme.tint_intensity - 80.0).abs() < 0.5);
         assert!(!session.prefs.infinite_theme.auto_contrast);
+        assert_eq!(
+            session
+                .prefs
+                .infinite_theme
+                .background_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FAF5EC".to_string())
+        );
         assert_eq!(
             session
                 .prefs
@@ -2501,6 +2548,14 @@ mod tests {
                 .execute(
                     "theme.saveInfinitePreset",
                     &json!({ "color_hex": "bad-hex" })
+                )
+                .is_err()
+        );
+        assert!(
+            session
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({ "color_hex": "#2563EB", "background_color_hex": "bad-hex" })
                 )
                 .is_err()
         );

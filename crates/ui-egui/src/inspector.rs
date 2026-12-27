@@ -3025,7 +3025,34 @@ mod auto_contrast_ui_tests {
                 .center()
                 .y;
 
-        let icon_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Icon Color")
+        let bg_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Background")
+            .expect("Background tab in centered modal");
+        let shapes_bg_tab = click_at(ctx, app, bg_tab_r.center(), time_s);
+        assert!(find_text_rect_in_shapes(&shapes_bg_tab, "Hex").is_some());
+        let bg_auto_contrast_y = find_exact_text_rect_in_shapes(&shapes_bg_tab, "Auto-contrast")
+            .expect("Auto-contrast on Background tab")
+            .center()
+            .y;
+        assert!(
+            (bg_auto_contrast_y - ui_auto_contrast_y).abs() <= 0.5,
+            "switching UI Color -> Background moved Auto-contrast from {ui_auto_contrast_y} to {bg_auto_contrast_y}"
+        );
+        let warm_cream = egui::Color32::from_rgb(0xFA, 0xF5, 0xEC);
+        let cream_swatch_r = find_modal_swatch_rect(&shapes_bg_tab, warm_cream)
+            .expect("Warm Cream background starter swatch");
+        let shapes_bg_picked = click_at(ctx, app, cream_swatch_r.center(), time_s);
+        assert!(app.view.infinite_preset_editor.background_color_custom);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .background_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FAF5EC".to_string())
+        );
+        assert_eq!(Tokens::for_prefs(&app.session.prefs).panel_bg, warm_cream);
+
+        let icon_tab_r = find_text_rect_in_shapes(&shapes_bg_picked, "Icon Color")
             .expect("Icon Color tab in centered modal");
         let shapes_icon_tab = click_at(ctx, app, icon_tab_r.center(), time_s);
         assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Hex").is_some());
@@ -3139,6 +3166,14 @@ mod auto_contrast_ui_tests {
         assert_eq!(saved.name, "Ocean Daylight");
         assert_eq!(saved.base_theme, UiTheme::Light);
         assert!(!saved.auto_contrast);
+        assert_eq!(
+            saved.background_color.map(papercraft_color::Color::to_hex),
+            Some("#FAF5EC".to_string())
+        );
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).panel_bg,
+            egui::Color32::from_rgb(0xFA, 0xF5, 0xEC)
+        );
         assert!(saved.icon_color.is_some());
         assert_eq!(
             saved.button_color.map(papercraft_color::Color::to_hex),
@@ -3252,11 +3287,21 @@ mod auto_contrast_ui_tests {
         let shapes_preview_canvas = click_at(ctx, app, forest_swatch_r3.center(), time_s);
         assert!(app.session.prefs.infinite_theme.canvas_color.is_some());
 
-        let cancel_r = find_text_rect_in_shapes(&shapes_preview_canvas, "Cancel")
+        let bg_tab_r2 = find_text_rect_in_shapes(&shapes_preview_canvas, "Background")
+            .expect("Background tab inside second modal open");
+        let shapes_bg_tab2 = click_at(ctx, app, bg_tab_r2.center(), time_s);
+        let warm_cream2 = egui::Color32::from_rgb(0xFA, 0xF5, 0xEC);
+        let cream_swatch_r2 = find_modal_swatch_rect(&shapes_bg_tab2, warm_cream2)
+            .expect("Warm Cream background swatch on second modal open");
+        let shapes_preview_bg = click_at(ctx, app, cream_swatch_r2.center(), time_s);
+        assert!(app.session.prefs.infinite_theme.background_color.is_some());
+
+        let cancel_r = find_text_rect_in_shapes(&shapes_preview_bg, "Cancel")
             .expect("Cancel button in modal footer");
         let shapes_canceled = click_at(ctx, app, cancel_r.center(), time_s);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(app.session.prefs.infinite_theme.background_color.is_none());
         assert_eq!(
             app.session
                 .prefs

@@ -10279,7 +10279,8 @@ fn default_infinite_auto_contrast() -> bool {
 
 /// Studio UI appearance modifier layered atop [`UiTheme::Light`] or [`UiTheme::Dark`]
 /// (never affecting document paper, ink, or exports). Supports exact custom UI color
-/// theming (`custom_color` + `tint_intensity`), manual `icon_color`, manual `button_color`
+/// theming (`custom_color` + `tint_intensity`), custom `background_color` for UI frame
+/// surfaces (panels, sidebars, cards, and modals), manual `icon_color`, manual `button_color`
 /// for primary action buttons, custom `canvas_color` for the workspace backdrop outside
 /// the page, `auto_contrast` toggle, and legacy hue/saturation adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -10301,6 +10302,9 @@ pub struct InfiniteThemeConfig {
     /// When true (default), Infinite adjusts foregrounds, icons, and accents automatically for contrast.
     #[serde(default = "default_infinite_auto_contrast")]
     pub auto_contrast: bool,
+    /// Optional custom UI background / frame surface color (panels, sidebars, cards, and modals).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<Color>,
     /// Optional manual icon & chrome foreground color chosen by the user in Infinite mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<Color>,
@@ -10321,6 +10325,7 @@ impl Default for InfiniteThemeConfig {
             custom_color: None,
             tint_intensity: Self::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
+            background_color: None,
             icon_color: None,
             button_color: None,
             canvas_color: None,
@@ -10390,6 +10395,7 @@ impl InfiniteThemeConfig {
             custom_color: self.custom_color.map(Self::sanitize_custom_color),
             tint_intensity: Self::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
+            background_color: self.background_color.map(Self::sanitize_custom_color),
             icon_color: self.icon_color.map(Self::sanitize_custom_color),
             button_color: self.button_color.map(Self::sanitize_custom_color),
             canvas_color: self.canvas_color.map(Self::sanitize_custom_color),
@@ -10404,6 +10410,7 @@ impl InfiniteThemeConfig {
         }
         let clean = self.sanitized();
         if clean.custom_color.is_some()
+            || clean.background_color.is_some()
             || clean.icon_color.is_some()
             || clean.button_color.is_some()
             || clean.canvas_color.is_some()
@@ -10418,11 +10425,12 @@ impl InfiniteThemeConfig {
         hue_is_zero && sat_is_default
     }
 
-    /// True when custom color, icon color, button color, canvas backdrop color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
+    /// True when custom color, background color, icon color, button color, canvas backdrop color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
     #[must_use]
     pub fn is_customized(self) -> bool {
         let clean = self.sanitized();
         clean.custom_color.is_some()
+            || clean.background_color.is_some()
             || clean.icon_color.is_some()
             || clean.button_color.is_some()
             || clean.canvas_color.is_some()
@@ -10445,7 +10453,7 @@ pub fn sanitize_infinite_preset_name(raw: &str) -> String {
     sanitize_trimmed_text(raw, MAX_INFINITE_PRESET_NAME_LEN, "Custom Color")
 }
 
-/// Named user-saved Infinite theme preset storing UI color, base mode, surface tint, icon color, primary button color, canvas backdrop color, and contrast mode.
+/// Named user-saved Infinite theme preset storing UI color, base mode, surface tint, UI background color, icon color, primary button color, canvas backdrop color, and contrast mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemePreset {
@@ -10458,6 +10466,8 @@ pub struct InfiniteThemePreset {
     pub tint_intensity: f32,
     #[serde(default = "default_infinite_auto_contrast")]
     pub auto_contrast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10475,6 +10485,7 @@ impl Default for InfiniteThemePreset {
             color: Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
             tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
+            background_color: None,
             icon_color: None,
             button_color: None,
             canvas_color: None,
@@ -10493,6 +10504,9 @@ impl InfiniteThemePreset {
             color: InfiniteThemeConfig::sanitize_custom_color(self.color),
             tint_intensity: InfiniteThemeConfig::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
+            background_color: self
+                .background_color
+                .map(InfiniteThemeConfig::sanitize_custom_color),
             icon_color: self
                 .icon_color
                 .map(InfiniteThemeConfig::sanitize_custom_color),
@@ -10516,6 +10530,7 @@ impl InfiniteThemePreset {
             custom_color: Some(clean.color),
             tint_intensity: clean.tint_intensity,
             auto_contrast: clean.auto_contrast,
+            background_color: clean.background_color,
             icon_color: clean.icon_color,
             button_color: clean.button_color,
             canvas_color: clean.canvas_color,
@@ -10537,6 +10552,11 @@ impl InfiniteThemePreset {
             .custom_color
             .is_some_and(|c| same_rgb(c, clean.color));
         let tint_matches = (clean_inf.tint_intensity - clean.tint_intensity).abs() < 0.5;
+        let background_matches = match (clean_inf.background_color, clean.background_color) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_rgb(a, b),
+            _ => false,
+        };
         let icon_matches = match (clean_inf.icon_color, clean.icon_color) {
             (None, None) => true,
             (Some(a), Some(b)) => same_rgb(a, b),
@@ -10555,6 +10575,7 @@ impl InfiniteThemePreset {
         color_matches
             && tint_matches
             && clean_inf.auto_contrast == clean.auto_contrast
+            && background_matches
             && icon_matches
             && button_matches
             && canvas_matches
@@ -10605,6 +10626,7 @@ fn starter_preset(
         color: Color::from_rgba8(ur, ug, ub, 0xFF),
         tint_intensity: 0.0,
         auto_contrast: true,
+        background_color: None,
         icon_color: Some(Color::from_rgba8(ir, ig, ib, 0xFF)),
         button_color: None,
         canvas_color: Some(Color::from_rgba8(cr, cg, cb, 0xFF)),
@@ -10633,6 +10655,7 @@ fn colorful_starter_preset(spec: ColorfulStarterSpec) -> InfiniteThemePreset {
         color: Color::from_rgba8(ur, ug, ub, 0xFF),
         tint_intensity: spec.tint_intensity,
         auto_contrast: true,
+        background_color: None,
         icon_color: spec
             .icon_rgb
             .map(|[r, g, b]| Color::from_rgba8(r, g, b, 0xFF)),
@@ -14432,6 +14455,7 @@ mod tests {
         assert!(def.infinite_theme.custom_color.is_none());
         assert!((def.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(def.infinite_theme.auto_contrast);
+        assert!(def.infinite_theme.background_color.is_none());
         assert!(def.infinite_theme.icon_color.is_none());
         assert!(def.infinite_theme.button_color.is_none());
         assert!(def.infinite_theme.canvas_color.is_none());
@@ -14441,6 +14465,7 @@ mod tests {
         let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
         assert_eq!(legacy.infinite_theme, InfiniteThemeConfig::default());
         assert!(legacy.infinite_theme.auto_contrast);
+        assert!(legacy.infinite_theme.background_color.is_none());
         assert!(legacy.infinite_theme.icon_color.is_none());
         assert!(legacy.infinite_theme.button_color.is_none());
         assert!(legacy.infinite_theme.canvas_color.is_none());
@@ -14454,6 +14479,7 @@ mod tests {
             custom_color: Some(Color::new(2.0, f32::NAN, -0.5, 0.25)),
             tint_intensity: f32::NAN,
             auto_contrast: false,
+            background_color: Some(Color::new(f32::NAN, 1.4, -0.2, 0.3)),
             icon_color: Some(Color::new(-1.0, 2.0, f32::INFINITY, 0.1)),
             button_color: Some(Color::new(0.9, -0.4, f32::INFINITY, 0.2)),
             canvas_color: Some(Color::new(0.25, f32::NAN, 1.8, 0.4)),
@@ -14465,6 +14491,10 @@ mod tests {
         assert!((cleaned.tint_intensity - 100.0).abs() < 1e-6);
         assert_eq!(cleaned.custom_color, Some(Color::new(1.0, 0.0, 0.0, 1.0)));
         assert!(!cleaned.auto_contrast);
+        assert_eq!(
+            cleaned.background_color,
+            Some(Color::new(0.0, 1.0, 0.0, 1.0))
+        );
         assert_eq!(cleaned.icon_color, Some(Color::new(0.0, 1.0, 0.0, 1.0)));
         assert_eq!(cleaned.button_color, Some(Color::new(0.9, 0.0, 0.0, 1.0)));
         assert_eq!(cleaned.canvas_color, Some(Color::new(0.25, 0.0, 1.0, 1.0)));
@@ -14478,6 +14508,7 @@ mod tests {
             custom_color: None,
             tint_intensity: 240.0,
             auto_contrast: true,
+            background_color: None,
             icon_color: None,
             button_color: None,
             canvas_color: None,
@@ -14487,6 +14518,14 @@ mod tests {
         assert!((clamped.saturation_percent - 0.0).abs() < 1e-6);
         assert!((clamped.tint_intensity - 100.0).abs() < 1e-6);
         assert!(clamped.is_customized());
+
+        let background_only = InfiniteThemeConfig {
+            enabled: true,
+            background_color: Some(Color::from_hex("#FAF5EC").expect("warm cream bg hex")),
+            ..InfiniteThemeConfig::default()
+        };
+        assert!(!background_only.is_identity());
+        assert!(background_only.is_customized());
 
         let button_only = InfiniteThemeConfig {
             enabled: true,
@@ -14507,6 +14546,7 @@ mod tests {
 
     fn assert_infinite_theme_roundtrip_and_presets() {
         let rose = Color::from_hex("#E11D48").expect("rose hex");
+        let bg_cream = Color::from_hex("#FAF5EC").expect("warm cream hex");
         let icon_indigo = Color::from_hex("#312E81").expect("indigo hex");
         let button_crimson = Color::from_hex("#CD0909").expect("crimson hex");
         let canvas_slate = Color::from_hex("#1E293B").expect("slate hex");
@@ -14519,6 +14559,7 @@ mod tests {
                 custom_color: Some(rose),
                 tint_intensity: 75.0,
                 auto_contrast: false,
+                background_color: Some(bg_cream),
                 icon_color: Some(icon_indigo),
                 button_color: Some(button_crimson),
                 canvas_color: Some(canvas_slate),
@@ -14530,6 +14571,7 @@ mod tests {
                 color: Color::new(2.0, 0.25, -0.4, 0.3),
                 tint_intensity: 145.0,
                 auto_contrast: false,
+                background_color: Some(Color::new(-0.3, 1.2, 0.6, 0.4)),
                 icon_color: Some(Color::new(-0.2, 0.5, 1.5, 0.2)),
                 button_color: Some(Color::new(0.8, 1.6, -0.2, 0.4)),
                 canvas_color: Some(Color::new(1.5, -0.3, 0.4, 0.1)),
@@ -14551,6 +14593,10 @@ mod tests {
         assert!((clean_presets[0].tint_intensity - 100.0).abs() < 1e-6);
         assert!(!clean_presets[0].auto_contrast);
         assert_eq!(
+            clean_presets[0].background_color,
+            Some(Color::new(0.0, 1.0, 0.6, 1.0))
+        );
+        assert_eq!(
             clean_presets[0].icon_color,
             Some(Color::new(0.0, 0.5, 1.0, 1.0))
         );
@@ -14564,6 +14610,9 @@ mod tests {
         );
         let active_cfg = clean_presets[0].to_infinite_config();
         assert!(clean_presets[0].matches_active(UiTheme::Light, active_cfg));
+        let mut mismatched_background = active_cfg;
+        mismatched_background.background_color = None;
+        assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_background));
         let mut mismatched_button = active_cfg;
         mismatched_button.button_color = None;
         assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_button));

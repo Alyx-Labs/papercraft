@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn defaults_match_initial_protocol_and_min_server_version() {
-        assert_eq!(PROTOCOL_VERSION, 15);
+        assert_eq!(PROTOCOL_VERSION, 16);
         assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.11.0");
     }
 
@@ -398,7 +398,7 @@ mod tests {
             ServerCompatibilityStatus::ServerProtocolOutdated {
                 server_version: "0.15.0".to_string(),
                 server_protocol: 14,
-                client_protocol: 15,
+                client_protocol: PROTOCOL_VERSION,
             }
         );
     }

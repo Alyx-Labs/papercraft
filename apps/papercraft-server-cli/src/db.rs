@@ -2953,6 +2953,119 @@ mod tests {
     }
 
     #[test]
+    fn studio_prefs_infinite_background_color_roundtrips_and_legacy_row_defaults() {
+        use papercraft_doc::{InfiniteThemeConfig, InfiniteThemePreset, UiTheme};
+
+        let legacy_row_json = serde_json::json!({
+            "version": 1,
+            "updated_at_ms": 1_700_000_000_000_i64,
+            "content_hash": "abc",
+            "prefs": {}
+        })
+        .to_string();
+        let legacy_row: StoredPrefsRow =
+            from_json(&legacy_row_json).expect("legacy StoredPrefsRow should deserialize");
+        assert!(legacy_row.prefs.infinite_theme.background_color.is_none());
+
+        let temp = TempDbDir::new("infinite_background_prefs");
+        let db = ServerDb::open(&temp.0.join("sync.redb")).expect("open temp db");
+        let auth = db
+            .register_user(
+                "bgthemeuser",
+                "strong-password-1",
+                Some("Bg Theme User"),
+                Some("TestDesktop"),
+                true,
+                TokenTtls {
+                    access_ttl_ms: 60_000,
+                    refresh_ttl_ms: 600_000,
+                },
+            )
+            .expect("register user");
+
+        let blush = serde_json::from_value(serde_json::json!({
+            "r": 0xFC as f32 / 255.0,
+            "g": 0xE7 as f32 / 255.0,
+            "b": 0xF3 as f32 / 255.0,
+            "a": 1.0
+        }))
+        .expect("blush color");
+        let cream = serde_json::from_value(serde_json::json!({
+            "r": 0xFA as f32 / 255.0,
+            "g": 0xF5 as f32 / 255.0,
+            "b": 0xEC as f32 / 255.0,
+            "a": 1.0
+        }))
+        .expect("cream color");
+        let violet = serde_json::from_value(serde_json::json!({
+            "r": 0x7C as f32 / 255.0,
+            "g": 0x3A as f32 / 255.0,
+            "b": 0xED as f32 / 255.0,
+            "a": 1.0
+        }))
+        .expect("violet color");
+        let teal = serde_json::from_value(serde_json::json!({
+            "r": 0x24 as f32 / 255.0,
+            "g": 0x5F as f32 / 255.0,
+            "b": 0x7C as f32 / 255.0,
+            "a": 1.0
+        }))
+        .expect("teal color");
+        let custom_prefs = UserStudioConfig {
+            theme: UiTheme::Light,
+            infinite_theme: InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(violet),
+                background_color: Some(blush),
+                ..InfiniteThemeConfig::default()
+            },
+            infinite_theme_presets: vec![InfiniteThemePreset {
+                id: "bg_preset_1".to_string(),
+                name: "Cream Studio".to_string(),
+                base_theme: UiTheme::Light,
+                color: teal,
+                background_color: Some(cream),
+                ..InfiniteThemePreset::default()
+            }],
+            ..UserStudioConfig::default()
+        };
+        let push_resp = db
+            .push_changes(
+                &auth.user.user_id,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "TestDesktop".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: Some(LocalPrefsPush {
+                        base_version: 0,
+                        content_hash: canonical_prefs_hash(&custom_prefs),
+                        prefs: custom_prefs,
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect("push studio prefs");
+        assert_eq!(push_resp.prefs_version, 1);
+        assert!(push_resp.prefs_conflict.is_none());
+
+        let pulled = db
+            .pull_changes(&auth.user.user_id, 0)
+            .expect("pull studio prefs");
+        let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
+        assert_eq!(
+            remote_prefs.prefs.infinite_theme.background_color,
+            Some(blush)
+        );
+        assert_eq!(remote_prefs.prefs.infinite_theme_presets.len(), 1);
+        assert_eq!(
+            remote_prefs.prefs.infinite_theme_presets[0].background_color,
+            Some(cream)
+        );
+    }
+
+    #[test]
     fn studio_prefs_unlimited_stickers_and_collections_roundtrip() {
         use papercraft_doc::{InkStroke, PenSettings, SavedElement, StrokeId, StrokeSample};
 

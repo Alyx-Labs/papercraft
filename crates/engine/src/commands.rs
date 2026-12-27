@@ -1217,6 +1217,12 @@ struct SetThemeParams {
     #[serde(default)]
     infinite_auto_contrast: Option<bool>,
     #[serde(default)]
+    infinite_background_color: Option<Color>,
+    #[serde(default)]
+    infinite_background_color_hex: Option<String>,
+    #[serde(default)]
+    clear_infinite_background_color: Option<bool>,
+    #[serde(default)]
     infinite_icon_color: Option<Color>,
     #[serde(default)]
     infinite_icon_color_hex: Option<String>,
@@ -1268,6 +1274,12 @@ struct SaveInfiniteThemePresetParams {
     tint_intensity: Option<f32>,
     #[serde(default)]
     auto_contrast: Option<bool>,
+    #[serde(default)]
+    background_color: Option<Color>,
+    #[serde(default)]
+    background_color_hex: Option<String>,
+    #[serde(default)]
+    clear_background_color: Option<bool>,
     #[serde(default)]
     icon_color: Option<Color>,
     #[serde(default)]
@@ -8416,6 +8428,9 @@ impl SetThemeParams {
             || self.clear_infinite_color.is_some()
             || self.infinite_tint_intensity.is_some()
             || self.infinite_auto_contrast.is_some()
+            || self.infinite_background_color.is_some()
+            || self.infinite_background_color_hex.is_some()
+            || self.clear_infinite_background_color.is_some()
             || self.infinite_icon_color.is_some()
             || self.infinite_icon_color_hex.is_some()
             || self.clear_infinite_icon_color.is_some()
@@ -8486,13 +8501,18 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
         || (session.is_sync_ui_scale_enabled() && p.ui_scale.is_some())
 }
 
+struct ParsedInfiniteThemeColors {
+    ui: Option<Color>,
+    background: Option<Color>,
+    icon: Option<Color>,
+    button: Option<Color>,
+    canvas: Option<Color>,
+}
+
 fn apply_infinite_theme_updates(
     infinite: &mut papercraft_doc::InfiniteThemeConfig,
     p: &SetThemeParams,
-    next_ui_color: Option<Color>,
-    next_icon_color: Option<Color>,
-    next_button_color: Option<Color>,
-    next_canvas_color: Option<Color>,
+    colors: ParsedInfiniteThemeColors,
 ) {
     if let Some(enabled) = p.infinite_enabled {
         infinite.enabled = enabled;
@@ -8514,7 +8534,7 @@ fn apply_infinite_theme_updates(
     if p.clear_infinite_color == Some(true) {
         infinite.custom_color = None;
     }
-    if let Some(c) = next_ui_color {
+    if let Some(c) = colors.ui {
         infinite.custom_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
             c,
         ));
@@ -8526,10 +8546,17 @@ fn apply_infinite_theme_updates(
     if let Some(auto_contrast) = p.infinite_auto_contrast {
         infinite.auto_contrast = auto_contrast;
     }
+    if p.clear_infinite_background_color == Some(true) {
+        infinite.background_color = None;
+    }
+    if let Some(c) = colors.background {
+        infinite.background_color =
+            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+    }
     if p.clear_infinite_icon_color == Some(true) {
         infinite.icon_color = None;
     }
-    if let Some(c) = next_icon_color {
+    if let Some(c) = colors.icon {
         infinite.icon_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
             c,
         ));
@@ -8537,7 +8564,7 @@ fn apply_infinite_theme_updates(
     if p.clear_infinite_button_color == Some(true) {
         infinite.button_color = None;
     }
-    if let Some(c) = next_button_color {
+    if let Some(c) = colors.button {
         infinite.button_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
             c,
         ));
@@ -8545,7 +8572,7 @@ fn apply_infinite_theme_updates(
     if p.clear_infinite_canvas_color == Some(true) {
         infinite.canvas_color = None;
     }
-    if let Some(c) = next_canvas_color {
+    if let Some(c) = colors.canvas {
         infinite.canvas_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
             c,
         ));
@@ -8574,7 +8601,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, `enabled_optional_toolbar_tools`, or `toolbar_tool_order`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_background_color`, `infinite_background_color_hex`, `clear_infinite_background_color`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, `dock_presets_pinned`, `hidden_toolbar_tools`, `enabled_optional_toolbar_tools`, or `toolbar_tool_order`",
         ));
     }
     for (field, val) in [
@@ -8595,6 +8622,13 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "infinite_color_hex",
         p.infinite_color,
         p.infinite_color_hex.as_deref(),
+    )?;
+    let next_background_color = validate_optional_theme_color(
+        id,
+        "infinite_background_color",
+        "infinite_background_color_hex",
+        p.infinite_background_color,
+        p.infinite_background_color_hex.as_deref(),
     )?;
     let next_icon_color = validate_optional_theme_color(
         id,
@@ -8630,10 +8664,13 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     apply_infinite_theme_updates(
         &mut session.prefs.infinite_theme,
         &p,
-        next_ui_color,
-        next_icon_color,
-        next_button_color,
-        next_canvas_color,
+        ParsedInfiniteThemeColors {
+            ui: next_ui_color,
+            background: next_background_color,
+            icon: next_icon_color,
+            button: next_button_color,
+            canvas: next_canvas_color,
+        },
     );
     if let Some(toolbar_position) = p.toolbar_position {
         session.prefs.toolbar_position = toolbar_position;
@@ -8745,6 +8782,12 @@ fn cmd_theme_save_infinite_preset(
         }
     };
 
+    let requested_background_color = parse_optional_clearable_color(
+        id,
+        p.clear_background_color,
+        p.background_color,
+        p.background_color_hex.as_deref(),
+    )?;
     let requested_icon_color = parse_optional_clearable_color(
         id,
         p.clear_icon_color,
@@ -8785,6 +8828,9 @@ fn cmd_theme_save_infinite_preset(
         if let Some(auto_c) = p.auto_contrast {
             existing.auto_contrast = auto_c;
         }
+        if let Some(bg_col) = requested_background_color {
+            existing.background_color = bg_col;
+        }
         if let Some(icon_col) = requested_icon_color {
             existing.icon_color = icon_col;
         }
@@ -8824,6 +8870,7 @@ fn cmd_theme_save_infinite_preset(
                 p.tint_intensity.unwrap_or(cur_inf.tint_intensity),
             ),
             auto_contrast: p.auto_contrast.unwrap_or(cur_inf.auto_contrast),
+            background_color: requested_background_color.unwrap_or(cur_inf.background_color),
             icon_color: requested_icon_color.unwrap_or(cur_inf.icon_color),
             button_color: requested_button_color.unwrap_or(cur_inf.button_color),
             canvas_color: requested_canvas_color.unwrap_or(cur_inf.canvas_color),

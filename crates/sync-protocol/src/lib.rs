@@ -63,7 +63,10 @@ pub use compatibility::ServerCompatibilityStatus;
 /// v15 removes the 48-sticker cap on `UserStudioConfig::saved_elements` and the 128-folder cap
 /// on `UserStudioConfig::sticker_folders` so older v14 servers cannot silently truncate stickers
 /// or sticker collections when sanitizing `studio_prefs` on push.
-pub const PROTOCOL_VERSION: u32 = 15;
+/// v16 adds `InfiniteThemeConfig::background_color` and `InfiniteThemePreset::background_color`
+/// so older v15 servers cannot silently drop custom UI background frame colors when re-serializing
+/// `studio_prefs`.
+pub const PROTOCOL_VERSION: u32 = 16;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -1395,7 +1398,7 @@ mod tests {
 
         let mut prefs = UserStudioConfig::default();
         let p1 = canonical_prefs_hash(&prefs);
-        prefs.theme = papercraft_doc::UiTheme::Light;
+        prefs.theme = papercraft_doc::UiTheme::Dark;
         let p2 = canonical_prefs_hash(&prefs);
         assert_ne!(p1, p2);
         prefs.set_folder_color(

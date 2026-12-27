@@ -437,6 +437,9 @@ impl Tokens {
             }
             base
         };
+        if let Some(background_color) = clean.background_color {
+            out.apply_manual_background_color(background_color, clean.auto_contrast);
+        }
         if let Some(icon_color) = clean.icon_color {
             out.apply_manual_icon_color(icon_color, clean.auto_contrast);
         }
@@ -447,6 +450,146 @@ impl Tokens {
             out.canvas_bg = to_color32(InfiniteThemeConfig::sanitize_custom_color(canvas_color));
         }
         out
+    }
+
+    fn apply_manual_background_color(&mut self, background_color: Color, auto_contrast: bool) {
+        let clean_raw = InfiniteThemeConfig::sanitize_custom_color(background_color);
+        let raw = to_color32(clean_raw);
+        let bg_ok_l = oklch_lightness(clean_raw);
+        let dark_ink = Color32::from_rgb(0x18, 0x1A, 0x1F);
+        let surface_is_dark = wcag_contrast(Color32::WHITE, raw) > wcag_contrast(dark_ink, raw);
+
+        let panel_bg = raw;
+        let (toolbar_bg, field_bg) = if surface_is_dark {
+            let mut tb = with_oklch_l(raw, (bg_ok_l + 0.045).clamp(0.16, 0.92));
+            let mut fb = with_oklch_l(raw, (bg_ok_l + 0.085).clamp(0.22, 0.95));
+            if auto_contrast {
+                if wcag_contrast(Color32::WHITE, tb) < 4.6 {
+                    tb = with_oklch_l(raw, (bg_ok_l - 0.045).max(0.10));
+                }
+                if wcag_contrast(Color32::WHITE, fb) < 4.6 {
+                    fb = with_oklch_l(raw, (bg_ok_l - 0.085).max(0.08));
+                }
+            }
+            (tb, fb)
+        } else {
+            let mut tb = with_oklch_l(raw, (bg_ok_l - 0.035).max(0.18));
+            let fb = lerp_c32(raw, Color32::WHITE, 0.42);
+            if auto_contrast && wcag_contrast(dark_ink, tb) < 4.6 {
+                tb = lerp_c32(raw, Color32::WHITE, 0.18);
+            }
+            (tb, fb)
+        };
+
+        let border_raw = if surface_is_dark {
+            with_oklch_l(raw, (bg_ok_l + 0.16).clamp(0.32, 0.85))
+        } else {
+            with_oklch_l(raw, (bg_ok_l - 0.14).max(0.18))
+        };
+        let border = if auto_contrast {
+            ensure_contrast_against(
+                border_raw,
+                &[panel_bg, field_bg],
+                1.28,
+                Some(surface_is_dark),
+            )
+        } else {
+            border_raw
+        };
+
+        let raw_soft = lerp_c32(
+            panel_bg,
+            self.accent,
+            if surface_is_dark { 0.22 } else { 0.16 },
+        );
+        let accent_soft = if auto_contrast {
+            if surface_is_dark && wcag_contrast(Color32::WHITE, raw_soft) < 7.0 {
+                ensure_contrast_against(raw_soft, &[Color32::WHITE], 7.0, Some(false))
+            } else if !surface_is_dark && wcag_contrast(dark_ink, raw_soft) < 7.0 {
+                ensure_contrast_against(raw_soft, &[dark_ink], 7.0, Some(true))
+            } else {
+                raw_soft
+            }
+        } else {
+            raw_soft
+        };
+
+        let body_bgs = [panel_bg, toolbar_bg, field_bg, accent_soft];
+        let (text_seed, muted_seed) = if surface_is_dark {
+            (
+                lerp_c32(
+                    Color32::from_rgb(0xEF, 0xF2, 0xF7),
+                    with_oklch_l(raw, 0.94),
+                    0.14,
+                ),
+                lerp_c32(
+                    Color32::from_rgb(0xA3, 0xAC, 0xB9),
+                    with_oklch_l(raw, 0.75),
+                    0.18,
+                ),
+            )
+        } else {
+            (
+                lerp_c32(
+                    Color32::from_rgb(0x1B, 0x20, 0x28),
+                    with_oklch_l(raw, 0.22),
+                    0.12,
+                ),
+                lerp_c32(
+                    Color32::from_rgb(0x5B, 0x62, 0x6E),
+                    with_oklch_l(raw, 0.45),
+                    0.16,
+                ),
+            )
+        };
+
+        let (text, text_muted) = if auto_contrast {
+            (
+                ensure_contrast_against(text_seed, &body_bgs, 7.0, Some(surface_is_dark)),
+                ensure_contrast_against(muted_seed, &body_bgs, 4.5, Some(surface_is_dark)),
+            )
+        } else {
+            (text_seed, muted_seed)
+        };
+
+        if auto_contrast {
+            let accent =
+                ensure_contrast_against(self.accent, &body_bgs, 4.5, Some(surface_is_dark));
+            let accent_ok_l = oklch_lightness(to_doc_color(accent));
+            let next_hover_l = if surface_is_dark {
+                (accent_ok_l + 0.06).min(0.95)
+            } else {
+                (accent_ok_l - 0.06).max(0.18)
+            };
+            let accent_hover = ensure_contrast_against(
+                with_oklch_l(accent, next_hover_l),
+                &body_bgs,
+                4.5,
+                Some(surface_is_dark),
+            );
+            let on_accent =
+                if wcag_contrast(Color32::WHITE, accent) >= wcag_contrast(dark_ink, accent) {
+                    ensure_contrast_against(Color32::WHITE, &[accent], 4.5, Some(true))
+                } else {
+                    ensure_contrast_against(dark_ink, &[accent], 4.5, Some(false))
+                };
+            self.accent = accent;
+            self.accent_hover = accent_hover;
+            self.on_accent = on_accent;
+            self.primary_btn_bg = accent;
+            self.primary_btn_hover = accent_hover;
+            self.primary_btn_fg = on_accent;
+        }
+
+        self.panel_bg = panel_bg;
+        self.toolbar_bg = toolbar_bg;
+        self.field_bg = field_bg;
+        self.border = border;
+        self.accent_soft = accent_soft;
+        self.text = text;
+        self.text_muted = text_muted;
+        self.icon_fg = text;
+        self.icon_fg_muted = text_muted;
     }
 
     fn apply_manual_icon_color(&mut self, icon_color: Color, auto_contrast: bool) {
@@ -2320,6 +2463,83 @@ mod tests {
         let t_white_on = Tokens::for_theme_with_infinite(UiTheme::Light, cfg_white_on);
         assert!(contrast_ratio(t_white_on.header_fg, t_white_on.header_bg) >= 4.45);
         assert!(contrast_ratio(t_white_on.icon_fg, t_white_on.panel_bg) >= 3.45);
+    }
+
+    #[test]
+    fn manual_background_color_overrides_ui_frame_surfaces_with_readable_contrast() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let ui_blue = Color::from_hex("#245F7C").unwrap();
+        let swatches = [
+            "#FCE7F3", "#FAF5EC", "#0F172A", "#14221C", "#FFFFFF", "#000000", "#CD0909",
+        ];
+
+        for theme in [UiTheme::Light, UiTheme::Dark] {
+            let base_cfg = InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(ui_blue),
+                tint_intensity: 60.0,
+                ..InfiniteThemeConfig::default()
+            };
+            let base_tokens = Tokens::for_theme_with_infinite(theme, base_cfg);
+
+            for hex in swatches {
+                let bg = Color::from_hex(hex).unwrap();
+                let bg32 = super::to_color32(bg);
+                let custom = Tokens::for_theme_with_infinite(
+                    theme,
+                    InfiniteThemeConfig {
+                        background_color: Some(bg),
+                        ..base_cfg
+                    },
+                );
+                assert_eq!(custom.panel_bg, bg32, "{theme:?} {hex}: panel_bg mismatch");
+                assert_eq!(custom.header_bg, base_tokens.header_bg);
+                assert_eq!(custom.tab_strip_bg, base_tokens.tab_strip_bg);
+                assert_eq!(custom.canvas_bg, base_tokens.canvas_bg);
+                assert!(
+                    contrast_ratio(custom.border, custom.panel_bg) >= 1.25,
+                    "{theme:?} {hex}: border contrast too low"
+                );
+                for (name, surf) in [
+                    ("panel_bg", custom.panel_bg),
+                    ("toolbar_bg", custom.toolbar_bg),
+                    ("field_bg", custom.field_bg),
+                ] {
+                    assert!(
+                        contrast_ratio(custom.text, surf) >= 4.45,
+                        "{theme:?} {hex}: text contrast too low on {name}"
+                    );
+                    assert!(
+                        contrast_ratio(custom.text_muted, surf) >= 4.45,
+                        "{theme:?} {hex}: text_muted contrast too low on {name}"
+                    );
+                    assert!(
+                        contrast_ratio(custom.accent, surf) >= 4.45,
+                        "{theme:?} {hex}: accent contrast too low on {name}"
+                    );
+                }
+            }
+
+            // Manual icon_color and button_color still compose on top of background_color.
+            let icon_col = Color::from_hex("#FACC15").unwrap();
+            let btn_col = Color::from_hex("#CD0909").unwrap();
+            let bg = Color::from_hex("#0F172A").unwrap();
+            let composed = Tokens::for_theme_with_infinite(
+                theme,
+                InfiniteThemeConfig {
+                    background_color: Some(bg),
+                    icon_color: Some(icon_col),
+                    button_color: Some(btn_col),
+                    ..base_cfg
+                },
+            );
+            assert_eq!(composed.panel_bg, super::to_color32(bg));
+            assert!(composed.has_custom_icon_color);
+            assert!(contrast_ratio(composed.icon_fg, composed.panel_bg) >= 3.45);
+            assert_eq!(composed.primary_btn_bg, super::to_color32(btn_col));
+        }
     }
 
     #[test]
