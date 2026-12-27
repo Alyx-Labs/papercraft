@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use jni::errors::LogErrorAndDefault;
@@ -45,10 +45,18 @@ struct AndroidPlatformState {
 }
 
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
-static ACTIVITY_REF: OnceLock<Global<JObject<'static>>> = OnceLock::new();
+static ACTIVITY_REF: OnceLock<Mutex<Option<Arc<Global<JObject<'static>>>>>> = OnceLock::new();
 static PLATFORM_STATE: OnceLock<Mutex<AndroidPlatformState>> = OnceLock::new();
 static LIFECYCLE_FLUSH_CV: OnceLock<Condvar> = OnceLock::new();
 static REPAINT_WAKER: OnceLock<Mutex<Option<RepaintWaker>>> = OnceLock::new();
+
+fn activity_ref_lock() -> &'static Mutex<Option<Arc<Global<JObject<'static>>>>> {
+    ACTIVITY_REF.get_or_init(|| Mutex::new(None))
+}
+
+fn current_activity() -> Option<Arc<Global<JObject<'static>>>> {
+    activity_ref_lock().lock().ok().and_then(|g| g.clone())
+}
 
 fn state_lock() -> &'static Mutex<AndroidPlatformState> {
     PLATFORM_STATE.get_or_init(|| Mutex::new(AndroidPlatformState::default()))
@@ -512,7 +520,9 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
         let activity_cast = unsafe { env.as_cast_raw::<JObject>(&raw_obj) }?;
         let activity_obj: &JObject<'_> = &activity_cast;
         let global_ref = env.new_global_ref(activity_obj)?;
-        let _ = ACTIVITY_REF.set(global_ref);
+        if let Ok(mut guard) = activity_ref_lock().lock() {
+            *guard = Some(Arc::new(global_ref));
+        }
         let cls = env.get_object_class(activity_obj)?;
         let natives = [
             // SAFETY: Method name, signature "(FFFFFFIIIIIIIJ)V", and `native_on_stylus_sample` ABI match MainActivity.kt.
@@ -647,6 +657,11 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
         {
             guard.smallest_screen_width_dp = sanitize_smallest_screen_width_dp(sw_dp);
         }
+        if let Ok(mut guard) = state_lock().lock() {
+            guard.pending_back_presses = 0;
+            guard.fullscreen = false;
+            let _ = guard.motion.reset_input_state();
+        }
         env.call_method(
             activity_obj,
             jni_str!("onRustBridgeReady"),
@@ -662,7 +677,7 @@ fn with_activity<T>(
     f: impl FnOnce(&mut jni::Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
 ) -> Option<T> {
     let vm = JAVA_VM.get()?;
-    let activity = ACTIVITY_REF.get()?;
+    let activity = current_activity()?;
     vm.attach_current_thread(|env| f(env, activity.as_obj()))
         .ok()
 }
@@ -837,17 +852,21 @@ pub fn set_fullscreen(enabled: bool) {
 }
 
 pub fn take_back_pressed() -> bool {
-    state_lock()
+    let (consumed, has_more) = state_lock()
         .lock()
         .map(|mut g| {
             if g.pending_back_presses > 0 {
                 g.pending_back_presses -= 1;
-                true
+                (true, g.pending_back_presses > 0)
             } else {
-                false
+                (false, false)
             }
         })
-        .unwrap_or(false)
+        .unwrap_or((false, false));
+    if has_more {
+        request_repaint();
+    }
+    consumed
 }
 
 /// Synchronizes AndroidX `OnBackPressedCallback.isEnabled` with in-app back state.
@@ -999,8 +1018,7 @@ pub fn print_pdf_bytes(
     let vm = JAVA_VM
         .get()
         .ok_or_else(|| "Android print bridge is not initialized.".to_string())?;
-    let activity = ACTIVITY_REF
-        .get()
+    let activity = current_activity()
         .ok_or_else(|| "Android activity is unavailable for printing.".to_string())?;
     vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let j_name = env.new_string(job_name)?;

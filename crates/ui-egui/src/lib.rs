@@ -5343,6 +5343,25 @@ impl PaperCraftApp {
         }
     }
 
+    fn poll_system_back(&mut self, ctx: &egui::Context) {
+        let pressed = self
+            .hooks
+            .poll_back_pressed
+            .as_mut()
+            .is_some_and(|poll| poll());
+        if !pressed {
+            return;
+        }
+        if self.handle_system_back(ctx) {
+            ctx.request_repaint();
+        } else {
+            self.last_system_back_enabled = Some(false);
+            if let Some(fallback) = self.hooks.fallback_system_back.as_mut() {
+                fallback();
+            }
+        }
+    }
+
     /// Handles a tablet/mobile OS back navigation event; returns `true` when consumed in-app.
     pub fn handle_system_back(&mut self, ctx: &egui::Context) -> bool {
         if self.view.active_modal.is_some() {
@@ -5377,6 +5396,7 @@ impl PaperCraftApp {
                     self.view.inspector_open = false;
                 } else if self.view.pages_sidebar_open && self.view.touch_ergonomics_active {
                     self.view.pages_sidebar_open = false;
+                    self.view.pages_footer_actions_open = false;
                 } else {
                     let _ = navigation::navigate_back_from_editor(self);
                 }
@@ -5387,7 +5407,16 @@ impl PaperCraftApp {
                     self.view.library_sidebar_drawer_open = false;
                     true
                 } else if self.view.inspector_open {
-                    self.view.inspector_open = false;
+                    if self.view.account.pending_delete_profile_id.is_some()
+                        || self.view.account.pending_forget_server_key.is_some()
+                        || self.view.account.pending_unsynced_switch.is_some()
+                    {
+                        self.view.account.clear_pending_delete_profile();
+                        self.view.account.clear_pending_forget_server();
+                        self.view.account.clear_pending_unsynced_switch();
+                    } else {
+                        self.view.inspector_open = false;
+                    }
                     true
                 } else if !self.view.library_search.is_empty() {
                     self.view.library_search.clear();
@@ -6461,18 +6490,7 @@ impl PaperCraftApp {
         }
         self.handle_shortcuts(&ctx);
         navigation::handle_pointer_and_gesture_back(self, &ctx, &events, now_s);
-        if self
-            .hooks
-            .poll_back_pressed
-            .as_mut()
-            .is_some_and(|poll| poll())
-            && !self.handle_system_back(&ctx)
-        {
-            self.last_system_back_enabled = Some(false);
-            if let Some(fallback) = self.hooks.fallback_system_back.as_mut() {
-                fallback();
-            }
-        }
+        self.poll_system_back(&ctx);
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
         self.poll_web_storage_events(&ctx);

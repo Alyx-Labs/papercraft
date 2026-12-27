@@ -2950,8 +2950,22 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
                     }
                 }
             }
-            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+            egui::TouchPhase::End => {
                 if app.view.finger_pan_touch_id == Some(id) {
+                    clear_finger_pan(app);
+                }
+            }
+            egui::TouchPhase::Cancel => {
+                if app.view.finger_pan_touch_id == Some(id) {
+                    let now_s = ui.input(|i| i.time);
+                    let slop_scale = tap_slop_scale(ui.ctx());
+                    if app.view.finger_pan_engaged
+                        && is_newborn_finger_pan(app, now_s, slop_scale)
+                        && let Some(origin_pan) = app.view.finger_pan_origin_pan
+                    {
+                        cancel_camera_glide(app);
+                        app.view.pan = origin_pan;
+                    }
                     clear_finger_pan(app);
                 }
             }
@@ -4266,8 +4280,19 @@ fn handle_touch_canvas_event(
                     && app.view.active_pointer_stroke
                     && ctx.has_pointer_gone)
             {
-                finalize_unverified_touch_constant_width(app);
-                finish_active_stroke(app);
+                if app.view.live_action_is_pen {
+                    finalize_unverified_touch_constant_width(app);
+                    finish_active_stroke(app);
+                } else {
+                    let prev_laser_len = app.view.pre_drag_laser_len.take();
+                    cancel_active_stroke(app);
+                    if app.session.active_tool == ToolKind::LaserPointer
+                        && let Some(len) = prev_laser_len
+                        && app.view.laser_points.len() > len
+                    {
+                        app.view.laser_points.truncate(len);
+                    }
+                }
             } else {
                 app.view.infinite_flow_stroke_clipped_out = false;
             }
@@ -5104,6 +5129,7 @@ fn advance_space_drag(
     events: &[egui::Event],
 ) {
     let mut released = false;
+    let mut cancelled = false;
     let mut pointer_pos: Option<Pos2> = None;
     for ev in events {
         match *ev {
@@ -5137,14 +5163,26 @@ fn advance_space_drag(
                     | crate::SpaceDragState::Resize { touch_id, .. } => touch_id == Some(id),
                 };
                 if matches_touch {
-                    pointer_pos = Some(pos);
-                    if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel) {
-                        released = true;
+                    match phase {
+                        egui::TouchPhase::Cancel => {
+                            cancelled = true;
+                        }
+                        egui::TouchPhase::End => {
+                            pointer_pos = Some(pos);
+                            released = true;
+                        }
+                        egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                            pointer_pos = Some(pos);
+                        }
                     }
                 }
             }
             _ => {}
         }
+    }
+    if cancelled {
+        app.view.space_drag = None;
+        return;
     }
     if let Some(pos) = pointer_pos {
         let page_y = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y))).y;
@@ -6295,7 +6333,18 @@ fn handle_ruler_input(
             )
         })
     };
-    if cancelled || released {
+    if cancelled {
+        let now_s = ui.input(|i| i.time);
+        let slop_scale = tap_slop_scale(ui.ctx());
+        if !app.view.live_action_is_pen
+            && is_newborn_single_finger_action(app, now_s, None, slop_scale)
+        {
+            app.view.ruler_center = app.view.ruler_drag_origin_center;
+            app.view.ruler_angle = app.view.ruler_drag_origin_angle;
+            sync_ruler_dimensions_for_camera(app);
+        }
+        clear_ruler_drag(app);
+    } else if released {
         clear_ruler_drag(app);
     }
     true
@@ -9184,7 +9233,7 @@ fn handle_selection_input(
             }
             egui::Event::Touch {
                 id,
-                phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
+                phase: egui::TouchPhase::End,
                 pos,
                 ..
             } if app
@@ -9201,6 +9250,34 @@ fn handle_selection_input(
                     active_bypass_snap,
                 );
                 finish_selection_drag(app, &ui.painter_at(resp.rect), page_affine(app));
+            }
+            egui::Event::Touch {
+                id,
+                phase: egui::TouchPhase::Cancel,
+                ..
+            } if app
+                .view
+                .selection_drag
+                .as_ref()
+                .is_some_and(|drag| drag.touch_id == Some(id)) =>
+            {
+                let should_abort = !app.view.live_action_is_pen
+                    && app
+                        .view
+                        .selection_drag
+                        .as_ref()
+                        .is_some_and(|d| !selection_drag_mutated_doc(&d.mode));
+                if should_abort {
+                    let restore = app.view.pre_drag_selection.take();
+                    app.view.selection_drag = None;
+                    app.view.active_snap_guides.clear();
+                    clear_live_action_origin(app);
+                    if let Some(previous) = restore {
+                        set_selection(app, previous);
+                    }
+                } else {
+                    finish_selection_drag(app, &ui.painter_at(resp.rect), page_affine(app));
+                }
             }
             _ => {}
         }
@@ -34325,6 +34402,223 @@ mod tests {
         assert!(
             (app.view.pan[0] - pan_before[0]).abs() > 10.0,
             "barrel PanCanvasHold + direct pen drag must pan the canvas"
+        );
+    }
+
+    #[test]
+    fn non_pen_touch_cancel_discards_stroke_space_insert_marquee_and_newborn_pan() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+
+        // 1. Non-pen finger stroke canceled by OS system gesture must not commit a stroke.
+        let dev = egui::TouchDeviceId(1);
+        let finger = egui::TouchId(11);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: finger,
+                phase: egui::TouchPhase::Start,
+                pos: pos2(420.0, 260.0),
+                force: None,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.live_stroke.is_some());
+        assert!(!app.view.live_action_is_pen);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.12,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(460.0, 270.0),
+                    force: None,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger,
+                    phase: egui::TouchPhase::Cancel,
+                    pos: pos2(460.0, 270.0),
+                    force: None,
+                },
+                egui::Event::PointerGone,
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.live_stroke.is_none());
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            0,
+            "canceled finger stroke must not be committed"
+        );
+
+        // 2. Non-pen TouchPhase::Cancel during SpaceDragState::Insert must not insert a space.
+        let space_touch = egui::TouchId(12);
+        app.view.space_drag = Some(crate::SpaceDragState::Insert {
+            split_y: 120.0,
+            start_pointer_y: 120.0,
+            current_height: 80.0,
+            dragged: true,
+            touch_id: Some(space_touch),
+        });
+        let spaces_before = app.session.doc.page_spaces.len();
+        let space_drag = app.view.space_drag.take().unwrap();
+        let space_xf = page_affine(&app);
+        advance_space_drag(
+            &mut app,
+            space_drag,
+            space_xf,
+            &[egui::Event::Touch {
+                device_id: dev,
+                id: space_touch,
+                phase: egui::TouchPhase::Cancel,
+                pos: pos2(400.0, 300.0),
+                force: None,
+            }],
+        );
+        assert!(app.view.space_drag.is_none());
+        assert_eq!(
+            app.session.doc.page_spaces.len(),
+            spaces_before,
+            "canceled space insert drag must not mutate the document"
+        );
+
+        // 3. Non-pen TouchPhase::Cancel during Marquee selection restores prior selection.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let draw_start = page_affine(&app).to_screen(Point::new(150.0, 150.0));
+        let draw_end = page_affine(&app).to_screen(Point::new(220.0, 190.0));
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.20,
+            vec![egui::Event::PointerButton {
+                pos: pos2(draw_start.x as f32, draw_start.y as f32),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.22,
+            vec![
+                egui::Event::PointerMoved(pos2(draw_end.x as f32, draw_end.y as f32)),
+                egui::Event::PointerButton {
+                    pos: pos2(draw_end.x as f32, draw_end.y as f32),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }))
+            .unwrap();
+        app.view.freeform_lasso_mode = false;
+        app.view.clear_selection();
+
+        let sel_touch = egui::TouchId(13);
+        let m_start = pos2(draw_start.x as f32 - 30.0, draw_start.y as f32 - 30.0);
+        let m_end = pos2(draw_end.x as f32 + 30.0, draw_end.y as f32 + 30.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.30,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: sel_touch,
+                phase: egui::TouchPhase::Start,
+                pos: m_start,
+                force: None,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.selection_drag.is_some());
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.32,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: sel_touch,
+                    phase: egui::TouchPhase::Move,
+                    pos: m_end,
+                    force: None,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: sel_touch,
+                    phase: egui::TouchPhase::Cancel,
+                    pos: m_end,
+                    force: None,
+                },
+                egui::Event::PointerGone,
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.selection_drag.is_none());
+        assert!(
+            app.view.selected_objects.is_empty(),
+            "canceled finger marquee must restore prior empty selection"
+        );
+
+        // 4. Newborn finger-pan canceled by system gesture restores origin_pan.
+        app.session.prefs.stylus_only_drawing = true;
+        let pan_touch = egui::TouchId(14);
+        let origin_pan = app.view.pan;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.40,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: pan_touch,
+                phase: egui::TouchPhase::Start,
+                pos: pos2(420.0, 320.0),
+                force: None,
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.43,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pan_touch,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(436.0, 320.0),
+                    force: None,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pan_touch,
+                    phase: egui::TouchPhase::Cancel,
+                    pos: pos2(436.0, 320.0),
+                    force: None,
+                },
+                egui::Event::PointerGone,
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(
+            app.view.pan, origin_pan,
+            "canceled newborn finger pan must restore original camera pan"
         );
     }
 }

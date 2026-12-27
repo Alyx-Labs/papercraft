@@ -294,14 +294,40 @@ class MainActivity : GameActivity() {
         override fun onInputDeviceChanged(deviceId: Int) = dispatchStylusDeviceInventory()
     }
 
+    private var trackingBackKey: Boolean = false
+
     private val backPressedCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            if (rustBridgeReady) {
+            if (rustBridgeReady && !activityDestroyed) {
                 safeNativeCall { nativeOnBackPressed() }
             } else {
-                moveTaskToBack(true)
+                performDefaultSystemBack()
             }
         }
+    }
+
+    private fun handleBackKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_BACK) {
+            return false
+        }
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    trackingBackKey = !event.isCanceled
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                val shouldTrigger = trackingBackKey && !event.isCanceled
+                trackingBackKey = false
+                if (shouldTrigger && !activityDestroyed) {
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+            else -> {
+                trackingBackKey = false
+            }
+        }
+        return true
     }
 
     private var stylusActionReceiverRegistered: Boolean = false
@@ -485,6 +511,7 @@ class MainActivity : GameActivity() {
                 applyFullscreenState()
             }
         } else {
+            trackingBackKey = false
             unregisterStylusActionReceiver()
             lastLoggedMotionButtonState = 0
             lastLoggedStylusEraserTool = false
@@ -505,6 +532,7 @@ class MainActivity : GameActivity() {
 
     override fun onDestroy() {
         activityDestroyed = true
+        trackingBackKey = false
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -519,6 +547,7 @@ class MainActivity : GameActivity() {
     }
 
     override fun onPause() {
+        trackingBackKey = false
         unregisterStylusActionReceiver()
         lastLoggedMotionButtonState = 0
         lastLoggedStylusEraserTool = false
@@ -573,10 +602,27 @@ class MainActivity : GameActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleBackKeyEvent(event)) {
+            return true
+        }
         if (rustBridgeReady && maybeForwardStylusKeyEvent(event)) {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleBackKeyEvent(event)) {
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleBackKeyEvent(event)) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -666,12 +712,14 @@ class MainActivity : GameActivity() {
 
     fun setSystemBackEnabled(enabled: Boolean) {
         runOnUiThread {
+            if (activityDestroyed) return@runOnUiThread
             backPressedCallback.isEnabled = enabled
         }
     }
 
     fun performDefaultSystemBack() {
         runOnUiThread {
+            if (activityDestroyed) return@runOnUiThread
             backPressedCallback.isEnabled = false
             try {
                 if (!moveTaskToBack(true)) {

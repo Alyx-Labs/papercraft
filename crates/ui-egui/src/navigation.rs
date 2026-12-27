@@ -1369,4 +1369,35 @@ mod tests {
         run_app_frame(&ctx, &mut app, 0.20, Vec::new());
         assert_eq!(fallback_count.get(), 1);
     }
+
+    #[test]
+    fn android_system_back_clears_pages_footer_and_home_pending_account_confirms() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_folders();
+
+        // Editor: closing the touch pages drawer also collapses pages_footer_actions_open.
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.touch_ergonomics_active = true;
+        app.view.pages_sidebar_open = true;
+        app.view.pages_footer_actions_open = true;
+        assert!(app.handle_system_back(&ctx));
+        assert_eq!(app.view.screen, AppScreen::Editor);
+        assert!(!app.view.pages_sidebar_open);
+        assert!(!app.view.pages_footer_actions_open);
+
+        // Home: pending account confirmations inside inspector clear before closing the drawer.
+        crate::return_to_home(&mut app);
+        app.view.inspector_open = true;
+        app.view.account.pending_delete_profile_id = Some("profile-1".to_string());
+        app.view.account.pending_forget_server_key =
+            Some(("https://sync.example".to_string(), "alice".to_string()));
+        assert!(app.can_consume_system_back(&ctx));
+        assert!(app.handle_system_back(&ctx));
+        assert!(app.view.inspector_open);
+        assert!(app.view.account.pending_delete_profile_id.is_none());
+        assert!(app.view.account.pending_forget_server_key.is_none());
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(!app.view.inspector_open);
+    }
 }
