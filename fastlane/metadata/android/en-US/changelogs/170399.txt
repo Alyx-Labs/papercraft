@@ -1,0 +1,7 @@
+Features:
+- Added a Toolbar color tab in Infinite Theme settings and custom presets with automatic tab-strip contrast.
+
+Improvements:
+- Unified theme resolution across the toolbar, tab strip, sidebars, modals, and inspector.
+- Updated sync protocol to v17 to sync custom toolbar colors (update self-hosted papercraft-server alongside clients).
+- Updated serde_json to 1.0.157 to resolve security advisories.
