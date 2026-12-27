@@ -1,0 +1,7 @@
+Improvements:
+- Standardized the Trash view to match the Notebooks Library grid and list layouts, with sorting and extended search.
+
+Bug Fixes:
+- Prevent 0-byte Android backups and harden cross-platform exports with streaming packaging and empty-output checks.
+- Fix Android back gesture routing and non-pen touch cancellation on the canvas.
+- Inline the Web splash logo and inject the app version automatically at build time.
