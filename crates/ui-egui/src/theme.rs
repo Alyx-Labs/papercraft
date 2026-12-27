@@ -1825,27 +1825,27 @@ mod tests {
     fn theme_switching_updates_egui_visuals_and_renders_home_editor_and_modal() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
-
-        // Dark Home frame (initial default).
-        let home_dark_init = run_app_frame(&ctx, &mut app);
-        assert_eq!(ctx.theme(), egui::Theme::Dark);
-        assert!(ctx.style_of(ctx.theme()).visuals.dark_mode);
-        assert!(home_dark_init.contains("New Notebook"));
-
-        // Switch to Light via engine command and verify Home updates.
-        assert!(
-            app.session
-                .execute("theme.set", &serde_json::json!({ "theme": "Light" }))
-                .is_ok()
-        );
         assert_eq!(app.session.prefs.theme, UiTheme::Light);
-        let home_light = run_app_frame(&ctx, &mut app);
+
+        // Light Home frame (initial default).
+        let home_light_init = run_app_frame(&ctx, &mut app);
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert!(!ctx.style_of(ctx.theme()).visuals.dark_mode);
-        assert!(home_light.contains("New Notebook"));
+        assert!(home_light_init.contains("New Notebook"));
 
-        // Enter Editor on Appearance tab and switch to Dark mode.
+        // Switch to Dark via engine command and verify Home updates.
+        assert!(
+            app.session
+                .execute("theme.set", &serde_json::json!({ "theme": "Dark" }))
+                .is_ok()
+        );
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        let home_dark = run_app_frame(&ctx, &mut app);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert!(ctx.style_of(ctx.theme()).visuals.dark_mode);
+        assert!(home_dark.contains("New Notebook"));
+
+        // Enter Editor on Appearance tab in Dark mode.
         assert!(
             app.session
                 .execute("theme.set", &serde_json::json!({ "theme": "Dark" }))

@@ -9652,8 +9652,8 @@ impl CustomPenPreset {
 /// Application workspace UI color theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UiTheme {
-    Light,
     #[default]
+    Light,
     Dark,
 }
 
@@ -14390,6 +14390,19 @@ mod tests {
             clean.stylus_buttons.eraser_end,
             StylusButtonAction::EraserHold
         );
+    }
+
+    #[test]
+    fn ui_theme_defaults_to_light_and_preserves_explicit_dark() {
+        assert_eq!(UiTheme::default(), UiTheme::Light);
+        assert_eq!(UserStudioConfig::default().theme, UiTheme::Light);
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert_eq!(legacy.theme, UiTheme::Light);
+
+        let saved_dark: UserStudioConfig =
+            serde_json::from_str(r#"{"theme":"Dark"}"#).expect("saved dark config");
+        assert_eq!(saved_dark.theme, UiTheme::Dark);
     }
 
     #[test]

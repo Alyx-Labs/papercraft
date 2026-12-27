@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="text-scale" content="scale">
-    <meta name="color-scheme" content="light dark">
+    <meta name="color-scheme" content="light">
     <script>
         (function () {
             try {
@@ -37,7 +37,7 @@
                 }
 
                 function applyTheme() {
-                    meta.content = resolveTheme() || "light dark";
+                    meta.content = resolveTheme() || "light";
                 }
 
                 applyTheme();
@@ -73,7 +73,7 @@
         }
 
         :root {
-            color-scheme: light dark;
+            color-scheme: light;
             --bg-canvas-light: #F8FBFD;
             --bg-canvas-dark: #191B20;
             --bg-track-light: #DCE8F0;

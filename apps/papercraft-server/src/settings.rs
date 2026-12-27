@@ -114,7 +114,7 @@ impl Default for ServerControlSettings {
             access_ttl_hours: DEFAULT_ACCESS_TTL_HOURS,
             auto_start_server: true,
             start_in_tray: false,
-            theme: UiTheme::Dark,
+            theme: UiTheme::default(),
             auto_check_updates: default_auto_check_updates(),
             auto_create_desktop_shortcut: default_auto_create_desktop_shortcut(),
             launch_at_login: default_launch_at_login(),
@@ -702,6 +702,7 @@ mod tests {
         assert_eq!(loaded, original);
 
         let legacy: ServerControlSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.theme, UiTheme::Light);
         assert!(legacy.auto_check_updates);
         assert!(legacy.auto_create_desktop_shortcut);
         assert!(legacy.launch_at_login);

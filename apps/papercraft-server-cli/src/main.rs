@@ -1143,7 +1143,8 @@ mod tests {
         pc2_init.enter_online_server_session(auth2, pull2);
         let pc2_cloud_dir = resolve_account_library_dir(&pc2_dir.0, &srv.base_url, &uid);
         assert_eq!(pc2_init.library_dir(), Some(pc2_cloud_dir.as_path()));
-        assert_eq!(pc2_init.prefs.theme, UiTheme::Dark);
+        // Theme sync defaults to OFF, so PC1's Dark theme stays local while PC2 starts on Light.
+        assert_eq!(pc2_init.prefs.theme, UiTheme::Light);
         drop(pc2_init);
 
         let mut pc2 = Session::open_desktop_library(pc2_dir.0.clone());

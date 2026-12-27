@@ -393,11 +393,11 @@ mod tests {
             close_button_center(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
         click_pos(&ctx, &mut app, viewport, &mut time, close_center);
         assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(!app.session.prefs.infinite_theme.enabled);
 
         // Re-open and click CTA -> applies Magenta Pop preset, keeps Appearance open, closes modal.
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let cta_rect =
             settle_and_assert_layout(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
@@ -709,10 +709,10 @@ mod tests {
         }
         let _guard = Guard(dir.clone());
 
-        // 1. First install: defaults to Dark; opening a notebook opens InfiniteTheme automatically.
+        // 1. First install: defaults to Light; opening a notebook opens InfiniteTheme automatically.
         let session = Session::open_desktop_library(dir.clone());
         let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(!app.session.prefs.infinite_theme.enabled);
         dismiss_startup_onboarding(&mut app);
         assert!(app.session.should_show_infinite_theme_notice());
@@ -744,7 +744,7 @@ mod tests {
         click_pos(&ctx, &mut app, viewport, &mut time, close_center);
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.should_show_infinite_theme_notice());
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(!app.session.prefs.infinite_theme.enabled);
         assert!(!app.view.inspector_open);
         drop(app);
@@ -781,7 +781,7 @@ mod tests {
 
         let session = Session::open_desktop_library(dir);
         let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(!app.session.prefs.infinite_theme.enabled);
         dismiss_startup_onboarding(&mut app);
 

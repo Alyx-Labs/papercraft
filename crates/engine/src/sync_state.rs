@@ -5899,7 +5899,7 @@ mod tests {
         assert_eq!(batch.folder_changes[0].path, "Physics");
         assert_eq!(
             batch.prefs_push.as_ref().unwrap().prefs.theme,
-            UiTheme::Dark
+            UiTheme::Light
         );
         assert!(bruno_dir.is_dir());
 
@@ -8243,7 +8243,7 @@ mod tests {
             .execute(
                 "theme.set",
                 &json!({
-                    "theme": "Light",
+                    "theme": "Dark",
                     "infinite_enabled": true,
                     "infinite_hue": 140.0,
                     "infinite_saturation": 165.0,
@@ -8255,7 +8255,7 @@ mod tests {
             .unwrap();
         assert_appearance_toolbar_scale(
             &dev_a.prefs,
-            UiTheme::Light,
+            UiTheme::Dark,
             papercraft_doc::ToolbarPosition::Bottom,
             1.25,
         );
@@ -8275,7 +8275,7 @@ mod tests {
             .expect("toolbar_auto_hide push");
         assert_appearance_toolbar_scale(
             &push_auto_hide.prefs,
-            UiTheme::Dark,
+            UiTheme::Light,
             papercraft_doc::ToolbarPosition::Top,
             1.0,
         );
@@ -8314,7 +8314,7 @@ mod tests {
         assert_eq!(push_on.base_version, 2);
         assert_appearance_toolbar_scale(
             &push_on.prefs,
-            UiTheme::Light,
+            UiTheme::Dark,
             papercraft_doc::ToolbarPosition::Bottom,
             1.25,
         );
