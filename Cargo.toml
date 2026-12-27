@@ -77,6 +77,9 @@ debug = false
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+# Disable thin-local LTO in dev/test builds so incremental compilation with
+# opt-level = 1 cannot produce stale cross-CGU `anon.*.llvm.*` linker errors.
+lto = "off"
 
 [profile.release]
 lto = "thin"
