@@ -131,9 +131,50 @@ impl AppId {
     /// Explicit Windows AppUserModelID for taskbar grouping and shortcut matching.
     #[must_use]
     pub const fn windows_app_user_model_id(self) -> &'static str {
-        match self {
-            Self::PaperCraft => "AlyxLabs.PaperCraft",
-            Self::PaperCraftServer => "AlyxLabs.PaperCraftServer",
+        self.windows_app_user_model_id_for_build(false)
+    }
+
+    /// Explicit Windows AppUserModelID distinguishing development builds from installed releases.
+    #[must_use]
+    pub const fn windows_app_user_model_id_for_build(self, is_dev: bool) -> &'static str {
+        match (self, is_dev) {
+            (Self::PaperCraft, false) => "AlyxLabs.PaperCraft",
+            (Self::PaperCraft, true) => "AlyxLabs.PaperCraft.Dev",
+            (Self::PaperCraftServer, false) => "AlyxLabs.PaperCraftServer",
+            (Self::PaperCraftServer, true) => "AlyxLabs.PaperCraftServer.Dev",
+        }
+    }
+
+    /// Window title distinguishing development builds from installed releases.
+    #[must_use]
+    pub const fn window_title_for_build(self, is_dev: bool) -> &'static str {
+        match (self, is_dev) {
+            (Self::PaperCraft, false) => "PaperCraft",
+            (Self::PaperCraft, true) => "PaperCraft (Dev)",
+            (Self::PaperCraftServer, false) => "PaperCraft Server",
+            (Self::PaperCraftServer, true) => "PaperCraft Server (Dev)",
+        }
+    }
+
+    /// Desktop shell application ID distinguishing development builds from installed releases.
+    #[must_use]
+    pub const fn desktop_app_id_for_build(self, is_dev: bool) -> &'static str {
+        match (self, is_dev) {
+            (Self::PaperCraft, false) => "papercraft",
+            (Self::PaperCraft, true) => "papercraft-dev",
+            (Self::PaperCraftServer, false) => "papercraft-server",
+            (Self::PaperCraftServer, true) => "papercraft-server-dev",
+        }
+    }
+
+    /// Reverse-DNS bundle / tray identifier distinguishing development builds from installed releases.
+    #[must_use]
+    pub const fn bundle_identifier_for_build(self, is_dev: bool) -> &'static str {
+        match (self, is_dev) {
+            (Self::PaperCraft, false) => "com.alyxlabs.papercraft",
+            (Self::PaperCraft, true) => "com.alyxlabs.papercraft.dev",
+            (Self::PaperCraftServer, false) => "com.alyxlabs.papercraft.server",
+            (Self::PaperCraftServer, true) => "com.alyxlabs.papercraft.server.dev",
         }
     }
 
@@ -651,5 +692,39 @@ mod tests {
             Some(InstallChannel::Portable)
         );
         assert_eq!(InstallChannel::parse_override("invalid"), None);
+    }
+
+    #[test]
+    fn build_identity_helpers_isolate_dev_from_production() {
+        for app in [AppId::PaperCraft, AppId::PaperCraftServer] {
+            let prod_aumid = app.windows_app_user_model_id_for_build(false);
+            let dev_aumid = app.windows_app_user_model_id_for_build(true);
+            assert_eq!(prod_aumid, app.windows_app_user_model_id());
+            assert!(!dev_aumid.is_empty());
+            assert_ne!(prod_aumid, dev_aumid);
+            assert!(
+                !dev_aumid
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
+            );
+
+            let prod_title = app.window_title_for_build(false);
+            let dev_title = app.window_title_for_build(true);
+            assert_eq!(prod_title, app.display_name());
+            assert!(!dev_title.is_empty());
+            assert_ne!(prod_title, dev_title);
+
+            let prod_desktop_id = app.desktop_app_id_for_build(false);
+            let dev_desktop_id = app.desktop_app_id_for_build(true);
+            assert_eq!(prod_desktop_id, app.manifest_key());
+            assert!(!dev_desktop_id.is_empty());
+            assert_ne!(prod_desktop_id, dev_desktop_id);
+
+            let prod_bundle = app.bundle_identifier_for_build(false);
+            let dev_bundle = app.bundle_identifier_for_build(true);
+            assert_eq!(prod_bundle, app.bundle_identifier());
+            assert!(!dev_bundle.is_empty());
+            assert_ne!(prod_bundle, dev_bundle);
+        }
     }
 }

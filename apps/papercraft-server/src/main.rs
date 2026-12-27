@@ -272,21 +272,56 @@ where
         .any(|arg| arg.as_ref() == papercraft_updater::AUTOSTART_ARG)
 }
 
+fn is_update_relaunch_launch<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == papercraft_updater::UPDATE_RELAUNCH_ARG)
+}
+
+fn should_run_startup_updater_cleanup(is_dev: bool, is_update_relaunch: bool) -> bool {
+    !is_dev || is_update_relaunch
+}
+
+fn sync_desktop_shortcut_for_build(is_dev: bool, enabled: bool) -> Result<String, String> {
+    if is_dev {
+        return Err(
+            "Desktop shortcuts are disabled in development builds so your installed PaperCraft Server shortcut is not overwritten."
+                .to_string(),
+        );
+    }
+    papercraft_updater::sync_desktop_shortcut(papercraft_updater::AppId::PaperCraftServer, enabled)
+        .map(|outcome| outcome.status_message())
+}
+
+fn sync_autostart_for_build(
+    is_dev: bool,
+    enabled: bool,
+    clear_os_override: bool,
+) -> Result<String, String> {
+    if is_dev {
+        return Err(
+            "Startup registration is disabled in development builds so your installed PaperCraft Server autostart setting is not overwritten."
+                .to_string(),
+        );
+    }
+    papercraft_updater::sync_autostart_with_options(
+        papercraft_updater::AppId::PaperCraftServer,
+        enabled,
+        clear_os_override,
+    )
+    .map(|outcome| outcome.status_message())
+}
+
 fn register_platform_hooks(controller: &mut ServerController) {
     controller.set_desktop_shortcut_sync(Box::new(|enabled| {
-        papercraft_updater::sync_desktop_shortcut(
-            papercraft_updater::AppId::PaperCraftServer,
-            enabled,
-        )
-        .map(|outcome| outcome.status_message())
+        sync_desktop_shortcut_for_build(cfg!(debug_assertions), enabled)
     }));
     controller.set_autostart_sync(Box::new(|enabled, clear_os_override| {
-        papercraft_updater::sync_autostart_with_options(
-            papercraft_updater::AppId::PaperCraftServer,
-            enabled,
-            clear_os_override,
-        )
-        .map(|outcome| outcome.status_message())
+        sync_autostart_for_build(cfg!(debug_assertions), enabled, clear_os_override)
     }));
 }
 
@@ -294,10 +329,12 @@ fn build_native_options(
     window_visible: bool,
     profile: graphics::GraphicsProfile,
 ) -> eframe::NativeOptions {
+    let app = papercraft_updater::AppId::PaperCraftServer;
+    let is_dev = cfg!(debug_assertions);
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("PaperCraft Server")
-            .with_app_id(papercraft_updater::AppId::PaperCraftServer.manifest_key())
+            .with_title(app.window_title_for_build(is_dev))
+            .with_app_id(app.desktop_app_id_for_build(is_dev))
             .with_inner_size([1040.0, 700.0])
             .with_min_inner_size([460.0, 520.0])
             .with_visible(window_visible)
@@ -317,9 +354,15 @@ fn build_native_options(
 fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     let _ = papercraft_tablet::windows::set_app_user_model_id(
-        papercraft_updater::AppId::PaperCraftServer.windows_app_user_model_id(),
+        papercraft_updater::AppId::PaperCraftServer
+            .windows_app_user_model_id_for_build(cfg!(debug_assertions)),
     );
-    papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraftServer);
+    if should_run_startup_updater_cleanup(
+        cfg!(debug_assertions),
+        is_update_relaunch_launch(std::env::args()),
+    ) {
+        papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraftServer);
+    }
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
 
@@ -341,7 +384,8 @@ fn main() -> ExitCode {
         let native_options = build_native_options(window_visible, profile);
         let mut slot = Some(ctrl);
         let result = eframe::run_native(
-            "PaperCraft Server",
+            papercraft_updater::AppId::PaperCraftServer
+                .window_title_for_build(cfg!(debug_assertions)),
             native_options,
             Box::new(|cc| {
                 let Some(mut controller) = slot.take() else {
@@ -414,14 +458,22 @@ fn main() -> ExitCode {
         let msg = graphics::format_startup_failure_message(&attempts);
         eprintln!("{msg}");
         #[cfg(target_os = "windows")]
-        papercraft_tablet::windows::show_error_dialog("PaperCraft Server — Unable to Start", &msg);
+        {
+            let window_title = papercraft_updater::AppId::PaperCraftServer
+                .window_title_for_build(cfg!(debug_assertions));
+            let dialog_title = format!("{window_title} — Unable to Start");
+            papercraft_tablet::windows::show_error_dialog(&dialog_title, &msg);
+        }
         ExitCode::FAILURE
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_autostart_launch;
+    use super::{
+        is_autostart_launch, is_update_relaunch_launch, should_run_startup_updater_cleanup,
+        sync_autostart_for_build, sync_desktop_shortcut_for_build,
+    };
 
     #[test]
     fn autostart_arg_detection_checks_cli_flags_only() {
@@ -432,5 +484,37 @@ mod tests {
             papercraft_updater::AUTOSTART_ARG
         ]));
         assert!(!is_autostart_launch(["papercraft-server.exe", "--other"]));
+    }
+
+    #[test]
+    fn update_relaunch_arg_detection_checks_cli_flags_only() {
+        assert!(!is_update_relaunch_launch(["papercraft-server.exe"]));
+        assert!(!is_update_relaunch_launch([
+            papercraft_updater::UPDATE_RELAUNCH_ARG
+        ]));
+        assert!(is_update_relaunch_launch([
+            "papercraft-server.exe",
+            papercraft_updater::UPDATE_RELAUNCH_ARG
+        ]));
+        assert!(!is_update_relaunch_launch([
+            "papercraft-server.exe",
+            "--other"
+        ]));
+    }
+
+    #[test]
+    fn startup_updater_cleanup_skips_regular_dev_launches() {
+        assert!(should_run_startup_updater_cleanup(false, false));
+        assert!(should_run_startup_updater_cleanup(false, true));
+        assert!(!should_run_startup_updater_cleanup(true, false));
+        assert!(should_run_startup_updater_cleanup(true, true));
+    }
+
+    #[test]
+    fn shortcut_and_autostart_hooks_are_blocked_in_dev_builds() {
+        assert!(sync_desktop_shortcut_for_build(true, true).is_err());
+        assert!(sync_desktop_shortcut_for_build(true, false).is_err());
+        assert!(sync_autostart_for_build(true, true, true).is_err());
+        assert!(sync_autostart_for_build(true, false, false).is_err());
     }
 }

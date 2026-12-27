@@ -38,6 +38,24 @@ where
         .any(|arg| arg.as_ref() == papercraft_updater::UPDATE_RELAUNCH_ARG)
 }
 
+fn should_run_startup_updater_cleanup(is_dev: bool, is_update_relaunch: bool) -> bool {
+    !is_dev || is_update_relaunch
+}
+
+pub(crate) fn sync_desktop_shortcut_for_build(
+    is_dev: bool,
+    enabled: bool,
+) -> Result<String, String> {
+    if is_dev {
+        return Err(
+            "Desktop shortcuts are disabled in development builds so your installed PaperCraft shortcut is not overwritten."
+                .to_string(),
+        );
+    }
+    papercraft_updater::sync_desktop_shortcut(papercraft_updater::AppId::PaperCraft, enabled)
+        .map(|outcome| outcome.status_message())
+}
+
 fn startup_workspace_lock_wait(
     is_update_relaunch: bool,
     previous_binary_still_running: bool,
@@ -423,11 +441,7 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
         })),
         paste_poll: Some(Box::new(papercraft_tablet::windows::take_paste_requested)),
         sync_desktop_shortcut: Some(Box::new(|enabled| {
-            papercraft_updater::sync_desktop_shortcut(
-                papercraft_updater::AppId::PaperCraft,
-                enabled,
-            )
-            .map(|outcome| outcome.status_message())
+            sync_desktop_shortcut_for_build(cfg!(debug_assertions), enabled)
         })),
         print_destination: PrintDestinationKind::SystemPrintDialog,
         prepare_print_session: Some(Box::new(prepare_print_session_windows)),
@@ -565,10 +579,12 @@ fn log_graphics_probe_records(library_dir: Option<&Path>, records: &[graphics::P
 }
 
 fn build_native_options(profile: graphics::GraphicsProfile) -> eframe::NativeOptions {
+    let app = papercraft_updater::AppId::PaperCraft;
+    let is_dev = cfg!(debug_assertions);
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("PaperCraft")
-            .with_app_id("papercraft")
+            .with_title(app.window_title_for_build(is_dev))
+            .with_app_id(app.desktop_app_id_for_build(is_dev))
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([840.0, 560.0])
             .with_icon(egui::IconData {
@@ -587,7 +603,12 @@ fn report_startup_failure(library_dir: Option<&Path>, attempts: &[graphics::Atte
     append_diagnostic_log(library_dir, "startup_failed", &msg);
     eprintln!("{msg}");
     #[cfg(target_os = "windows")]
-    papercraft_tablet::windows::show_error_dialog("PaperCraft — Unable to Start", &msg);
+    {
+        let window_title =
+            papercraft_updater::AppId::PaperCraft.window_title_for_build(cfg!(debug_assertions));
+        let dialog_title = format!("{window_title} — Unable to Start");
+        papercraft_tablet::windows::show_error_dialog(&dialog_title, &msg);
+    }
 }
 
 fn main() -> ExitCode {
@@ -602,12 +623,17 @@ fn main() -> ExitCode {
 
     #[cfg(target_os = "windows")]
     let _ = papercraft_tablet::windows::set_app_user_model_id(
-        papercraft_updater::AppId::PaperCraft.windows_app_user_model_id(),
+        papercraft_updater::AppId::PaperCraft
+            .windows_app_user_model_id_for_build(cfg!(debug_assertions)),
     );
 
-    let cleanup =
-        papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft);
     let is_update_relaunch = is_update_relaunch_launch(std::env::args());
+    let cleanup = if should_run_startup_updater_cleanup(cfg!(debug_assertions), is_update_relaunch)
+    {
+        papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft)
+    } else {
+        papercraft_updater::CleanupReport::default()
+    };
     let lock_wait =
         startup_workspace_lock_wait(is_update_relaunch, cleanup.previous_binary_still_running);
     let is_msi = papercraft_updater::is_msi_installed(papercraft_updater::AppId::PaperCraft);
@@ -747,7 +773,7 @@ fn main() -> ExitCode {
         let setup_waker_slot = Arc::clone(&ipc_repaint_waker);
         let diag_dir = library_dir.clone();
         let result = eframe::run_native(
-            "PaperCraft",
+            papercraft_updater::AppId::PaperCraft.window_title_for_build(cfg!(debug_assertions)),
             native_options,
             Box::new(|cc| {
                 let ipc_ctx = cc.egui_ctx.clone();
@@ -941,5 +967,19 @@ mod tests {
         assert!(msi_a.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(msi_a, msi_b);
         assert_ne!(msi_a, portable);
+    }
+
+    #[test]
+    fn startup_updater_cleanup_skips_regular_dev_launches() {
+        assert!(should_run_startup_updater_cleanup(false, false));
+        assert!(should_run_startup_updater_cleanup(false, true));
+        assert!(!should_run_startup_updater_cleanup(true, false));
+        assert!(should_run_startup_updater_cleanup(true, true));
+    }
+
+    #[test]
+    fn desktop_shortcut_sync_is_blocked_in_dev_builds() {
+        assert!(sync_desktop_shortcut_for_build(true, true).is_err());
+        assert!(sync_desktop_shortcut_for_build(true, false).is_err());
     }
 }

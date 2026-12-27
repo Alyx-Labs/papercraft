@@ -741,21 +741,22 @@ impl ServerController {
 
     pub fn tray_visual_state(&self) -> TrayVisualState {
         let urls = self.connection_urls();
+        let app_title = AppId::PaperCraftServer.window_title_for_build(cfg!(debug_assertions));
         let (kind, status_line, tooltip) = match &self.status {
             ServerStatus::Running => (
                 TrayStatusKind::Running,
                 format!("Status: Running ({})", urls.primary_url),
-                format!("PaperCraft Server — Running at {}", urls.primary_url),
+                format!("{app_title} — Running at {}", urls.primary_url),
             ),
             ServerStatus::Stopped => (
                 TrayStatusKind::Stopped,
                 "Status: Stopped".to_string(),
-                "PaperCraft Server — Stopped".to_string(),
+                format!("{app_title} — Stopped"),
             ),
             ServerStatus::Error(_) => (
                 TrayStatusKind::Error,
                 "Status: Needs attention".to_string(),
-                "PaperCraft Server — Error (click to open)".to_string(),
+                format!("{app_title} — Error (click to open)"),
             ),
         };
         TrayVisualState {

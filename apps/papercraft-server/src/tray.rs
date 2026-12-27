@@ -11,6 +11,15 @@ const LOGO_RGBA_256: &[u8] =
 const LOGO_DIM: usize = 256;
 const TRAY_DIM: usize = 32;
 const WINDOWS_TRAY_GUID: u128 = 0x9b4d_7c1e_3f0a_4c89_a5b2_e814_d62c_9107;
+const WINDOWS_TRAY_GUID_DEV: u128 = 0x4e7a_2b91_6d3c_4f18_8a52_c903_e17f_b420;
+
+const fn windows_tray_guid_for_build(is_dev: bool) -> u128 {
+    if is_dev {
+        WINDOWS_TRAY_GUID_DEV
+    } else {
+        WINDOWS_TRAY_GUID
+    }
+}
 
 const ID_STATUS: &str = "bnc_srv_status";
 const ID_OPEN: &str = "bnc_srv_open";
@@ -110,7 +119,10 @@ impl TrayController {
         );
         let copy_item = MenuItem::with_id(ID_COPY_ADDRESS, "Copy Server Address", true, None);
         let folder_item = MenuItem::with_id(ID_OPEN_FOLDER, "Open Data Folder", true, None);
-        let quit_item = MenuItem::with_id(ID_QUIT, "Quit PaperCraft Server", true, None);
+        let is_dev = cfg!(debug_assertions);
+        let app = papercraft_updater::AppId::PaperCraftServer;
+        let quit_label = format!("Quit {}", app.window_title_for_build(is_dev));
+        let quit_item = MenuItem::with_id(ID_QUIT, quit_label, true, None);
 
         let sep1 = PredefinedMenuItem::separator();
         let sep2 = PredefinedMenuItem::separator();
@@ -129,14 +141,14 @@ impl TrayController {
             &quit_item,
         ]);
 
-        let app_id = papercraft_updater::AppId::PaperCraftServer.bundle_identifier();
+        let app_id = app.bundle_identifier_for_build(is_dev);
         let mut builder = TrayIconBuilder::new()
             .with_id(app_id)
             .with_autosave_name(app_id)
             .with_menu(Box::new(menu))
             .with_tooltip(&initial.tooltip)
             .with_menu_on_left_click(false)
-            .with_guid(WINDOWS_TRAY_GUID);
+            .with_guid(windows_tray_guid_for_build(is_dev));
 
         if let Some(icon) = build_tray_icon(initial.kind) {
             builder = builder.with_icon(icon);
@@ -311,5 +323,14 @@ mod tests {
             &stopped[center_px..center_px + 4]
         );
         assert!(build_tray_icon(TrayStatusKind::Running).is_some());
+    }
+
+    #[test]
+    fn windows_tray_guid_differs_between_dev_and_production() {
+        let prod = windows_tray_guid_for_build(false);
+        let dev = windows_tray_guid_for_build(true);
+        assert_ne!(prod, 0);
+        assert_ne!(dev, 0);
+        assert_ne!(prod, dev);
     }
 }

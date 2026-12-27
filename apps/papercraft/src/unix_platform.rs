@@ -102,11 +102,7 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
             }
         })),
         sync_desktop_shortcut: Some(Box::new(|enabled| {
-            papercraft_updater::sync_desktop_shortcut(
-                papercraft_updater::AppId::PaperCraft,
-                enabled,
-            )
-            .map(|outcome| outcome.status_message())
+            crate::sync_desktop_shortcut_for_build(cfg!(debug_assertions), enabled)
         })),
         print_destination: PrintDestinationKind::SystemPrintDialog,
         #[cfg(target_os = "linux")]
