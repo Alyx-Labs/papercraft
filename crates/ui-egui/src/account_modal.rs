@@ -14,7 +14,10 @@ use papercraft_sync_protocol::{
 use serde_json::json;
 
 use crate::PaperCraftApp;
-use crate::icons::{Icon, SwitchLayout, SwitchOption, paint_icon, segmented_switch};
+use crate::icons::{
+    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, section_card_header,
+    segmented_switch,
+};
 use crate::modal::{danger_action_button, primary_action_button, secondary_action_button};
 use crate::sync_worker::{
     SyncWorkerCommand, complete_forget_server_account, complete_sign_out,
@@ -1299,7 +1302,7 @@ pub(crate) fn render_startup_picker_switch(
     let changed = crate::icons::toggle_switch_row(
         ui,
         ("startup_picker_switch", show_settings_hint),
-        "Remember last account and skip on startup",
+        "Skip account picker on startup",
         "Automatically open your most recent account when PaperCraft launches.",
         &mut skip,
         t,
@@ -1311,13 +1314,16 @@ pub(crate) fn render_startup_picker_switch(
             .execute("profile.setStartupPicker", &json!({ "skip": skip }));
         app.flush_web_storage(true);
     }
-    ui.add_space(4.0);
-    let hint = if show_settings_hint {
-        "Open your most recent account immediately on launch."
-    } else {
-        "Change anytime in Profile → Accounts."
-    };
-    ui.add(egui::Label::new(egui::RichText::new(hint).size(11.5).color(t.text_muted)).wrap());
+    if !show_settings_hint {
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(crate::theme::ui_caption(
+                "Change anytime in Profile.",
+                t.text_muted,
+            ))
+            .wrap(),
+        );
+    }
 }
 
 /// Returns `(icon, fg, soft_bg, border)` for local vs online/offline server infrastructure.
@@ -2199,10 +2205,7 @@ fn connected_probe_input_style(
             InputTrailing::Icon(Icon::AlertCircle, t.warning_fg, "Server update recommended"),
         )
     } else {
-        (
-            Some(t.success_border),
-            InputTrailing::GreenCheck("Server connection verified"),
-        )
+        (None, InputTrailing::None)
     }
 }
 
@@ -3144,7 +3147,7 @@ fn draw_server_probe_url_input(
         InputFieldSpec {
             id_salt,
             width,
-            hint: "Enter server URL...",
+            hint: "http://127.0.0.1:8787",
             border_color: border_override,
             trailing,
         },
@@ -3168,21 +3171,11 @@ pub(crate) fn render_server_probe_section(
     let probe = app.view.account.probe.clone();
     let configured = app.session.is_server_configured();
 
-    let stack_probe_hdr = ui.available_width() < 260.0;
+    let stack_probe_hdr = ui.available_width() < 240.0;
     ui.horizontal(|ui| {
-        let server_online = !matches!(probe, ServerProbeState::Failed { .. });
-        let (acct_icon, icon_color, _, _) = account_icon_and_colors(true, server_online, t);
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, acct_icon, icon_color);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("Self-Hosted Server")
-                    .size(13.0)
-                    .strong()
-                    .color(t.text),
-            )
-            .truncate(),
-        );
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        paint_icon(ui.painter(), ir, Icon::Server, t.accent_icon_fg());
+        ui.add(egui::Label::new(crate::theme::ui_heading("Sync Server", 15.5, t.text)).truncate());
         if !stack_probe_hdr {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 draw_probe_status_pill_with_config(ui, &probe, configured, t);
@@ -3193,13 +3186,11 @@ pub(crate) fn render_server_probe_section(
         ui.add_space(4.0);
         draw_probe_status_pill_with_config(ui, &probe, configured, t);
     }
-    ui.add_space(2.0);
     ui.add(
-        egui::Label::new(
-            egui::RichText::new("Enter your local or VPN PaperCraft Server URL.")
-                .size(11.0)
-                .color(t.text_muted),
-        )
+        egui::Label::new(crate::theme::ui_subtitle(
+            "Connect to a self-hosted PaperCraft Server.",
+            t.text_muted,
+        ))
         .wrap(),
     );
     ui.add_space(8.0);
@@ -3217,19 +3208,20 @@ pub(crate) fn render_server_probe_section(
     };
 
     let testing = app.view.account.is_testing();
-    let test_w = 72.0_f32;
-    let save_w = 64.0_f32;
     let gap = 6.0_f32;
     let avail_w = ui.available_width();
-    let test_lbl = if testing { "..." } else { "Test" };
+    let test_lbl = if testing { "Testing..." } else { "Test" };
     let can_save = !app.view.account.server_url.trim().is_empty()
         && (!configured
             || !urls_match(
                 &app.view.account.server_url,
                 app.session.preferred_server_url(),
             ));
+    let show_localhost_link = matches!(probe, ServerProbeState::Untested)
+        && app.view.account.server_url.trim() != DEFAULT_SERVER_URL;
     let mut clicked_test = false;
     let mut clicked_save = false;
+    let mut clicked_localhost = false;
 
     if avail_w < 330.0 {
         test_on_enter = draw_server_probe_url_input(
@@ -3244,20 +3236,27 @@ pub(crate) fn render_server_probe_section(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(gap, 6.0);
-            if fixed_secondary_button(ui, test_lbl, test_w, !testing, t)
+            if secondary_action_button(ui, test_lbl, !testing, t)
                 .on_hover_text("Verify server reachability (Enter)")
                 .clicked()
             {
                 clicked_test = true;
             }
-            if fixed_secondary_button(ui, "Save", save_w, can_save, t)
+            if secondary_action_button(ui, "Save", can_save, t)
                 .on_hover_text("Save this sync server URL and enable server sign-in")
                 .clicked()
             {
                 clicked_save = true;
             }
+            if show_localhost_link
+                && draw_inline_text_link(ui, "Use localhost", "Fill http://127.0.0.1:8787", t)
+            {
+                clicked_localhost = true;
+            }
         });
     } else {
+        let test_w = estimate_action_button_width(ui, test_lbl) + 8.0;
+        let save_w = estimate_action_button_width(ui, "Save") + 8.0;
         let input_w = (avail_w - test_w - save_w - gap * 2.0).max(110.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -3270,19 +3269,27 @@ pub(crate) fn render_server_probe_section(
                 trailing,
                 t,
             );
-            if fixed_secondary_button(ui, test_lbl, test_w, !testing, t)
+            if secondary_action_button(ui, test_lbl, !testing, t)
                 .on_hover_text("Verify server reachability (Enter)")
                 .clicked()
             {
                 clicked_test = true;
             }
-            if fixed_secondary_button(ui, "Save", save_w, can_save, t)
+            if secondary_action_button(ui, "Save", can_save, t)
                 .on_hover_text("Save this sync server URL and enable server sign-in")
                 .clicked()
             {
                 clicked_save = true;
             }
         });
+        if show_localhost_link {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if draw_inline_text_link(ui, "Use localhost", "Fill http://127.0.0.1:8787", t) {
+                    clicked_localhost = true;
+                }
+            });
+        }
     }
     if clicked_test {
         trigger_test_connection(app, ui.ctx());
@@ -3290,119 +3297,108 @@ pub(crate) fn render_server_probe_section(
     if clicked_save {
         save_server_url_preference(app);
     }
+    if clicked_localhost {
+        app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
+        app.view.account.invalidate_probe_if_url_changed();
+        app.view.account.error_message = None;
+    }
 
     ui.add_space(7.0);
-    render_probe_feedback_row(app, ui, &probe, show_examples, configured, t);
-    ui.add_space(7.0);
+    render_probe_feedback_row(app, ui, &probe, show_examples, configured, None, t);
     draw_server_download_link_row(app, ui, t);
 
     test_on_enter
 }
 
+fn draw_inline_text_link(ui: &mut egui::Ui, label: &str, tooltip: &str, t: &Tokens) -> bool {
+    let link_resp = ui
+        .add(egui::Label::new(crate::theme::ui_label(label, 11.5, t.accent)).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+    let link_hov =
+        crate::motion::hover_factor(ui.ctx(), link_resp.id.with("hov"), link_resp.hovered());
+    if link_hov > 0.01 {
+        ui.painter().hline(
+            link_resp.rect.x_range(),
+            link_resp.rect.bottom() - 1.0,
+            Stroke::new(1.0, t.accent.gamma_multiply(link_hov)),
+        );
+    }
+    link_resp.clicked()
+}
+
 fn draw_server_download_link_row(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut open_site = false;
+    let mut open_github = false;
+    ui.add_space(8.0);
+    let w = ui.available_width();
+    let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+    ui.painter().hline(
+        sep_rect.x_range(),
+        sep_rect.center().y,
+        Stroke::new(1.0, t.hairline()),
+    );
+    ui.add_space(7.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Link, t.icon_fg_muted);
-        ui.label(
-            egui::RichText::new("Need the server?")
-                .size(11.0)
-                .color(t.text_muted),
-        );
-        let link_resp = ui
-            .add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Download PaperCraft Server for your platform (papercraft.ink)",
-                    )
-                    .size(11.0)
-                    .color(t.accent),
-                )
-                .wrap()
-                .sense(Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(
-                "Open papercraft.ink to download PaperCraft Server for Windows, macOS, or Linux",
-            );
-        if link_resp.hovered() {
-            ui.painter().hline(
-                link_resp.rect.x_range(),
-                link_resp.rect.bottom() - 1.0,
-                Stroke::new(1.0, t.accent),
-            );
-        }
-        if link_resp.clicked() {
+        ui.label(crate::theme::ui_label(
+            "Need the server?",
+            11.5,
+            t.text_muted,
+        ));
+        if draw_inline_text_link(
+            ui,
+            "papercraft.ink",
+            "Open papercraft.ink to download PaperCraft Server for Windows, macOS, or Linux",
+            t,
+        ) {
             open_site = true;
+        }
+        ui.label(crate::theme::ui_label("·", 11.5, t.text_muted));
+        if draw_inline_text_link(
+            ui,
+            "GitHub",
+            "Open GitHub to view source or download PaperCraft Server",
+            t,
+        ) {
+            open_github = true;
         }
     });
     if open_site {
         let _ = crate::open_external_url(app, ui.ctx(), crate::WEBSITE_URL);
     }
+    if open_github {
+        let _ = crate::open_external_url(app, ui.ctx(), crate::GITHUB_REPO_URL);
+    }
 }
 
 fn render_probe_feedback_row(
-    app: &mut PaperCraftApp,
+    _app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     probe: &ServerProbeState,
     show_examples: bool,
-    configured: bool,
+    _configured: bool,
+    last_sync_ms: Option<i64>,
     t: &Tokens,
 ) {
     match probe {
         ServerProbeState::Untested => {
-            if !configured {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "Enter your PaperCraft Server URL and click Save or Test to enable sign-in.",
-                        )
-                        .size(10.5)
-                        .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(3.0);
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 3.0);
-                let help = if show_examples {
-                    "Local: http://127.0.0.1:8787  •  VPN: http://100.x.y.z:8787"
-                } else {
-                    "Press Enter or click Test to check server reachability."
-                };
-                ui.add(
-                    egui::Label::new(egui::RichText::new(help).size(10.5).color(t.text_muted))
-                        .wrap(),
-                );
-                if app.view.account.server_url.trim() != DEFAULT_SERVER_URL {
-                    let link = ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("Use localhost")
-                                    .size(10.5)
-                                    .color(t.accent),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .min_size(Vec2::ZERO),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if link.clicked() {
-                        app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
-                        app.view.account.invalidate_probe_if_url_changed();
-                        app.view.account.error_message = None;
-                    }
-                }
-            });
+            let help = if show_examples {
+                "Example: http://127.0.0.1:8787 (local) or VPN address."
+            } else {
+                "Press Enter or click Test to verify connection."
+            };
+            ui.add(egui::Label::new(crate::theme::ui_caption(help, t.text_muted)).wrap());
         }
         ServerProbeState::Checking { .. } => {
-            draw_status_banner(
-                ui,
-                BannerTone::Info,
-                "Checking connection to PaperCraft Server...",
-                t,
+            ui.add(
+                egui::Label::new(crate::theme::ui_caption(
+                    "Checking server reachability...",
+                    t.text_muted,
+                ))
+                .wrap(),
             );
         }
         ServerProbeState::Connected {
@@ -3419,13 +3415,14 @@ fn render_probe_feedback_row(
                     draw_status_banner(ui, BannerTone::Error, &msg, t);
                 }
             } else {
-                draw_connected_server_banner(
+                draw_connected_server_details(
                     ui,
                     version,
                     *protocol_version,
                     *registration_open,
                     storage_engine,
                     *max_notebook_bytes,
+                    last_sync_ms,
                     t,
                 );
                 if let Some(warn) = compatibility.user_message() {
@@ -3440,93 +3437,54 @@ fn render_probe_feedback_row(
     }
 }
 
-fn draw_connected_server_banner(
+#[allow(clippy::too_many_arguments)]
+fn draw_connected_server_details(
     ui: &mut egui::Ui,
     version: &str,
     protocol_version: u32,
     registration_open: bool,
     storage_engine: &str,
     max_notebook_bytes: usize,
+    last_sync_ms: Option<i64>,
     t: &Tokens,
 ) {
-    let mut capability_parts = vec![format!("Protocol v{protocol_version}")];
+    let mut meta_parts = vec![format!("Protocol v{protocol_version}")];
     if !storage_engine.trim().is_empty() {
-        capability_parts.push(format!("Storage: {storage_engine}"));
+        meta_parts.push(format!("Storage: {storage_engine}"));
     }
-    if max_notebook_bytes > 0 {
-        capability_parts.push(format!(
-            "Max notebook: {}",
-            crate::inspector::format_storage_bytes(max_notebook_bytes as u64)
-        ));
-    }
+    let version_tip = meta_parts.join(" · ");
+    let version_value = if version.trim().is_empty() {
+        "PaperCraft Server".to_string()
+    } else {
+        format!("v{version}")
+    };
+    let (reg_lbl, reg_fg) = if registration_open {
+        ("Open", t.success_fg)
+    } else {
+        ("Closed", t.warning_fg)
+    };
 
-    egui::Frame::new()
-        .fill(t.success_bg)
-        .stroke(Stroke::new(1.0, t.success_border))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let title = if version.trim().is_empty() {
-                "Connected to PaperCraft Server".to_string()
-            } else {
-                format!("Connected to PaperCraft Server v{version}")
-            };
-            let (reg_lbl, reg_fg) = if registration_open {
-                ("Registration open", t.success_fg)
-            } else {
-                ("Registration closed", t.warning_fg)
-            };
-            if ui.available_width() < 340.0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_green_check_badge(ui.painter(), badge_rect, t);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&title)
-                                .size(11.5)
-                                .strong()
-                                .color(t.success_fg),
-                        )
-                        .wrap(),
-                    );
-                });
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(reg_lbl)
-                        .size(10.5)
-                        .strong()
-                        .color(reg_fg),
-                );
-            } else {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_green_check_badge(ui.painter(), badge_rect, t);
-                    ui.label(
-                        egui::RichText::new(&title)
-                            .size(11.5)
-                            .strong()
-                            .color(t.success_fg),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(reg_lbl)
-                                .size(10.5)
-                                .strong()
-                                .color(reg_fg),
-                        );
-                    });
-                });
-            }
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(capability_parts.join(" · "))
-                    .size(10.5)
-                    .color(t.text_muted),
-            );
-        });
+    crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 5.0;
+        crate::inspector::draw_info_row(
+            ui,
+            "Version",
+            &version_value,
+            t.text,
+            Some(&version_tip),
+            t,
+        );
+        crate::inspector::draw_info_row(ui, "Registration", reg_lbl, reg_fg, None, t);
+        if max_notebook_bytes > 0 {
+            let max_str = crate::inspector::format_storage_bytes(max_notebook_bytes as u64);
+            crate::inspector::draw_info_row(ui, "Max notebook", &max_str, t.text, None, t);
+        }
+        if last_sync_ms.is_some() {
+            let last_sync = format_last_sync(last_sync_ms);
+            crate::inspector::draw_info_row(ui, "Last sync", &last_sync, t.text, None, t);
+        }
+    });
 }
 
 fn draw_probe_status_pill(ui: &mut egui::Ui, probe: &ServerProbeState, t: &Tokens) {
@@ -3981,54 +3939,15 @@ pub(crate) fn render_local_profile_identity_card(
     let nb_count = app.session.notebooks.len();
     let count_label = format_notebook_count(nb_count);
     let active = app.session.active_local_profile().cloned();
-    let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
-
-    let stack_badge = ui.available_width() < 230.0;
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, acct_icon, icon_fg);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("Local Account Profile")
-                    .size(13.5)
-                    .strong()
-                    .color(t.text),
-            )
-            .truncate(),
-        );
-        if !stack_badge {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                draw_account_type_badge(ui, false, false, t);
-            });
-        }
-    });
-    if stack_badge {
-        ui.add_space(4.0);
-        draw_account_type_badge(ui, false, false, t);
-    }
-    ui.add_space(3.0);
-
     let Some(active) = active else {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!("{count_label} in temporary local workspace."))
-                    .size(11.0)
-                    .color(t.text_muted),
-            )
-            .wrap(),
-        );
+        let subtitle = format!("{count_label} in temporary local workspace.");
+        section_card_header(ui, Icon::Account, "Local Account", &subtitle, t);
         return;
     };
 
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(format!("{count_label} stored on this device."))
-                .size(11.0)
-                .color(t.text_muted),
-        )
-        .wrap(),
-    );
-    ui.add_space(10.0);
+    let subtitle = format!("{count_label} stored on this device.");
+    section_card_header(ui, Icon::Account, "Local Account", &subtitle, t);
+    ui.add_space(6.0);
 
     draw_field_label_row(
         ui,
@@ -4115,26 +4034,14 @@ pub(crate) fn render_profile_identity_card(app: &mut PaperCraftApp, ui: &mut egu
     let Some(sess) = app.session.active_account_session().cloned() else {
         return;
     };
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Account, t.accent_icon_fg());
-        ui.label(
-            egui::RichText::new("Profile Details")
-                .size(13.5)
-                .strong()
-                .color(t.text),
-        );
-    });
-    ui.add_space(3.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("How your name and @username appear on synced devices.")
-                .size(11.0)
-                .color(t.text_muted),
-        )
-        .wrap(),
+    section_card_header(
+        ui,
+        Icon::Account,
+        "Profile Details",
+        "Name and @username on synced devices.",
+        t,
     );
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 
     let mut submit_on_enter = false;
     draw_field_label_row(
@@ -4236,50 +4143,26 @@ pub(crate) fn render_account_email_card(
     summary: &SyncStatusSummary,
     t: &Tokens,
 ) {
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Link, t.accent_icon_fg());
-        ui.label(
-            egui::RichText::new("Email Address")
-                .size(13.5)
-                .strong()
-                .color(t.text),
-        );
-    });
-    ui.add_space(3.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("Email used to sign in across devices.")
-                .size(11.0)
-                .color(t.text_muted),
-        )
-        .wrap(),
+    section_card_header(
+        ui,
+        Icon::Link,
+        "Email Address",
+        "Email used to sign in across devices.",
+        t,
     );
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     render_account_email_row(app, ui, summary, t);
 }
 
 pub(crate) fn render_change_password_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Reset, t.accent_icon_fg());
-        ui.label(
-            egui::RichText::new("Change Password")
-                .size(13.5)
-                .strong()
-                .color(t.text),
-        );
-    });
-    ui.add_space(3.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("Update the password used for this server account.")
-                .size(11.0)
-                .color(t.text_muted),
-        )
-        .wrap(),
+    section_card_header(
+        ui,
+        Icon::Reset,
+        "Change Password",
+        "Update the password for this account.",
+        t,
     );
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 
     let mut submit_on_enter = false;
     draw_field_label_row(
@@ -4513,6 +4396,58 @@ fn draw_account_block_frame(
     }
 }
 
+fn draw_recessed_account_row_frame(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    active: bool,
+    danger: bool,
+    t: &Tokens,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let block_id = ui.make_persistent_id(id_salt);
+    let base_fill = if danger {
+        t.danger_bg
+    } else if active {
+        t.accent_soft
+    } else {
+        t.panel_bg
+    };
+    let hover_fill = if danger { t.danger_bg } else { t.accent_soft };
+    let base_stroke = if danger {
+        t.danger_border
+    } else if active {
+        t.accent
+    } else {
+        t.hairline()
+    };
+    let hover_stroke = if danger { t.danger_border } else { t.accent };
+
+    let prev_hovered = ui.ctx().data(|d| {
+        d.get_temp::<bool>(block_id.with("hovered"))
+            .unwrap_or(false)
+    });
+    let hover_t = crate::motion::hover_factor(ui.ctx(), block_id.with("hov"), prev_hovered);
+    let fill = crate::motion::lerp_color(base_fill, hover_fill, hover_t * 0.45);
+    let stroke_color = crate::motion::lerp_color(base_stroke, hover_stroke, hover_t * 0.45);
+
+    let resp = crate::squircle::SquircleFrame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke_color))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            body(ui);
+        });
+    let now_hovered = ui.rect_contains_pointer(resp.response.rect);
+    if now_hovered != prev_hovered {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(block_id.with("hovered"), now_hovered));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Builds the exact manual confirmation phrase (`I agree <local_profile>`) for local deletion.
 pub(crate) fn local_profile_delete_confirmation_phrase(local_nickname: &str) -> String {
     format!("I agree {}", local_nickname.trim())
@@ -4618,22 +4553,28 @@ pub(crate) fn render_accounts_switcher_section(
     summary: &SyncStatusSummary,
     t: &Tokens,
 ) {
+    let all_locals = app.session.saved_local_profiles().to_vec();
     let viewing_cloud = app.session.is_viewing_cloud();
     let active_local_id = app
         .session
         .active_local_profile()
-        .map(|p| p.local_profile_id.as_str());
-    let local_count = app
-        .session
-        .saved_local_profiles()
+        .map(|p| p.local_profile_id.clone())
+        .unwrap_or_default();
+    let can_delete_local = viewing_cloud || all_locals.len() > 1;
+    let visible_locals: Vec<_> = all_locals
         .iter()
-        .filter(|p| viewing_cloud || active_local_id != Some(p.local_profile_id.as_str()))
-        .count();
-    let active_server_url = if summary.signed_in {
-        summary.server_url.clone()
-    } else {
-        app.session.preferred_server_url().to_string()
-    };
+        .filter(|p| viewing_cloud || p.local_profile_id != active_local_id)
+        .cloned()
+        .collect();
+    if let Some(ref pending_del) = app.view.account.pending_delete_profile_id
+        && (!can_delete_local
+            || !visible_locals
+                .iter()
+                .any(|p| p.local_profile_id == *pending_del))
+    {
+        app.view.account.clear_pending_delete_profile();
+    }
+
     let active_sess = app.session.active_account_session();
     let shortcuts: Vec<RememberedServerAccount> = app
         .session
@@ -4646,89 +4587,117 @@ pub(crate) fn render_accounts_switcher_section(
         })
         .cloned()
         .collect();
-    let any_server_online = if !shortcuts.is_empty() {
-        shortcuts
-            .iter()
-            .any(|entry| is_server_url_online(app, &entry.server_url))
-    } else if summary.signed_in {
-        summary.connection != SyncConnectionState::Offline
-            && is_server_url_online(app, &summary.server_url)
-    } else {
-        is_server_url_online(app, &active_server_url)
-    };
-    let server_col_tone = if any_server_online {
-        AccountColumnTone::Server
-    } else {
-        AccountColumnTone::ServerOffline
-    };
-    let server_count = shortcuts.len();
+    let any_server_online = shortcuts
+        .iter()
+        .any(|entry| is_server_url_online(app, &entry.server_url));
+    let (_, server_icon_fg, _, _) = account_icon_and_colors(true, any_server_online, t);
 
-    draw_local_vs_server_split(
-        ui,
-        app,
-        680.0,
-        24.0,
-        t,
-        |app, ui| {
-            draw_account_column_card(ui, AccountColumnTone::Local, t, |ui| {
-                ui.horizontal(|ui| {
-                    draw_column_header_badge(ui, AccountColumnTone::Local, Icon::Account, t);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!("Local Accounts ({local_count})"))
-                            .size(13.0)
-                            .strong()
-                            .color(t.text),
-                    );
-                });
-                ui.add_space(6.0);
-                draw_hairline(ui, t);
-                ui.add_space(8.0);
-                render_local_profiles_manager(app, ui, false, true, t);
-            });
-        },
-        |app, ui| {
-            draw_account_column_card(ui, server_col_tone, t, |ui| {
-                ui.horizontal(|ui| {
-                    draw_column_header_badge(ui, server_col_tone, Icon::Server, t);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!("Server Accounts ({server_count})"))
-                            .size(13.0)
-                            .strong()
-                            .color(t.text),
-                    );
-                });
-                ui.add_space(6.0);
-                draw_hairline(ui, t);
-                ui.add_space(8.0);
+    let mut open_add_account = false;
+    crate::inspector::card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
 
-                if shortcuts.is_empty() {
-                    let empty_msg = if summary.signed_in {
-                        "No other server accounts saved on this device."
-                    } else {
-                        "No server accounts saved yet."
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(empty_msg)
-                                .size(11.5)
-                                .color(t.text_muted),
-                        )
-                        .wrap(),
-                    );
-                } else {
-                    for (idx, entry) in shortcuts.iter().enumerate() {
-                        if idx > 0 {
-                            ui.add_space(8.0);
-                        }
-                        render_remembered_server_account_block(app, ui, entry, t);
-                    }
+        let avail_w = ui.available_width();
+        let add_lbl = if avail_w >= 265.0 {
+            Some("Add Account")
+        } else if avail_w >= 180.0 {
+            Some("Add")
+        } else {
+            None
+        };
+        ui.horizontal(|ui| {
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+            paint_icon(ui.painter(), ir, Icon::Account, t.accent_icon_fg());
+            ui.add(
+                egui::Label::new(crate::theme::ui_heading("Other Accounts", 15.5, t.text))
+                    .truncate(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact_icon_button(ui, Icon::Plus, add_lbl, false, true, t)
+                    .on_hover_text("Sign in to a server or create another local account")
+                    .clicked()
+                {
+                    open_add_account = true;
                 }
             });
-        },
-    );
+        });
+        ui.add(
+            egui::Label::new(crate::theme::ui_subtitle(
+                "Switch between saved accounts on this device.",
+                t.text_muted,
+            ))
+            .wrap(),
+        );
+        ui.add_space(8.0);
 
+        if visible_locals.is_empty() && shortcuts.is_empty() {
+            ui.add(
+                egui::Label::new(crate::theme::ui_caption(
+                    "No other accounts saved on this device.",
+                    t.text_muted,
+                ))
+                .wrap(),
+            );
+        } else {
+            if !visible_locals.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                    paint_icon(ui.painter(), ir, Icon::Account, t.accent);
+                    ui.label(crate::theme::ui_label(
+                        format!("Local ({})", visible_locals.len()),
+                        12.0,
+                        t.text_muted,
+                    ));
+                });
+                ui.add_space(5.0);
+                for (idx, profile) in visible_locals.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                    }
+                    render_local_profile_block_styled(
+                        app,
+                        ui,
+                        profile,
+                        false,
+                        can_delete_local,
+                        true,
+                        t,
+                    );
+                }
+            }
+
+            if !shortcuts.is_empty() {
+                if !visible_locals.is_empty() {
+                    ui.add_space(10.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                    paint_icon(ui.painter(), ir, Icon::Server, server_icon_fg);
+                    ui.label(crate::theme::ui_label(
+                        format!("Server ({})", shortcuts.len()),
+                        12.0,
+                        t.text_muted,
+                    ));
+                });
+                ui.add_space(5.0);
+                for (idx, entry) in shortcuts.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                    }
+                    render_remembered_server_account_block(app, ui, entry, t);
+                }
+            }
+        }
+    });
+
+    if open_add_account {
+        app.view.account.add_account_mode = AddAccountMode::Server;
+        crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
+    }
+
+    let _ = summary;
     render_unsynced_switch_confirmation(app, ui, t);
 }
 
@@ -5004,6 +4973,7 @@ struct InactiveAccountRowSpec<'a> {
     icon: Icon,
     icon_color: Color32,
     name: &'a str,
+    subtitle: Option<&'a str>,
     hover_tip: Option<&'a str>,
     primary_label: &'a str,
     primary_enabled: bool,
@@ -5030,7 +5000,7 @@ fn estimate_action_button_width(ui: &egui::Ui, label: &str) -> f32 {
         )
         .size()
         .x;
-    text_w + ui.spacing().button_padding.x * 2.0 + 4.0
+    text_w + ui.spacing().button_padding.x.max(8.0) * 2.0 + 4.0
 }
 
 fn draw_inactive_account_actions(
@@ -5046,7 +5016,7 @@ fn draw_inactive_account_actions(
         outcome.primary_clicked = true;
     }
     if let Some(rm_lbl) = spec.remove_label
-        && hollow_secondary_button(ui, rm_lbl, spec.remove_enabled, t)
+        && secondary_action_button(ui, rm_lbl, spec.remove_enabled, t)
             .on_hover_text(spec.remove_tip)
             .clicked()
     {
@@ -5070,7 +5040,7 @@ fn draw_inactive_account_row(
     } else {
         0.0
     };
-    let stacked = spec.show_actions && avail_w < 210.0;
+    let stacked = spec.show_actions && avail_w < 220.0;
     let name_max_w = if stacked || !spec.show_actions {
         (avail_w - 24.0).max(48.0)
     } else {
@@ -5078,16 +5048,34 @@ fn draw_inactive_account_row(
     };
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = 7.0;
         let (ir, icon_resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
         paint_icon(ui.painter(), ir, spec.icon, spec.icon_color);
         if let Some(tip) = spec.hover_tip {
             let _ = icon_resp.on_hover_text(tip);
         }
-        let title_resp = draw_truncated_block_title(ui, spec.name, name_max_w, t);
-        if let Some(tip) = spec.hover_tip {
-            let _ = title_resp.on_hover_text(tip);
-        }
+        ui.vertical(|ui| {
+            ui.set_max_width(name_max_w);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let title_resp = ui.add(
+                egui::Label::new(crate::theme::ui_label(spec.name, 13.0, t.text))
+                    .truncate()
+                    .sense(Sense::hover()),
+            );
+            if let Some(tip) = spec.hover_tip {
+                let _ = title_resp.on_hover_text(tip);
+            }
+            if let Some(sub) = spec.subtitle {
+                let sub_resp = ui.add(
+                    egui::Label::new(crate::theme::ui_label(sub, 11.5, t.text_muted))
+                        .truncate()
+                        .sense(Sense::hover()),
+                );
+                if let Some(tip) = spec.hover_tip {
+                    let _ = sub_resp.on_hover_text(tip);
+                }
+            }
+        });
 
         if spec.show_actions && !stacked {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5143,7 +5131,13 @@ fn render_remembered_server_account_block(
         .unwrap_or_else(|| format!("@{}", entry.username));
     let hover_tip = format!("{subtitle_id} · {}", entry.server_url);
 
-    draw_account_block_frame(
+    let meta_line = if pending > 0 {
+        format!("{} · {pending} unsynced", entry.server_url)
+    } else {
+        entry.server_url.clone()
+    };
+
+    draw_recessed_account_row_frame(
         ui,
         ("rem_srv_block", &entry.server_url, &entry.user_id),
         quick_open,
@@ -5165,6 +5159,7 @@ fn render_remembered_server_account_block(
                     icon: acct_icon,
                     icon_color: icon_fg,
                     name: &primary,
+                    subtitle: (!confirming_forget).then_some(meta_line.as_str()),
                     hover_tip: Some(&hover_tip),
                     primary_label: "Switch",
                     primary_enabled: !confirming_forget && !app.view.account.auth_busy,
@@ -5193,24 +5188,6 @@ fn render_remembered_server_account_block(
                 app.view.account.pending_forget_server_key = Some(entry_key.clone());
                 app.view.account.clear_quick_login_draft();
                 app.view.account.clear_pending_delete_profile();
-            }
-            if !confirming_forget {
-                let meta_line = if pending > 0 {
-                    format!("{} · {pending} unsynced", entry.server_url)
-                } else {
-                    entry.server_url.clone()
-                };
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(meta_line)
-                            .size(10.5)
-                            .color(t.text_muted),
-                    )
-                    .truncate()
-                    .sense(Sense::hover()),
-                )
-                .on_hover_text(&hover_tip);
             }
 
             crate::motion::animated_collapse_with_duration(
@@ -5811,6 +5788,18 @@ fn render_local_profile_block(
     can_delete: bool,
     t: &Tokens,
 ) {
+    render_local_profile_block_styled(app, ui, profile, is_active, can_delete, false, t);
+}
+
+fn render_local_profile_block_styled(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    profile: &papercraft_sync::LocalProfile,
+    is_active: bool,
+    can_delete: bool,
+    recessed_row: bool,
+    t: &Tokens,
+) {
     let is_renaming =
         app.view.account.renaming_profile_id.as_deref() == Some(&profile.local_profile_id);
     let is_confirming_delete = !is_renaming
@@ -5823,86 +5812,98 @@ fn render_local_profile_block(
     let server_url = app.session.preferred_server_url().to_string();
     let server_online = app.view.account.probe_for(&server_url).is_connected();
 
-    draw_account_block_frame(
-        ui,
-        ("local_prof_block", &profile.local_profile_id),
-        is_active,
-        is_confirming_delete,
-        t,
-        |ui| {
-            if is_renaming {
-                render_local_profile_rename_row(app, ui, &profile.local_profile_id, t);
-                return;
-            }
+    let body = |ui: &mut egui::Ui| {
+        if is_renaming {
+            render_local_profile_rename_row(app, ui, &profile.local_profile_id, t);
+            return;
+        }
 
-            if !is_active {
-                let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
-                let switch_tip = format!("Switch to '{}'", profile.nickname);
-                let outcome = draw_inactive_account_row(
-                    ui,
-                    InactiveAccountRowSpec {
-                        icon: acct_icon,
-                        icon_color: icon_fg,
-                        name: &profile.nickname,
-                        hover_tip: None,
-                        primary_label: "Switch",
-                        primary_enabled: true,
-                        primary_tip: &switch_tip,
-                        remove_label: can_delete.then_some("Delete"),
-                        remove_enabled: true,
-                        remove_tip: "Delete this local account from this device",
-                        show_actions: !is_confirming_delete,
-                    },
-                    t,
-                );
-                if outcome.primary_clicked {
-                    app.view.account.clear_pending_delete_profile();
-                    crate::canvas::commit_pending_text(app);
-                    if let Err(err) =
-                        switch_to_local_account_clean(app, ui.ctx(), &profile.local_profile_id)
-                    {
-                        app.view.account.error_message = Some(err);
-                    } else {
-                        app.view.account.error_message = None;
-                    }
-                }
-                if outcome.remove_clicked {
-                    app.view.account.pending_delete_profile_id =
-                        Some(profile.local_profile_id.clone());
-                    app.view.account.delete_profile_confirm_input.clear();
-                    app.view.account.pending_delete_profile_scroll_pending = true;
-                    app.view.account.delete_profile_paste_blocked = false;
-                    app.view.account.renaming_profile_id = None;
+        if !is_active {
+            let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
+            let switch_tip = format!("Switch to '{}'", profile.nickname);
+            let outcome = draw_inactive_account_row(
+                ui,
+                InactiveAccountRowSpec {
+                    icon: acct_icon,
+                    icon_color: icon_fg,
+                    name: &profile.nickname,
+                    subtitle: (recessed_row && !is_confirming_delete)
+                        .then_some(count_label.as_str()),
+                    hover_tip: None,
+                    primary_label: "Switch",
+                    primary_enabled: true,
+                    primary_tip: &switch_tip,
+                    remove_label: can_delete.then_some("Delete"),
+                    remove_enabled: true,
+                    remove_tip: "Delete this local account from this device",
+                    show_actions: !is_confirming_delete,
+                },
+                t,
+            );
+            if outcome.primary_clicked {
+                app.view.account.clear_pending_delete_profile();
+                crate::canvas::commit_pending_text(app);
+                if let Err(err) =
+                    switch_to_local_account_clean(app, ui.ctx(), &profile.local_profile_id)
+                {
+                    app.view.account.error_message = Some(err);
+                } else {
                     app.view.account.error_message = None;
                 }
-            } else {
-                render_active_local_profile_contents(
-                    app,
-                    ui,
-                    profile,
-                    nb_count,
-                    &count_label,
-                    server_online,
-                    is_confirming_delete,
-                    can_delete,
-                    t,
-                );
             }
-            crate::motion::animated_collapse_with_duration(
+            if outcome.remove_clicked {
+                app.view.account.pending_delete_profile_id = Some(profile.local_profile_id.clone());
+                app.view.account.delete_profile_confirm_input.clear();
+                app.view.account.pending_delete_profile_scroll_pending = true;
+                app.view.account.delete_profile_paste_blocked = false;
+                app.view.account.renaming_profile_id = None;
+                app.view.account.error_message = None;
+            }
+        } else {
+            render_active_local_profile_contents(
+                app,
                 ui,
-                ui.make_persistent_id(("acct_local_delete_confirm", &profile.local_profile_id)),
+                profile,
+                nb_count,
+                &count_label,
+                server_online,
                 is_confirming_delete,
-                224.0,
-                crate::motion::MICRO_DURATION_S,
-                |ui| {
-                    ui.add_space(4.0);
-                    render_local_profile_delete_confirmation(
-                        app, ui, profile, is_active, nb_count, t,
-                    );
-                },
+                can_delete,
+                t,
             );
-        },
-    );
+        }
+        crate::motion::animated_collapse_with_duration(
+            ui,
+            ui.make_persistent_id(("acct_local_delete_confirm", &profile.local_profile_id)),
+            is_confirming_delete,
+            224.0,
+            crate::motion::MICRO_DURATION_S,
+            |ui| {
+                ui.add_space(4.0);
+                render_local_profile_delete_confirmation(app, ui, profile, is_active, nb_count, t);
+            },
+        );
+    };
+
+    if recessed_row {
+        draw_recessed_account_row_frame(
+            ui,
+            ("local_prof_block", &profile.local_profile_id),
+            is_active,
+            is_confirming_delete,
+            t,
+            body,
+        );
+    } else {
+        draw_account_block_frame(
+            ui,
+            ("local_prof_block", &profile.local_profile_id),
+            is_active,
+            is_confirming_delete,
+            t,
+            body,
+        );
+    }
 }
 
 pub(crate) fn render_signed_in_server_card(
@@ -5918,25 +5919,14 @@ pub(crate) fn render_signed_in_server_card(
     let url_matches_active = urls_match(&app.view.account.server_url, &summary.server_url);
     let synced_active = url_matches_active && summary.connection == SyncConnectionState::Synced;
 
-    let server_online = synced_active
-        || (summary.connection != SyncConnectionState::Offline
-            && !matches!(probe, ServerProbeState::Failed { .. }));
-    let (acct_icon, icon_color, _, _) = account_icon_and_colors(true, server_online, t);
-
-    let stack_server_pill = ui.available_width() < 290.0;
+    let stack_server_pill = ui.available_width() < 240.0;
+    let show_status_pill = matches!(probe, ServerProbeState::Untested) && synced_active
+        || !matches!(probe, ServerProbeState::Untested);
     ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, acct_icon, icon_color);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("Server Address & Connection")
-                    .size(13.0)
-                    .strong()
-                    .color(t.text),
-            )
-            .truncate(),
-        );
-        if !stack_server_pill {
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        paint_icon(ui.painter(), ir, Icon::Server, t.accent_icon_fg());
+        ui.add(egui::Label::new(crate::theme::ui_heading("Sync Server", 15.5, t.text)).truncate());
+        if !stack_server_pill && show_status_pill {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if matches!(probe, ServerProbeState::Untested) && synced_active {
                     draw_pill_badge(
@@ -5949,16 +5939,13 @@ pub(crate) fn render_signed_in_server_card(
                         },
                         "Connected",
                     );
-                } else if !matches!(probe, ServerProbeState::Untested) {
+                } else {
                     draw_probe_status_pill(ui, &probe, t);
                 }
             });
         }
     });
-    if stack_server_pill
-        && (matches!(probe, ServerProbeState::Untested) && synced_active
-            || !matches!(probe, ServerProbeState::Untested))
-    {
+    if stack_server_pill && show_status_pill {
         ui.add_space(4.0);
         if matches!(probe, ServerProbeState::Untested) && synced_active {
             draw_pill_badge(
@@ -5971,29 +5958,23 @@ pub(crate) fn render_signed_in_server_card(
                 },
                 "Connected",
             );
-        } else if !matches!(probe, ServerProbeState::Untested) {
+        } else {
             draw_probe_status_pill(ui, &probe, t);
         }
     }
-    ui.add_space(2.0);
     ui.add(
-        egui::Label::new(
-            egui::RichText::new(format!("Active server: {}", summary.server_url))
-                .size(11.0)
-                .monospace()
-                .color(t.text_muted),
-        )
+        egui::Label::new(crate::theme::ui_subtitle(
+            "Self-hosted server for syncing notebooks.",
+            t.text_muted,
+        ))
         .wrap(),
     );
-    ui.add_space(2.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("Default server URL for connection tests and new logins.")
-                .size(11.0)
-                .color(t.text_muted),
-        )
-        .wrap(),
-    );
+    if !url_matches_active {
+        ui.add_space(3.0);
+        let active_note = format!("Active account: {}", summary.server_url);
+        ui.add(egui::Label::new(crate::theme::ui_caption(&active_note, t.text_muted)).truncate())
+            .on_hover_text(&summary.server_url);
+    }
     ui.add_space(8.0);
 
     let (border_override, trailing) = match &probe {
@@ -6005,19 +5986,13 @@ pub(crate) fn render_signed_in_server_card(
             None,
             InputTrailing::Icon(Icon::Sync, t.accent_icon_fg(), "Checking connection..."),
         ),
-        ServerProbeState::Untested if synced_active => (
-            Some(t.success_border),
-            InputTrailing::GreenCheck("Active sync server"),
-        ),
         ServerProbeState::Untested => (None, InputTrailing::None),
     };
 
     let testing = app.view.account.is_testing();
-    let test_w = 72.0_f32;
-    let apply_w = 104.0_f32;
     let gap = 6.0_f32;
     let avail_w = ui.available_width();
-    let test_lbl = if testing { "..." } else { "Test" };
+    let test_lbl = if testing { "Testing..." } else { "Test" };
     let can_apply = !app.view.account.server_url.trim().is_empty() && !url_matches_saved;
     let mut clicked_test = false;
     let mut clicked_save = false;
@@ -6028,7 +6003,7 @@ pub(crate) fn render_signed_in_server_card(
             InputFieldSpec {
                 id_salt: "acct_server_url_signed_in",
                 width: avail_w,
-                hint: "Enter server URL...",
+                hint: "http://127.0.0.1:8787",
                 border_color: border_override,
                 trailing,
             },
@@ -6045,13 +6020,13 @@ pub(crate) fn render_signed_in_server_card(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(gap, 6.0);
-            if fixed_secondary_button(ui, test_lbl, test_w, !testing, t)
+            if secondary_action_button(ui, test_lbl, !testing, t)
                 .on_hover_text("Test server connection (Enter)")
                 .clicked()
             {
                 clicked_test = true;
             }
-            if fixed_secondary_button(ui, "Save Default", apply_w, can_apply, t)
+            if secondary_action_button(ui, "Save Default", can_apply, t)
                 .on_hover_text("Save this default server address for new logins")
                 .clicked()
             {
@@ -6059,6 +6034,8 @@ pub(crate) fn render_signed_in_server_card(
             }
         });
     } else {
+        let test_w = estimate_action_button_width(ui, test_lbl) + 8.0;
+        let apply_w = estimate_action_button_width(ui, "Save Default") + 8.0;
         let input_w = (avail_w - test_w - apply_w - gap * 2.0).max(120.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -6067,7 +6044,7 @@ pub(crate) fn render_signed_in_server_card(
                 InputFieldSpec {
                     id_salt: "acct_server_url_signed_in",
                     width: input_w,
-                    hint: "Enter server URL...",
+                    hint: "http://127.0.0.1:8787",
                     border_color: border_override,
                     trailing,
                 },
@@ -6082,13 +6059,13 @@ pub(crate) fn render_signed_in_server_card(
                 test_on_enter = true;
             }
 
-            if fixed_secondary_button(ui, test_lbl, test_w, !testing, t)
+            if secondary_action_button(ui, test_lbl, !testing, t)
                 .on_hover_text("Test server connection (Enter)")
                 .clicked()
             {
                 clicked_test = true;
             }
-            if fixed_secondary_button(ui, "Save Default", apply_w, can_apply, t)
+            if secondary_action_button(ui, "Save Default", can_apply, t)
                 .on_hover_text("Save this default server address for new logins")
                 .clicked()
             {
@@ -6120,9 +6097,8 @@ pub(crate) fn render_signed_in_server_card(
 
     if !matches!(probe, ServerProbeState::Untested) {
         ui.add_space(7.0);
-        render_probe_feedback_row(app, ui, &probe, false, true, t);
+        render_probe_feedback_row(app, ui, &probe, false, true, summary.last_sync_at_ms, t);
     }
-    ui.add_space(7.0);
     draw_server_download_link_row(app, ui, t);
 
     test_on_enter
@@ -7058,62 +7034,6 @@ fn draw_password_input(
     }
 }
 
-pub(crate) fn hollow_secondary_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    enabled: bool,
-    t: &Tokens,
-) -> egui::Response {
-    let text_color = if enabled { t.text } else { t.text_muted };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(12.0),
-        text_color,
-    );
-    let size = Vec2::new((galley.size().x + 20.0).max(52.0), INPUT_HEIGHT);
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    if ui.is_rect_visible(rect) {
-        let hov_t = crate::motion::hover_factor(
-            ui.ctx(),
-            resp.id.with("hov"),
-            enabled && ui.is_enabled() && resp.hovered(),
-        );
-        let fill = if enabled {
-            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hov_t)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let border = if enabled {
-            crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.55), hov_t)
-        } else {
-            t.border.gamma_multiply(0.6)
-        };
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(CONTROL_RADIUS as u8), fill);
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(CONTROL_RADIUS as u8),
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-        let text_pos = egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        painter.galley(text_pos, galley, text_color);
-    }
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
-}
-
 pub(crate) fn fixed_secondary_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -7456,12 +7376,7 @@ pub(crate) fn draw_pill_badge(ui: &mut egui::Ui, style: PillStyle<'_>, label: &s
                         ui.painter().circle_filled(dr.center(), 3.5, style.fg);
                     }
                 }
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(11.0)
-                        .strong()
-                        .color(style.fg),
-                );
+                ui.label(crate::theme::ui_label_strong(label, 11.5, style.fg));
             });
         });
 }
@@ -7841,7 +7756,7 @@ mod tests {
         assert!(first_text.contains("Nickname"));
         assert!(first_text.contains("Start Session"));
         assert!(!first_text.contains("Sign In / Register"));
-        assert!(!first_text.contains("Remember last account and skip on startup"));
+        assert!(!first_text.contains("Skip account picker on startup"));
 
         app.session
             .execute(
@@ -8133,10 +8048,11 @@ mod tests {
             "active local card should no longer show Upload to Server:\n{clean_text}"
         );
         let personal_y = find_profile_button_center(&clean_shapes, "Personal").y;
+        let other_y = find_profile_button_center(&clean_shapes, "Other Accounts").y;
         let add_acct_y = find_profile_button_center(&clean_shapes, "Add Account").y;
         assert!(
-            add_acct_y < personal_y,
-            "expected Add Account in top header above active Personal card: add={add_acct_y}, personal={personal_y}"
+            personal_y < other_y && (add_acct_y - other_y).abs() < 12.0,
+            "expected Add Account in Other Accounts header below active Personal card: personal={personal_y}, other={other_y}, add={add_acct_y}"
         );
     }
 
@@ -8380,22 +8296,18 @@ mod tests {
             green_badges = count_filled_circles_with_color(&out.shapes, light.success_fg);
             out.drop_without_applying_deltas();
         }
+        assert!(text_out.contains("Connected"), "{text_out}");
         assert!(
-            text_out.contains(&format!(
-                "Connected to PaperCraft Server v{}",
-                env!("CARGO_PKG_VERSION")
-            )),
+            text_out.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))),
             "{text_out}"
         );
-        assert!(text_out.contains("Registration open"));
+        assert!(text_out.contains("Registration"), "{text_out}");
+        assert!(text_out.contains("Open"), "{text_out}");
+        assert!(text_out.contains("Max notebook"), "{text_out}");
+        assert!(text_out.contains("1.0 MB"), "{text_out}");
         assert!(
-            text_out.contains(&format!("Protocol v{PROTOCOL_VERSION}")),
-            "{text_out}"
-        );
-        assert!(text_out.contains("Storage: redb"), "{text_out}");
-        assert!(
-            green_badges >= 2,
-            "expected green connection icons in header/input/banner, got {green_badges}"
+            green_badges >= 1,
+            "expected green connection badge in header pill, got {green_badges}"
         );
 
         app.view.account.server_url = "http://100.64.0.10:8787".to_string();
@@ -8527,15 +8439,18 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(
-            sync_text.contains(&format!(
-                "Connected to PaperCraft Server v{}",
-                env!("CARGO_PKG_VERSION")
-            )),
-            "missing Connected banner in Profile -> Sync:\n{sync_text}"
+            sync_text.contains("Connected"),
+            "missing Connected pill in Profile -> Sync:\n{sync_text}"
         );
         assert!(
-            green_badges >= 2,
-            "expected dark-theme green connection badges, got {green_badges}"
+            sync_text.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))),
+            "missing server version in Profile -> Sync:\n{sync_text}"
+        );
+        assert!(sync_text.contains("Registration"), "{sync_text}");
+        assert!(sync_text.contains("Open"), "{sync_text}");
+        assert!(
+            green_badges >= 1,
+            "expected dark-theme green connection badge, got {green_badges}"
         );
     }
 
@@ -8688,21 +8603,15 @@ mod tests {
         crate::open_profile_drawer(&mut app);
 
         let (text, shapes) = render_profile_frames(&ctx, &mut app, 0.0, 8);
-        assert!(text.contains("Local Accounts (1)"), "\n{text}");
+        assert!(text.contains("Other Accounts"), "\n{text}");
+        assert!(text.contains("Local (1)"), "\n{text}");
         assert!(text.contains("Secondary"), "\n{text}");
+        assert!(text.contains("0 notebooks"), "\n{text}");
         assert!(text.contains("Switch"), "\n{text}");
         assert!(text.contains("Delete"), "\n{text}");
         assert!(
             !text.contains("Rename"),
             "inactive local card must not show Rename:\n{text}"
-        );
-        // Active hero card has "0 notebooks · Saved on this device", inactive card should not add a separate "0 notebooks" line.
-        assert_eq!(
-            text.lines()
-                .filter(|line| line.trim() == "0 notebooks")
-                .count(),
-            0,
-            "inactive local card must not show standalone notebook count:\n{text}"
         );
 
         click_profile_button(&ctx, &mut app, &shapes, "Switch", 0.50);
@@ -9041,7 +8950,7 @@ mod tests {
         assert!(switch_text.contains("Continue"), "{switch_text}");
         assert!(switch_text.contains("Cancel"), "{switch_text}");
         assert!(
-            switch_text.contains("Remember last account and skip on startup"),
+            switch_text.contains("Skip account picker on startup"),
             "{switch_text}"
         );
 
@@ -9065,8 +8974,7 @@ mod tests {
             shapes = out.shapes.clone();
             out.drop_without_applying_deltas();
         }
-        let check_pos =
-            find_profile_button_center(&shapes, "Remember last account and skip on startup");
+        let check_pos = find_profile_button_center(&shapes, "Skip account picker on startup");
         for (pressed, t) in [(true, 0.7), (false, 0.74)] {
             let out = ctx.run_ui(
                 egui::RawInput {
@@ -9224,17 +9132,8 @@ mod tests {
         app.view.account.profile_section = ProfileSection::Sync;
 
         let (text, shapes) = render_profile_frames(&ctx, &mut app, 0.0, 12);
-        assert!(
-            text.contains("Download PaperCraft Server for your platform (papercraft.ink)"),
-            "{text}"
-        );
-        click_profile_button(
-            &ctx,
-            &mut app,
-            &shapes,
-            "Download PaperCraft Server for your platform (papercraft.ink)",
-            0.35,
-        );
+        assert!(text.contains("papercraft.ink"), "{text}");
+        click_profile_button(&ctx, &mut app, &shapes, "papercraft.ink", 0.35);
         assert_eq!(
             *opened.lock().unwrap(),
             vec![crate::WEBSITE_URL.to_string()]
@@ -9299,19 +9198,23 @@ mod tests {
                 text = collect_text(&shapes);
                 out.drop_without_applying_deltas();
             }
-            let expected_add_lbl = if w >= 480.0 { "Add Account" } else { "Add" };
+            let expected_add_lbl = if w >= 320.0 { "Add Account" } else { "Add" };
             assert!(text.contains(expected_add_lbl), "{text}");
-            let local_one = find_profile_button_center(&shapes, "LocalOne");
-            let add_btn = find_profile_button_center(&shapes, expected_add_lbl);
-            let local = find_profile_button_center(&shapes, "Local Accounts (0)");
-            let server = find_profile_button_center(&shapes, "Server Accounts (1)");
             assert!(
-                add_btn.y < local_one.y && local_one.y < local.y,
-                "expected Add Account in header above active card above inactive lists ({theme:?}, w={w}): add={add_btn:?}, active={local_one:?}, local={local:?}\n{text}"
+                !text.contains("Local (0)") && !text.contains("Local Accounts (0)"),
+                "empty Local group must not render: {text}"
+            );
+            let local_one = find_profile_button_center(&shapes, "LocalOne");
+            let other_accts = find_profile_button_center(&shapes, "Other Accounts");
+            let add_btn = find_profile_button_center(&shapes, expected_add_lbl);
+            let server = find_profile_button_center(&shapes, "Server (1)");
+            assert!(
+                local_one.y < other_accts.y && other_accts.y < server.y,
+                "expected active card above Other Accounts above Server ({theme:?}, w={w}): active={local_one:?}, other={other_accts:?}, server={server:?}\n{text}"
             );
             assert!(
-                local.y + 40.0 < server.y,
-                "expected drawer to stack Local above Server ({theme:?}, w={w}): local={local:?}, server={server:?}\n{text}"
+                (add_btn.y - other_accts.y).abs() < 12.0,
+                "expected Add Account aligned in Other Accounts header ({theme:?}, w={w}): add={add_btn:?}, other={other_accts:?}\n{text}"
             );
             assert!(add_btn.x <= w, "Add Account overflowed {w}: {add_btn:?}");
         }
@@ -9764,10 +9667,12 @@ mod tests {
 
     #[test]
     fn profile_drawer_renders_tinted_active_and_inactive_account_cards_in_light_and_dark() {
-        fn has_rect_fill(shapes: &[ClippedShape], target: egui::Color32) -> bool {
+        fn has_surface_fill(shapes: &[ClippedShape], target: egui::Color32) -> bool {
             fn visit(shape: &Shape, target: egui::Color32) -> bool {
                 match shape {
                     Shape::Rect(r) => r.fill == target,
+                    Shape::Path(p) => p.fill == target,
+                    Shape::Mesh(m) => m.vertices.iter().any(|v| v.color == target),
                     Shape::Vec(items) => items.iter().any(|item| visit(item, target)),
                     _ => false,
                 }
@@ -9798,16 +9703,16 @@ mod tests {
                 .session
                 .execute("theme.set", &serde_json::json!({ "theme": theme_name }));
             let t = crate::theme::Tokens::for_theme(app.session.prefs.theme);
-            let (expected_active, _) = super::account_card_surface(true, &t);
-            let (expected_inactive, _) = super::account_card_surface(false, &t);
             let (_, shapes) = render_profile_frames(&ctx, &mut app, step_offset, 10);
             assert!(
-                has_rect_fill(&shapes, expected_active),
-                "{theme_name} drawer should paint active account card fill {expected_active:?}"
+                has_surface_fill(&shapes, t.field_bg),
+                "{theme_name} drawer should paint card surface fill {:?}",
+                t.field_bg
             );
             assert!(
-                has_rect_fill(&shapes, expected_inactive),
-                "{theme_name} drawer should paint inactive account card fill {expected_inactive:?}"
+                has_surface_fill(&shapes, t.panel_bg),
+                "{theme_name} drawer should paint recessed well fill {:?}",
+                t.panel_bg
             );
         }
     }
@@ -10059,6 +9964,15 @@ mod tests {
             server_id: None,
         };
 
+        let assert_contains_all = |haystack: &str, needles: &[&str]| {
+            for needle in needles {
+                assert!(
+                    haystack.contains(needle),
+                    "missing {needle:?} in {haystack}"
+                );
+            }
+        };
+
         // 1. Server below MIN_COMPATIBLE_SERVER_VERSION -> blocked error banner + Incompatible pill.
         app.view.account.apply_health_ok_for_client_version(
             DEFAULT_SERVER_URL.to_string(),
@@ -10068,11 +9982,12 @@ mod tests {
         assert!(app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
         assert!(app.view.account.probe.is_incompatible());
         let old_ver_text = render_probe_text(&mut app);
-        assert!(old_ver_text.contains("Incompatible"), "{old_ver_text}");
-        assert!(old_ver_text.contains("papercraft-server"), "{old_ver_text}");
-        assert!(old_ver_text.contains(".pcraftpkg"), "{old_ver_text}");
+        assert_contains_all(
+            &old_ver_text,
+            &["Incompatible", "papercraft-server", ".pcraftpkg"],
+        );
         assert!(
-            !old_ver_text.contains("Connected to PaperCraft Server"),
+            !old_ver_text.contains("Registration") && !old_ver_text.contains("Max notebook"),
             "{old_ver_text}"
         );
 
@@ -10084,17 +9999,9 @@ mod tests {
         );
         assert!(app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
         let client_outdated_text = render_probe_text(&mut app);
-        assert!(
-            client_outdated_text.contains("Incompatible"),
-            "{client_outdated_text}"
-        );
-        assert!(
-            client_outdated_text.contains("update the PaperCraft app"),
-            "{client_outdated_text}"
-        );
-        assert!(
-            client_outdated_text.contains(".pcraftpkg"),
-            "{client_outdated_text}"
+        assert_contains_all(
+            &client_outdated_text,
+            &["Incompatible", "update the PaperCraft app", ".pcraftpkg"],
         );
 
         // 3. Server >= min and < client -> allowed with warning banner & Update Server pill.
@@ -10109,14 +10016,15 @@ mod tests {
             Some(ServerCompatibilityStatus::ServerUpdateRecommended { .. })
         ));
         let warn_text = render_probe_text(&mut app);
-        assert!(warn_text.contains("Update Server"), "{warn_text}");
-        assert!(
-            warn_text.contains("Connected to PaperCraft Server v0.11.0"),
-            "{warn_text}"
-        );
-        assert!(
-            warn_text.contains("updating papercraft-server is recommended"),
-            "{warn_text}"
+        assert_contains_all(
+            &warn_text,
+            &[
+                "Update Server",
+                "v0.11.0",
+                "Registration",
+                "Open",
+                "updating papercraft-server is recommended",
+            ],
         );
 
         // 4. Matching or newer server -> clean Connected pill with no warning banner.
@@ -10131,10 +10039,9 @@ mod tests {
             Some(ServerCompatibilityStatus::Compatible { .. })
         ));
         let ok_text = render_probe_text(&mut app);
-        assert!(ok_text.contains("Connected"), "{ok_text}");
-        assert!(
-            ok_text.contains("Connected to PaperCraft Server v0.12.0"),
-            "{ok_text}"
+        assert_contains_all(
+            &ok_text,
+            &["Connected", "v0.12.0", "Registration", "Open", "1.0 MB"],
         );
         assert!(!ok_text.contains("Sync blocked"), "{ok_text}");
     }

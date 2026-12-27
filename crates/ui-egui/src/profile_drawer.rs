@@ -2,14 +2,13 @@
 
 #[cfg(test)]
 use egui::Color32;
-use egui::{CornerRadius, Margin, Sense, Stroke, Vec2};
+use egui::{Margin, Sense, Stroke, Vec2};
 use papercraft_sync::{SyncConnectionState, SyncStatusSummary};
 
 use crate::PaperCraftApp;
 use crate::account_modal::{
-    AddAccountMode, BannerTone, ProfileSection, ServerProbeState, account_avatar_icon_and_colors,
-    draw_active_pill, draw_hairline, draw_section_card, draw_status_banner, fixed_secondary_button,
-    format_notebook_count, hollow_secondary_button, norm_probe_url_key, probe_all_known_servers,
+    BannerTone, ProfileSection, ServerProbeState, account_avatar_icon_and_colors, draw_active_pill,
+    draw_status_banner, format_notebook_count, norm_probe_url_key, probe_all_known_servers,
     render_account_email_card, render_accounts_switcher_section, render_auth_banners,
     render_change_password_card, render_expired_session_reauth_box,
     render_forget_server_account_confirmation, render_local_profile_identity_card,
@@ -18,9 +17,10 @@ use crate::account_modal::{
     trigger_test_connection,
 };
 use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
+    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, section_card_header,
+    segmented_switch,
 };
-use crate::modal::{danger_action_button, primary_action_button};
+use crate::modal::{danger_action_button, primary_action_button, secondary_action_button};
 use crate::sync_worker::complete_sign_out;
 use crate::theme::Tokens;
 
@@ -56,13 +56,13 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
     let flow_offset_x = app.view.motion.profile_section.offset_x();
 
     let footer_h_id = ui.make_persistent_id("papercraft_profile_startup_footer_h");
-    let footer_top_gap = 10.0_f32;
+    let footer_top_gap = 8.0_f32;
     let show_startup_card = app.view.account.profile_section == ProfileSection::Accounts
         && app.session.is_sync_persistence_enabled();
     let cached_footer_h = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(footer_h_id))
-        .unwrap_or(92.0);
+        .unwrap_or(52.0);
     let avail_h = ui.available_height();
     let pin_startup_footer = show_startup_card
         && !compact_vertical
@@ -109,11 +109,12 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
             match app.view.account.profile_section {
                 ProfileSection::Accounts => {
                     draw_active_account_summary_card(app, ui, &summary, cloud_pending, t);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     render_accounts_switcher_section(app, ui, &summary, t);
                     if show_startup_card && !pin_startup_footer {
                         ui.add_space(footer_top_gap);
-                        draw_section_card(ui, t, |ui| {
+                        crate::inspector::card_frame(t).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             render_startup_picker_switch(app, ui, t, true);
                         });
                     }
@@ -180,7 +181,8 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         let footer_resp = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = prev_spacing_y;
             crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
-                draw_section_card(ui, t, |ui| {
+                crate::inspector::card_frame(t).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     render_startup_picker_switch(app, ui, t, true);
                 });
             });
@@ -211,7 +213,7 @@ fn draw_profile_drawer_header(
         }
         ProfileSection::Profile => {
             let subtitle = if summary.signed_in {
-                "Update your display name, @username, email, and password."
+                "Name, @username, email, and password."
             } else {
                 "Rename your local account on this device."
             };
@@ -229,28 +231,13 @@ fn draw_profile_main_header(
     let header_w = ui.available_width();
     let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
     let show_close = safe_w < 540.0;
-    let compact_vp = safe_w < 480.0;
-    let show_add_account = matches!(
-        app.view.account.profile_section,
-        ProfileSection::Accounts | ProfileSection::Sync
-    );
     let title_size = if header_w < 240.0 { 15.0 } else { 17.0 };
     let close_reserve = if show_close { 34.0 } else { 0.0 };
-    let eff_header_w = (header_w - close_reserve).max(0.0);
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Account, t.accent);
-        let add_reserve = if !show_add_account {
-            0.0
-        } else if !compact_vp && eff_header_w >= 268.0 {
-            112.0
-        } else if eff_header_w >= 150.0 {
-            62.0
-        } else {
-            34.0
-        };
-        let title_max_w = (ui.available_width() - add_reserve - close_reserve).max(60.0);
+        paint_icon(ui.painter(), ir, Icon::Account, t.accent_icon_fg());
+        let title_max_w = (ui.available_width() - close_reserve).max(60.0);
         ui.scope(|ui| {
             ui.set_max_width(title_max_w);
             ui.add(
@@ -262,31 +249,13 @@ fn draw_profile_main_header(
                 .truncate(),
             );
         });
-        if show_close || show_add_account {
+        if show_close {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if show_close
-                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
-                        .on_hover_text("Close Profile & Settings drawer")
-                        .clicked()
+                if compact_icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Close Profile & Settings drawer")
+                    .clicked()
                 {
                     app.view.inspector_open = false;
-                }
-                if show_add_account {
-                    let add_lbl = if !compact_vp && eff_header_w >= 268.0 {
-                        Some("Add Account")
-                    } else if eff_header_w >= 150.0 {
-                        Some("Add")
-                    } else {
-                        None
-                    };
-                    if compact_icon_button(ui, Icon::Plus, add_lbl, false, true, t)
-                        .on_hover_text("Sign in to a server or create another local account")
-                        .clicked()
-                    {
-                        app.view.account.add_account_mode = AddAccountMode::Server;
-                        crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
-                    }
                 }
             });
         }
@@ -294,16 +263,15 @@ fn draw_profile_main_header(
 
     if show_subtitle {
         ui.add(
-            egui::Label::new(
-                egui::RichText::new("Accounts, sync, appearance, and system.")
-                    .size(11.5)
-                    .color(t.text_muted),
-            )
+            egui::Label::new(crate::theme::ui_subtitle(
+                "Accounts, sync, appearance, and system.",
+                t.text_muted,
+            ))
             .wrap(),
         );
     }
 
-    ui.add_space(8.0);
+    ui.add_space(6.0);
     draw_profile_subtabs(app, ui, t);
 }
 
@@ -379,22 +347,12 @@ fn draw_edit_account_header(
             app.view.account.profile_section = ProfileSection::Accounts;
         }
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Edit, t.accent);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("Edit Account")
-                    .size(17.0)
-                    .strong()
-                    .color(t.text),
-            )
-            .truncate(),
-        );
+        paint_icon(ui.painter(), ir, Icon::Edit, t.accent_icon_fg());
+        ui.add(egui::Label::new(crate::theme::ui_heading("Edit Account", 17.0, t.text)).truncate());
     });
 
     if show_subtitle {
-        ui.add(
-            egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_muted)).wrap(),
-        );
+        ui.add(egui::Label::new(crate::theme::ui_subtitle(subtitle, t.text_muted)).wrap());
     }
 }
 
@@ -461,42 +419,38 @@ fn draw_active_account_summary_card(
         );
         app.view.account.pending_forget_server_key.as_ref() == Some(&key)
     });
-    let (active_fill, active_border) = crate::account_modal::account_card_surface(true, t);
     let danger_t = crate::motion::hover_factor(
         ui.ctx(),
         ui.make_persistent_id("profile_active_hero_forget_tint"),
         is_confirming_forget,
     );
-    let hero_fill = crate::motion::lerp_color(active_fill, t.danger_bg, danger_t);
+    let hero_fill = crate::motion::lerp_color(t.field_bg, t.danger_bg, danger_t);
     let hero_stroke = Stroke::new(
-        1.25,
-        crate::motion::lerp_color(active_border, t.danger_border, danger_t),
+        1.0,
+        crate::motion::lerp_color(t.surface_rim(), t.danger_border, danger_t),
     );
 
-    egui::Frame::new()
+    crate::squircle::SquircleFrame::new()
         .fill(hero_fill)
         .stroke(hero_stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(11, 10))
+        .corner_radius(12)
+        .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.multiply_opacity(identity_opacity);
 
             draw_active_account_header(ui, summary, server_online, &primary, &subtitle, t);
-            draw_active_account_meta_row(ui, summary, app.session.notebooks.len(), t);
-
-            if summary.signed_in && !summary.server_url.trim().is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&summary.server_url)
-                            .size(11.0)
-                            .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
-            }
-
+            ui.add_space(8.0);
+            draw_active_account_summary_well(
+                ui,
+                summary,
+                server_online,
+                app.session.notebooks.len(),
+                cloud_pending,
+                t,
+            );
+            ui.add_space(8.0);
             draw_active_account_actions(
                 app,
                 ui,
@@ -527,32 +481,24 @@ fn draw_active_account_header(
 ) {
     let (acct_icon, icon_fg, icon_bg, icon_border) =
         account_avatar_icon_and_colors(summary.signed_in, server_online, t);
-    let type_label = if summary.signed_in { "Server" } else { "Local" };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-        ui.painter()
-            .rect_filled(badge_rect, CornerRadius::same(8), icon_bg);
-        ui.painter().rect_stroke(
-            badge_rect,
-            CornerRadius::same(8),
-            Stroke::new(1.0, icon_border),
-            egui::StrokeKind::Inside,
-        );
-        paint_icon(ui.painter(), badge_rect.shrink(7.0), acct_icon, icon_fg);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        crate::squircle::SquircleFrame::new()
+            .fill(icon_bg)
+            .stroke(Stroke::new(1.0, icon_border))
+            .corner_radius(10)
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                paint_icon(ui.painter(), ir, acct_icon, icon_fg);
+            });
 
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
             if ui.available_width() < 150.0 {
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(primary)
-                            .size(14.0)
-                            .strong()
-                            .color(t.text),
-                    )
-                    .truncate(),
+                    egui::Label::new(crate::theme::ui_heading(primary, 15.5, t.text)).truncate(),
                 );
                 draw_active_pill(ui, t);
             } else {
@@ -561,13 +507,8 @@ fn draw_active_account_header(
                     ui.scope(|ui| {
                         ui.set_max_width(name_max_w);
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(primary)
-                                    .size(14.0)
-                                    .strong()
-                                    .color(t.text),
-                            )
-                            .truncate(),
+                            egui::Label::new(crate::theme::ui_heading(primary, 15.5, t.text))
+                                .truncate(),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -575,31 +516,49 @@ fn draw_active_account_header(
                     });
                 });
             }
-            ui.label(egui::RichText::new(type_label).size(11.0).color(icon_fg));
             if !subtitle.is_empty() {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(subtitle).size(11.0).color(t.text_muted))
-                        .wrap(),
-                );
+                ui.add(egui::Label::new(crate::theme::ui_caption(subtitle, t.text_muted)).wrap());
             }
         });
     });
 }
 
-fn draw_active_account_meta_row(
+fn draw_active_account_summary_well(
     ui: &mut egui::Ui,
     summary: &SyncStatusSummary,
+    server_online: bool,
     notebook_count: usize,
+    cloud_pending: usize,
     t: &Tokens,
 ) {
+    let (_, icon_fg, _, _) = account_avatar_icon_and_colors(summary.signed_in, server_online, t);
     let nb_label = format_notebook_count(notebook_count);
-    let meta = if summary.signed_in {
-        nb_label
-    } else {
-        format!("{nb_label} · Saved on this device")
-    };
-
-    ui.add(egui::Label::new(egui::RichText::new(meta).size(11.0).color(t.text_muted)).wrap());
+    crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 5.0;
+        if summary.signed_in {
+            crate::inspector::draw_info_row(ui, "Account", "Server", icon_fg, None, t);
+            let url = summary.server_url.trim();
+            if !url.is_empty() {
+                crate::inspector::draw_info_row(ui, "Server", url, t.text, Some(url), t);
+            }
+            crate::inspector::draw_info_row(ui, "Notebooks", &nb_label, t.text, None, t);
+            if cloud_pending > 0 {
+                let pending_text = format!("{cloud_pending} pending");
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Pending sync",
+                    &pending_text,
+                    t.warning_fg,
+                    None,
+                    t,
+                );
+            }
+        } else {
+            crate::inspector::draw_info_row(ui, "Account", "Local", t.accent, None, t);
+            crate::inspector::draw_info_row(ui, "Notebooks", &nb_label, t.text, None, t);
+        }
+    });
 }
 
 fn draw_active_account_edit_button(
@@ -608,7 +567,7 @@ fn draw_active_account_edit_button(
     tip: &str,
     t: &Tokens,
 ) {
-    if fixed_secondary_button(ui, "Edit", 56.0, true, t)
+    if secondary_action_button(ui, "Edit", true, t)
         .on_hover_text(tip)
         .clicked()
     {
@@ -629,7 +588,7 @@ fn draw_active_server_left_actions(
     }
     if !is_confirming_forget
         && let Some(acct) = active_acct
-        && hollow_secondary_button(ui, "Forget", true, t)
+        && secondary_action_button(ui, "Forget", true, t)
             .on_hover_text(
                 "Remove this account shortcut and delete ONLY its local cache on this device",
             )
@@ -657,7 +616,7 @@ fn draw_active_account_actions(
     }
     if summary.signed_in {
         let edit_tip = "Edit display name, @username, email, or password";
-        if ui.available_width() >= 210.0 {
+        if ui.available_width() >= 215.0 {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 draw_active_server_left_actions(app, ui, active_acct, is_confirming_forget, t);
@@ -742,7 +701,7 @@ fn resolve_summary_identity(summary: &SyncStatusSummary) -> (String, String) {
             summary.email.as_deref().filter(|s| !s.trim().is_empty()),
             summary.username.as_deref().filter(|s| !s.trim().is_empty()),
         ) {
-            (Some(e), Some(u)) => format!("{e} (@{u})"),
+            (Some(e), Some(u)) => format!("{e} · @{u}"),
             (Some(e), None) => e.to_string(),
             (None, Some(u)) => format!("@{u}"),
             (None, None) => String::new(),
@@ -753,7 +712,7 @@ fn resolve_summary_identity(summary: &SyncStatusSummary) -> (String, String) {
             .active_local_profile_name
             .clone()
             .unwrap_or_else(|| "Personal".to_string());
-        (nick, String::new())
+        (nick, "Stored on this device".to_string())
     }
 }
 
@@ -764,19 +723,23 @@ fn draw_profile_details_tab(
     t: &Tokens,
 ) {
     if summary.signed_in {
-        draw_section_card(ui, t, |ui| {
+        crate::inspector::card_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             render_profile_identity_card(app, ui, t);
         });
         ui.add_space(8.0);
-        draw_section_card(ui, t, |ui| {
+        crate::inspector::card_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             render_account_email_card(app, ui, summary, t);
         });
         ui.add_space(8.0);
-        draw_section_card(ui, t, |ui| {
+        crate::inspector::card_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             render_change_password_card(app, ui, t);
         });
     } else {
-        draw_section_card(ui, t, |ui| {
+        crate::inspector::card_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             render_local_profile_identity_card(app, ui, t);
         });
     }
@@ -789,7 +752,8 @@ fn draw_sync_and_storage_tab(
     t: &Tokens,
 ) {
     let mut test_on_enter = false;
-    draw_section_card(ui, t, |ui| {
+    crate::inspector::card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         if summary.signed_in {
             test_on_enter = render_signed_in_server_card(app, ui, summary, t);
         } else {
@@ -803,91 +767,109 @@ fn draw_sync_and_storage_tab(
 
     ui.add_space(8.0);
     draw_storage_overview_card(app, ui, t);
-    ui.add_space(8.0);
-    draw_server_download_note(app, ui, t);
 }
 
 fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let active_notebooks = format_notebook_count(app.session.notebooks.len());
-    let trash_count = format_notebook_count(app.session.trashed_notebooks.len());
+    let notebooks = format!(
+        "{} active · {} in Trash",
+        app.session.notebooks.len(),
+        app.session.trashed_notebooks.len()
+    );
     let desktop_dir = app.session.library_dir().map(|p| p.display().to_string());
     let web_status = app.web_storage_status.clone();
 
-    draw_section_card(ui, t, |ui| {
-        ui.horizontal(|ui| {
-            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            paint_icon(ui.painter(), ir, Icon::Library, t.accent);
-            ui.label(egui::RichText::new("Storage").size(14.0).color(t.text));
-        });
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!("{active_notebooks} · {trash_count} in Trash"))
-                    .size(12.5)
-                    .color(t.text),
-            )
-            .wrap(),
+    crate::inspector::card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            Icon::Library,
+            "Storage",
+            "Notebooks and local space on this device.",
+            t,
         );
-        ui.add_space(4.0);
-        draw_hairline(ui, t);
-        ui.add_space(6.0);
+
+        crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            crate::inspector::draw_info_row(ui, "Notebooks", &notebooks, t.text, None, t);
+
+            if let Some(status) = web_status.as_ref() {
+                let (info_text, tip) = crate::inspector::web_storage_info_from_status(status);
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Backend",
+                    &info_text,
+                    t.text,
+                    tip.as_deref(),
+                    t,
+                );
+                if let Some((usage_text, usage_tip)) =
+                    crate::inspector::web_storage_usage_row(status)
+                {
+                    crate::inspector::draw_info_row(
+                        ui,
+                        "Space used",
+                        &usage_text,
+                        t.text,
+                        usage_tip.as_deref(),
+                        t,
+                    );
+                    if let (Some(used), Some(quota)) = (status.usage_bytes, status.quota_bytes)
+                        && quota > 0
+                    {
+                        ui.add_space(3.0);
+                        let target_frac = (used as f32 / quota as f32).clamp(0.02, 1.0);
+                        let frac = crate::motion::eased_value(
+                            ui.ctx(),
+                            ui.make_persistent_id("profile_storage_quota_frac"),
+                            target_frac,
+                            crate::motion::STANDARD_DURATION_S,
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(ui.available_width())
+                                .desired_height(5.0)
+                                .fill(t.accent),
+                        );
+                    }
+                }
+            } else if let Some(ref dir) = desktop_dir {
+                let short = std::path::Path::new(dir)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(dir.as_str());
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Location",
+                    short,
+                    t.text,
+                    Some(dir.as_str()),
+                    t,
+                );
+            } else {
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Backend",
+                    "In-memory session",
+                    t.text,
+                    None,
+                    t,
+                );
+            }
+        });
 
         if let Some(status) = web_status {
-            let (info_text, tip) = crate::inspector::web_storage_info_from_status(&status);
-            let resp = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(info_text)
-                        .size(11.0)
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
-            if let Some(tip) = tip {
-                let _ = resp.on_hover_text(tip);
-            }
-            if let Some((usage_text, usage_tip)) = crate::inspector::web_storage_usage_row(&status)
-            {
-                ui.add_space(4.0);
-                let usage_resp = ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(usage_text)
-                            .size(11.0)
-                            .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
-                if let Some(usage_tip) = usage_tip {
-                    let _ = usage_resp.on_hover_text(usage_tip);
-                }
-                if let (Some(used), Some(quota)) = (status.usage_bytes, status.quota_bytes)
-                    && quota > 0
+            if let Some(full_note) = crate::inspector::web_storage_quota_explanation(&status) {
+                let short_note = if status.backend == crate::WebStorageBackend::LocalStorageFallback
                 {
-                    ui.add_space(4.0);
-                    let target_frac = (used as f32 / quota as f32).clamp(0.02, 1.0);
-                    let frac = crate::motion::eased_value(
-                        ui.ctx(),
-                        ui.make_persistent_id("profile_storage_quota_frac"),
-                        target_frac,
-                        crate::motion::STANDARD_DURATION_S,
-                    );
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .desired_width(ui.available_width())
-                            .desired_height(6.0)
-                            .fill(t.accent),
-                    );
-                }
-            }
-            if let Some(quota_note) = crate::inspector::web_storage_quota_explanation(&status) {
+                    "Browser fallback limit (~5 MB) for local notebooks."
+                } else {
+                    "Browser-enforced storage limit for local notebooks."
+                };
                 ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(quota_note)
-                            .size(10.5)
-                            .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
+                ui.add(egui::Label::new(crate::theme::ui_caption(short_note, t.text_muted)).wrap())
+                    .on_hover_text(full_note);
             }
             if status.has_unsaved_error || status.storage_locked {
                 ui.add_space(8.0);
@@ -903,77 +885,15 @@ fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                     retry();
                 }
             }
-        } else if let Some(dir) = desktop_dir {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(dir)
-                        .size(11.0)
-                        .monospace()
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
-        } else {
-            ui.label(
-                egui::RichText::new("In-memory session")
-                    .size(11.0)
-                    .color(t.text_muted),
-            );
         }
     });
-}
-
-fn draw_server_download_note(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let mut open_github = false;
-    draw_section_card(ui, t, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
-            let (link_icon_rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-            paint_icon(ui.painter(), link_icon_rect, Icon::Link, t.icon_fg_muted);
-            ui.label(
-                egui::RichText::new("Self-hosted server:")
-                    .size(11.0)
-                    .color(t.text_muted),
-            );
-            let link_resp = ui
-                .add(
-                    egui::Label::new(
-                        egui::RichText::new("github.com/Alyx-Labs/papercraft")
-                            .size(11.0)
-                            .color(t.accent),
-                    )
-                    .sense(Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Open GitHub to download PaperCraft Server or Desktop");
-            let link_hov = crate::motion::hover_factor(
-                ui.ctx(),
-                link_resp.id.with("hov"),
-                link_resp.hovered(),
-            );
-            if link_hov > 0.01 {
-                ui.painter().hline(
-                    link_resp.rect.x_range(),
-                    link_resp.rect.bottom() - 1.0,
-                    Stroke::new(1.0, t.accent.gamma_multiply(link_hov)),
-                );
-            }
-            if link_resp.clicked() {
-                open_github = true;
-            }
-        });
-    });
-
-    if open_github {
-        let _ = crate::open_external_url(app, ui.ctx(), crate::GITHUB_REPO_URL);
-    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::account_modal::AuthTab;
+    use crate::account_modal::{AddAccountMode, AuthTab};
     use crate::sync_worker::{SyncWorkerEvent, apply_worker_event};
     use egui::{Shape, epaint::ClippedShape};
     use papercraft_sync::ActiveAccountSession;
@@ -1152,6 +1072,10 @@ mod tests {
             !accts_text.lines().any(|line| line == "Details"),
             "Home Profile drawer must not show segmented Details switch: {accts_text}"
         );
+        assert!(
+            !accts_text.contains("Server (0)") && !accts_text.contains("Server Accounts (0)"),
+            "empty Server group must not render in Other Accounts: {accts_text}"
+        );
         assert_contains_all(
             &accts_text,
             &[
@@ -1166,9 +1090,8 @@ mod tests {
                 "Edit",
                 "Sign Out",
                 "Forget",
-                "Local Accounts (1)",
-                "Server Accounts (0)",
-                "No other server accounts saved on this device.",
+                "Other Accounts",
+                "Local (1)",
                 "Add Account",
                 "Ana",
             ],
@@ -1197,6 +1120,10 @@ mod tests {
             !sync_text.contains("Backup (.pcraftpkg)") && !sync_text.contains("Export Backup"),
             "Sync tab must not show redundant Backup (.pcraftpkg) card: {sync_text}"
         );
+        assert!(
+            !sync_text.contains("Active server:"),
+            "Sync tab must not duplicate matching active server URL: {sync_text}"
+        );
         assert_contains_all(
             &sync_text,
             &[
@@ -1204,9 +1131,10 @@ mod tests {
                 "Sync",
                 "Appearance",
                 "System",
-                "Server Address & Connection",
+                "Sync Server",
                 "Storage",
-                "github.com/Alyx-Labs/papercraft",
+                "papercraft.ink",
+                "GitHub",
             ],
         );
 
@@ -1291,9 +1219,13 @@ mod tests {
             !acct_text.lines().any(|line| line == "Details"),
             "Home Profile drawer must not show segmented Details switch: {acct_text}"
         );
-        assert!(acct_text.contains("Local Accounts (0)"), "{acct_text}");
         assert!(
-            acct_text.contains("No other local accounts on this device."),
+            !acct_text.contains("Local Accounts (0)") && !acct_text.contains("Local (0)"),
+            "empty Local group must not render: {acct_text}"
+        );
+        assert!(acct_text.contains("Other Accounts"), "{acct_text}");
+        assert!(
+            acct_text.contains("No other accounts saved on this device."),
             "{acct_text}"
         );
         assert!(acct_text.contains("Add Account"), "{acct_text}");
@@ -1302,7 +1234,7 @@ mod tests {
         app.view.account.profile_section = ProfileSection::Profile;
         let prof_text = render_drawer_text(&ctx, &mut app);
         assert!(prof_text.contains("Edit Account"), "{prof_text}");
-        assert!(prof_text.contains("Local Account Profile"), "{prof_text}");
+        assert!(prof_text.contains("Local Account"), "{prof_text}");
         assert!(prof_text.contains("Save Nickname"), "{prof_text}");
 
         app.view.account.profile_section = ProfileSection::Sync;
@@ -1313,9 +1245,7 @@ mod tests {
         assert!(sync_text.contains("IndexedDB"), "{sync_text}");
         assert!(sync_text.contains("2.0 MB / 128.0 MB"), "{sync_text}");
         assert!(
-            sync_text.contains(
-                "The 128.0 MB limit is the maximum space your browser allows for local notebooks when running locally in the browser."
-            ),
+            sync_text.contains("Browser-enforced storage limit for local notebooks."),
             "{sync_text}"
         );
     }
@@ -1342,7 +1272,7 @@ mod tests {
             fn visit(shape: &Shape, needle: &str) -> Option<egui::Pos2> {
                 match shape {
                     Shape::Text(text) if text.galley.text() == needle => {
-                        Some(text.pos + text.galley.rect.center().to_vec2())
+                        Some(text.visual_bounding_rect().center())
                     }
                     Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
                     _ => None,
@@ -1374,8 +1304,7 @@ mod tests {
             out.drop_without_applying_deltas();
         }
 
-        let link_pos = find_text_center(&out_shapes, "github.com/Alyx-Labs/papercraft")
-            .expect("GitHub link should render");
+        let link_pos = find_text_center(&out_shapes, "GitHub").expect("GitHub link should render");
         for pressed in [true, false] {
             time += 0.05;
             let out = ctx.run_ui(
@@ -1586,16 +1515,21 @@ mod tests {
             .filter(|(label, _)| label == "Alyx")
             .map(|(_, y)| *y)
             .collect();
+        let other_accts_y = local_items
+            .iter()
+            .find(|(label, _)| label == "Other Accounts")
+            .map(|(_, y)| *y)
+            .expect("Other Accounts card header");
         let add_acct_y = local_items
             .iter()
             .find(|(label, _)| label == "Add Account")
             .map(|(_, y)| *y)
-            .expect("Add Account header button");
+            .expect("Add Account card button");
         let local_header_y = local_items
             .iter()
-            .find(|(label, _)| label == "Local Accounts (1)")
+            .find(|(label, _)| label == "Local (1)")
             .map(|(_, y)| *y)
-            .expect("Local Accounts (1) header");
+            .expect("Local (1) header");
         let work_y = local_items
             .iter()
             .find(|(label, _)| label == "Work")
@@ -1607,7 +1541,11 @@ mod tests {
             "active local account must appear only in hero card: {local_items:?}"
         );
         assert!(
-            add_acct_y < alyx_ys[0] && alyx_ys[0] < local_header_y && local_header_y < work_y,
+            (add_acct_y - other_accts_y).abs() < 8.0,
+            "Add Account should align with Other Accounts header: {local_items:?}"
+        );
+        assert!(
+            alyx_ys[0] < other_accts_y && other_accts_y < local_header_y && local_header_y < work_y,
             "unexpected local drawer hierarchy: {local_items:?}"
         );
 
@@ -1677,16 +1615,21 @@ mod tests {
             .filter(|(label, _)| label == "Alex Silva")
             .map(|(_, y)| *y)
             .collect();
+        let s_other_hdr_y = server_items
+            .iter()
+            .find(|(label, _)| label == "Other Accounts")
+            .map(|(_, y)| *y)
+            .expect("Other Accounts card header");
         let s_local_hdr_y = server_items
             .iter()
-            .find(|(label, _)| label == "Local Accounts (2)")
+            .find(|(label, _)| label == "Local (2)")
             .map(|(_, y)| *y)
-            .expect("Local Accounts (2) header");
+            .expect("Local (2) header");
         let s_server_hdr_y = server_items
             .iter()
-            .find(|(label, _)| label == "Server Accounts (1)")
+            .find(|(label, _)| label == "Server (1)")
             .map(|(_, y)| *y)
-            .expect("Server Accounts (1) header");
+            .expect("Server (1) header");
         let bob_y = server_items
             .iter()
             .find(|(label, _)| label == "Bob")
@@ -1698,7 +1641,10 @@ mod tests {
             "active server account must appear only in hero card: {server_items:?}"
         );
         assert!(
-            alex_ys[0] < s_local_hdr_y && s_local_hdr_y < s_server_hdr_y && s_server_hdr_y < bob_y,
+            alex_ys[0] < s_other_hdr_y
+                && s_other_hdr_y < s_local_hdr_y
+                && s_local_hdr_y < s_server_hdr_y
+                && s_server_hdr_y < bob_y,
             "unexpected signed-in drawer hierarchy: {server_items:?}"
         );
     }
@@ -1773,12 +1719,10 @@ mod tests {
         let local_rects = collect_text_rects(&ctx, &mut app, 0.0);
         let name_r = find_rect(&local_rects, "alyx");
         let _active_r = find_rect(&local_rects, "Active");
-        let local_r = find_rect(&local_rects, "Local");
-        let meta_r = local_rects
-            .iter()
-            .find(|(text, _)| text.contains("Saved on this device"))
-            .map(|(_, r)| *r)
-            .unwrap_or_else(|| panic!("missing local meta row in {local_rects:?}"));
+        let sub_r = find_rect(&local_rects, "Stored on this device");
+        let acct_lbl_r = find_rect(&local_rects, "Account");
+        let _local_val_r = find_rect(&local_rects, "Local");
+        let nb_lbl_r = find_rect(&local_rects, "Notebooks");
         let edit_r = find_rect(&local_rects, "Edit");
         let sync_r = local_rects
             .iter()
@@ -1797,20 +1741,24 @@ mod tests {
         );
 
         assert!(
-            local_r.top() > name_r.bottom(),
-            "Local label ({local_r:?}) should sit below account name ({name_r:?})"
+            sub_r.top() > name_r.bottom(),
+            "Local subtitle ({sub_r:?}) should sit below account name ({name_r:?})"
         );
         assert!(
-            (local_r.left() - name_r.left()).abs() < 6.0,
-            "Local label ({local_r:?}) should align under account name ({name_r:?})"
+            (sub_r.left() - name_r.left()).abs() < 6.0,
+            "Local subtitle ({sub_r:?}) should align under account name ({name_r:?})"
         );
         assert!(
-            meta_r.top() > local_r.bottom(),
-            "Local meta ({meta_r:?}) should sit below Local label ({local_r:?})"
+            acct_lbl_r.top() > sub_r.bottom(),
+            "Well Account row ({acct_lbl_r:?}) should sit below subtitle ({sub_r:?})"
         );
         assert!(
-            edit_r.top() > meta_r.bottom() && sync_r.top() > meta_r.bottom(),
-            "Action buttons (edit={edit_r:?}, sync={sync_r:?}) should sit below Local meta ({meta_r:?})"
+            nb_lbl_r.top() > acct_lbl_r.bottom(),
+            "Well Notebooks row ({nb_lbl_r:?}) should sit below Account row ({acct_lbl_r:?})"
+        );
+        assert!(
+            edit_r.top() > nb_lbl_r.bottom() && sync_r.top() > nb_lbl_r.bottom(),
+            "Action buttons (edit={edit_r:?}, sync={sync_r:?}) should sit below well ({nb_lbl_r:?})"
         );
         assert!(
             edit_r.right() < sync_r.left(),
@@ -1852,38 +1800,48 @@ mod tests {
             "Active server card must omit Synced pill and Sync Now button: {server_rects:?}"
         );
         let s_name_r = find_rect(&server_rects, "Alex Silva");
-        let s_server_r = find_rect(&server_rects, "Server");
-        let s_sub_r = find_rect(&server_rects, "alex@example.com (@alex_notes)");
+        let s_sub_r = find_rect(&server_rects, "alex@example.com · @alex_notes");
         let _s_active_r = find_rect(&server_rects, "Active");
-        let s_meta_r = find_rect(&server_rects, "0 notebooks");
+        let s_acct_lbl_r = find_rect(&server_rects, "Account");
+        let s_server_rects: Vec<egui::Rect> = server_rects
+            .iter()
+            .filter(|(text, _)| text == "Server")
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(
+            s_server_rects.len(),
+            2,
+            "expected Account value 'Server' and URL row label 'Server': {server_rects:?}"
+        );
         let s_url_r = find_rect(&server_rects, DEFAULT_SERVER_URL);
+        let s_meta_r = find_rect(&server_rects, "0 notebooks");
         let s_sign_out_r = find_rect(&server_rects, "Sign Out");
         let s_forget_r = find_rect(&server_rects, "Forget");
         let s_edit_r = find_rect(&server_rects, "Edit");
 
         assert!(
-            s_server_r.top() > s_name_r.bottom(),
-            "Server label ({s_server_r:?}) should sit below name ({s_name_r:?})"
+            s_sub_r.top() > s_name_r.bottom(),
+            "Server subtitle ({s_sub_r:?}) should sit below name ({s_name_r:?})"
         );
         assert!(
-            (s_server_r.left() - s_name_r.left()).abs() < 6.0,
-            "Server label ({s_server_r:?}) should align under name ({s_name_r:?})"
+            s_acct_lbl_r.top() > s_sub_r.bottom(),
+            "Well Account row ({s_acct_lbl_r:?}) should sit below subtitle ({s_sub_r:?})"
         );
         assert!(
-            s_sub_r.top() > s_server_r.bottom(),
-            "Server subtitle ({s_sub_r:?}) should sit below Server label ({s_server_r:?})"
+            s_server_rects[1].top() > s_server_rects[0].bottom(),
+            "URL row label should sit below Account value: {s_server_rects:?}"
         );
         assert!(
-            s_meta_r.top() > s_sub_r.bottom(),
-            "Server meta ({s_meta_r:?}) should sit below subtitle ({s_sub_r:?})"
+            s_url_r.top() > s_acct_lbl_r.bottom(),
+            "Server URL ({s_url_r:?}) should sit below Account row ({s_acct_lbl_r:?})"
         );
         assert!(
-            s_url_r.top() > s_meta_r.bottom(),
-            "Server URL ({s_url_r:?}) should sit cleanly below meta ({s_meta_r:?})"
+            s_meta_r.top() > s_url_r.bottom(),
+            "Server meta ({s_meta_r:?}) should sit below server URL ({s_url_r:?})"
         );
         assert!(
-            s_sign_out_r.top() > s_url_r.bottom(),
-            "Action row ({s_sign_out_r:?}) should sit below server URL ({s_url_r:?})"
+            s_sign_out_r.top() > s_meta_r.bottom(),
+            "Action row ({s_sign_out_r:?}) should sit below meta ({s_meta_r:?})"
         );
         assert!(
             s_sign_out_r.right() < s_forget_r.left() && s_forget_r.right() < s_edit_r.left(),
@@ -2475,14 +2433,14 @@ mod tests {
         }
         let server_empty_r = accounts_rects
             .iter()
-            .find(|(text, _)| text == "No server accounts saved yet.")
+            .find(|(text, _)| text == "No other accounts saved on this device.")
             .map(|(_, r)| *r)
-            .expect("missing Server Accounts empty state");
+            .expect("missing Other Accounts empty state");
         let remember_r = accounts_rects
             .iter()
-            .find(|(text, _)| text == "Remember last account and skip on startup")
+            .find(|(text, _)| text == "Skip account picker on startup")
             .map(|(_, r)| *r)
-            .expect("missing pinned Remember last account title");
+            .expect("missing pinned Skip account picker on startup title");
         assert!(
             remember_r.top() - server_empty_r.bottom() > 150.0,
             "expected startup toggle pinned to drawer bottom (remember_top={}, server_bottom={})",
@@ -2551,8 +2509,12 @@ mod tests {
         crate::open_profile_drawer(&mut app);
         let text_deduped = render_drawer_text(&ctx, &mut app);
         assert!(
-            text_deduped.contains("Server Accounts (0)"),
+            !text_deduped.contains("Server ("),
             "expected alias & stale duplicate accounts to collapse:\n{text_deduped}"
+        );
+        assert!(
+            text_deduped.contains("Local (1)"),
+            "expected Local (1) to remain visible:\n{text_deduped}"
         );
         assert_eq!(
             text_deduped.lines().filter(|l| *l == "Alyx").count(),
@@ -2569,14 +2531,14 @@ mod tests {
         );
         app.session
             .enter_online_server_session(bob.clone(), mk_pull(&bob));
-        // Switch back to Alyx on DEFAULT_SERVER_URL so Bob sits in Server Accounts (1).
+        // Switch back to Alyx on DEFAULT_SERVER_URL so Bob sits in Server (1).
         app.session
             .enter_online_server_session(a_current.clone(), mk_pull(&a_current));
 
         let text_with_bob = render_drawer_text(&ctx, &mut app);
         assert!(
-            text_with_bob.contains("Server Accounts (1)"),
-            "expected distinct server account in Server Accounts (1):\n{text_with_bob}"
+            text_with_bob.contains("Server (1)"),
+            "expected distinct server account in Server (1):\n{text_with_bob}"
         );
         assert!(
             text_with_bob.contains("Bob"),

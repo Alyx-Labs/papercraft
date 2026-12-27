@@ -24,6 +24,14 @@ pub(crate) fn card_frame(t: &Tokens) -> crate::squircle::SquircleFrame {
         .stroke(Stroke::new(1.0, t.surface_rim()))
 }
 
+pub(crate) fn recessed_well_frame(t: &Tokens) -> crate::squircle::SquircleFrame {
+    crate::squircle::SquircleFrame::new()
+        .fill(t.panel_bg)
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(10, 8))
+        .stroke(Stroke::new(1.0, t.hairline()))
+}
+
 struct StylusButtonRowSpec<'a> {
     id_salt: &'a str,
     title: &'a str,
@@ -1648,10 +1656,11 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
     });
 }
 
-fn draw_system_info_row(
+pub(crate) fn draw_info_row(
     ui: &mut egui::Ui,
     label: &str,
     value: &str,
+    value_color: Color32,
     tooltip: Option<&str>,
     t: &Tokens,
 ) {
@@ -1665,13 +1674,23 @@ fn draw_system_info_row(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let text = crate::theme::ui_label_strong(value, 12.5, t.text);
+            let text = crate::theme::ui_label_strong(value, 12.5, value_color);
             let resp = ui.add(egui::Label::new(text).truncate());
             if let Some(tip) = tooltip {
                 resp.on_hover_text(tip);
             }
         });
     });
+}
+
+fn draw_system_info_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    tooltip: Option<&str>,
+    t: &Tokens,
+) {
+    draw_info_row(ui, label, value, t.text, tooltip, t);
 }
 
 fn system_platform_label() -> String {
@@ -1888,48 +1907,43 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             t,
         );
 
-        crate::squircle::SquircleFrame::new()
-            .fill(t.panel_bg)
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(10, 8))
-            .stroke(Stroke::new(1.0, t.hairline()))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 5.0;
-                draw_system_info_row(
-                    ui,
-                    "Version",
-                    &version,
-                    Some(crate::display_version_tooltip()),
-                    t,
-                );
-                let channel = if papercraft_doc::is_dev_prerelease(env!("CARGO_PKG_VERSION")) {
-                    "Dev build (not public)"
-                } else {
-                    match papercraft_doc::release_stage(env!("CARGO_PKG_VERSION")) {
-                        papercraft_doc::ReleaseStage::Alpha => "Alpha",
-                        papercraft_doc::ReleaseStage::Beta => "Beta",
-                        papercraft_doc::ReleaseStage::Stable => "Stable",
-                    }
-                };
-                draw_system_info_row(
-                    ui,
-                    "Channel",
-                    channel,
-                    Some(crate::display_version_tooltip()),
-                    t,
-                );
-                draw_system_info_row(ui, "Platform", &platform, None, t);
-                draw_system_info_row(ui, "Renderer", renderer, None, t);
-                draw_system_info_row(ui, "Workspace", &workspace, workspace_tip.as_deref(), t);
-                draw_system_info_row(ui, "Notebooks", &notebooks, None, t);
-                draw_system_info_row(ui, "Storage", &storage, storage_tip.as_deref(), t);
-                if let Some(status) = app.web_storage_status.as_ref()
-                    && let Some((usage_text, usage_tip)) = web_storage_usage_row(status)
-                {
-                    draw_system_info_row(ui, "Storage Used", &usage_text, usage_tip.as_deref(), t);
+        recessed_well_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            draw_system_info_row(
+                ui,
+                "Version",
+                &version,
+                Some(crate::display_version_tooltip()),
+                t,
+            );
+            let channel = if papercraft_doc::is_dev_prerelease(env!("CARGO_PKG_VERSION")) {
+                "Dev build (not public)"
+            } else {
+                match papercraft_doc::release_stage(env!("CARGO_PKG_VERSION")) {
+                    papercraft_doc::ReleaseStage::Alpha => "Alpha",
+                    papercraft_doc::ReleaseStage::Beta => "Beta",
+                    papercraft_doc::ReleaseStage::Stable => "Stable",
                 }
-            });
+            };
+            draw_system_info_row(
+                ui,
+                "Channel",
+                channel,
+                Some(crate::display_version_tooltip()),
+                t,
+            );
+            draw_system_info_row(ui, "Platform", &platform, None, t);
+            draw_system_info_row(ui, "Renderer", renderer, None, t);
+            draw_system_info_row(ui, "Workspace", &workspace, workspace_tip.as_deref(), t);
+            draw_system_info_row(ui, "Notebooks", &notebooks, None, t);
+            draw_system_info_row(ui, "Storage", &storage, storage_tip.as_deref(), t);
+            if let Some(status) = app.web_storage_status.as_ref()
+                && let Some((usage_text, usage_tip)) = web_storage_usage_row(status)
+            {
+                draw_system_info_row(ui, "Storage Used", &usage_text, usage_tip.as_deref(), t);
+            }
+        });
         if let Some(quota_note) = app
             .web_storage_status
             .as_ref()
