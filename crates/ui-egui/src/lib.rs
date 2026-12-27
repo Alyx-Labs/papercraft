@@ -11759,9 +11759,10 @@ mod tests {
         app.view.settings_tab = SettingsTab::Appearance;
         let editor_texts = run_step(&ctx, &mut app, 0.25, Vec::new());
         assert!(editor_texts.contains("App Scale"));
+        assert!(!editor_texts.contains("Current scale"));
         assert!(editor_texts.contains("125%"));
 
-        // Ctrl + = increases zoom via egui's built-in shortcut and syncs back into prefs & sidebar UI.
+        // Ctrl + = increases zoom via egui's built-in shortcut and syncs back into prefs.
         run_step(
             &ctx,
             &mut app,
@@ -11774,12 +11775,11 @@ mod tests {
                 modifiers: egui::Modifiers::COMMAND,
             }],
         );
-        let zoomed_in_texts = run_step(&ctx, &mut app, 0.34, Vec::new());
+        let _ = run_step(&ctx, &mut app, 0.34, Vec::new());
         assert!((ctx.zoom_factor() - 1.4).abs() < 1e-4);
         assert!((app.session.prefs.ui_scale - 1.4).abs() < 1e-4);
-        assert!(zoomed_in_texts.contains("140%"));
 
-        // Ctrl + - decreases zoom and syncs back into prefs & sidebar UI.
+        // Ctrl + - decreases zoom and syncs back into prefs.
         run_step(
             &ctx,
             &mut app,
@@ -11792,10 +11792,9 @@ mod tests {
                 modifiers: egui::Modifiers::COMMAND,
             }],
         );
-        let zoomed_out_texts = run_step(&ctx, &mut app, 0.42, Vec::new());
+        let _ = run_step(&ctx, &mut app, 0.42, Vec::new());
         assert!((ctx.zoom_factor() - 1.3).abs() < 1e-4);
         assert!((app.session.prefs.ui_scale - 1.3).abs() < 1e-4);
-        assert!(zoomed_out_texts.contains("130%"));
 
         // Ctrl + 0 resets zoom to 100%.
         run_step(

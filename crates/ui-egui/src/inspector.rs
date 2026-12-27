@@ -1372,8 +1372,6 @@ fn draw_appearance_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
 
 fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let current_scale = UserStudioConfig::sanitize_ui_scale(app.session.prefs.ui_scale);
-    let current_pct = (current_scale * 100.0).round() as i32;
-    let is_default = (current_scale - UserStudioConfig::DEFAULT_UI_SCALE).abs() <= 0.005;
     let mut next_scale: Option<f32> = None;
 
     card_frame(t).show(ui, |ui| {
@@ -1386,130 +1384,6 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             t,
         );
 
-        let draw_stepper_controls = |ui: &mut egui::Ui, next_scale: &mut Option<f32>| {
-            let at_min = current_scale <= UserStudioConfig::MIN_UI_SCALE + 0.005;
-            if compact_icon_button(ui, Icon::ZoomOut, None, false, !at_min, t)
-                .on_hover_text("Decrease app scale by 10% (Ctrl+Minus)")
-                .clicked()
-            {
-                *next_scale = Some(((current_scale - 0.1) * 10.0).round() / 10.0);
-            }
-
-            crate::squircle::SquircleFrame::new()
-                .fill(if is_default {
-                    t.toolbar_bg
-                } else {
-                    t.accent_soft
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if is_default { t.hairline() } else { t.accent },
-                ))
-                .corner_radius(8)
-                .inner_margin(Margin::symmetric(10, 4))
-                .show(ui, |ui| {
-                    ui.label(crate::theme::ui_label_strong(
-                        format!("{current_pct}%"),
-                        13.0,
-                        if is_default { t.text } else { t.accent },
-                    ));
-                });
-
-            let at_max = current_scale >= UserStudioConfig::MAX_UI_SCALE - 0.005;
-            if compact_icon_button(ui, Icon::ZoomIn, None, false, !at_max, t)
-                .on_hover_text("Increase app scale by 10% (Ctrl+Plus)")
-                .clicked()
-            {
-                *next_scale = Some(((current_scale + 0.1) * 10.0).round() / 10.0);
-            }
-        };
-
-        if ui.available_width() >= 276.0 {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Current scale").size(13.0).color(t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if compact_icon_button(ui, Icon::Reset, Some("Reset"), false, !is_default, t)
-                        .on_hover_text("Reset app scale to 100% (Ctrl+0)")
-                        .clicked()
-                    {
-                        next_scale = Some(UserStudioConfig::DEFAULT_UI_SCALE);
-                    }
-
-                    let at_max = current_scale >= UserStudioConfig::MAX_UI_SCALE - 0.005;
-                    if compact_icon_button(ui, Icon::ZoomIn, None, false, !at_max, t)
-                        .on_hover_text("Increase app scale by 10% (Ctrl+Plus)")
-                        .clicked()
-                    {
-                        next_scale = Some(((current_scale + 0.1) * 10.0).round() / 10.0);
-                    }
-
-                    crate::squircle::SquircleFrame::new()
-                        .fill(if is_default {
-                            t.toolbar_bg
-                        } else {
-                            t.accent_soft
-                        })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if is_default { t.hairline() } else { t.accent },
-                        ))
-                        .corner_radius(8)
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.label(crate::theme::ui_label_strong(
-                                format!("{current_pct}%"),
-                                12.0,
-                                if is_default { t.text } else { t.accent },
-                            ));
-                        });
-
-                    let at_min = current_scale <= UserStudioConfig::MIN_UI_SCALE + 0.005;
-                    if compact_icon_button(ui, Icon::ZoomOut, None, false, !at_min, t)
-                        .on_hover_text("Decrease app scale by 10% (Ctrl+Minus)")
-                        .clicked()
-                    {
-                        next_scale = Some(((current_scale - 0.1) * 10.0).round() / 10.0);
-                    }
-                });
-            });
-        } else {
-            ui.label(RichText::new("Current scale").size(13.0).color(t.text));
-            ui.add_space(4.0);
-            if ui.available_width() >= 192.0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    draw_stepper_controls(ui, &mut next_scale);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact_icon_button(
-                            ui,
-                            Icon::Reset,
-                            Some("Reset"),
-                            false,
-                            !is_default,
-                            t,
-                        )
-                        .on_hover_text("Reset app scale to 100% (Ctrl+0)")
-                        .clicked()
-                        {
-                            next_scale = Some(UserStudioConfig::DEFAULT_UI_SCALE);
-                        }
-                    });
-                });
-            } else {
-                crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), 28.0, |ui| {
-                    draw_stepper_controls(ui, &mut next_scale);
-                    if compact_icon_button(ui, Icon::Reset, Some("Reset"), false, !is_default, t)
-                        .on_hover_text("Reset app scale to 100% (Ctrl+0)")
-                        .clicked()
-                    {
-                        next_scale = Some(UserStudioConfig::DEFAULT_UI_SCALE);
-                    }
-                });
-            }
-        }
-
-        ui.add_space(8.0);
         let presets: &[(f32, &str)] = &[
             (0.80, "80%"),
             (1.00, "100%"),
@@ -3799,7 +3673,9 @@ mod tests {
         }
         assert!((app.session.prefs.ui_scale - 1.25).abs() < 1e-4);
         shapes = render_step(&ctx, &mut app, 0.28, Vec::new());
-        let reset_pos = find_text_center(&shapes, "Reset").expect("Reset button");
+        assert!(find_text_center(&shapes, "Current scale").is_none());
+        assert!(find_text_center(&shapes, "Reset").is_none());
+        let preset_100 = find_text_center(&shapes, "100%").expect("100% preset button");
 
         for (pressed, t) in [(true, 0.35), (false, 0.39)] {
             let _ = render_step(
@@ -3807,9 +3683,9 @@ mod tests {
                 &mut app,
                 t,
                 vec![
-                    egui::Event::PointerMoved(reset_pos),
+                    egui::Event::PointerMoved(preset_100),
                     egui::Event::PointerButton {
-                        pos: reset_pos,
+                        pos: preset_100,
                         button: egui::PointerButton::Primary,
                         pressed,
                         modifiers: egui::Modifiers::NONE,
