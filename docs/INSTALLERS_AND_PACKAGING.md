@@ -3,7 +3,7 @@
 Planning and architectural reference for distributing **PaperCraft** (`papercraft` desktop app and optional `papercraft-server` tray app) as native installers alongside the existing portable builds.
 
 > [!NOTE]
-> **Alpha status:** PaperCraft currently ships **portable-only** artifacts so the workspace stays lightweight during concept validation. This document captures the design options, OS storage rules, and update trade-offs to guide future installer and packaging work without breaking existing portable users.
+> **Status update:** Windows now ships **both** native per-user **`.msi` installers** (WiX Toolset v5, see [`distribution/windows/README.md`](../distribution/windows/README.md)) and standalone **portable `.exe`** binaries side by side, with dual-mode storage (`.papercraft-installed` / `portable.txt`), per-user file associations + single-instance handoff, and dual-channel `latest.json` auto-updates (`assets` for portable, `installer_assets` for `.msi`). Linux `.deb`/`.rpm` and macOS notarization notes remain planning references below.
 
 ---
 
@@ -13,7 +13,7 @@ PaperCraft is built in **pure Rust** (`eframe` / `egui` / `wgpu` on Desktop, plu
 
 | Platform | Current release artifacts | Current data location | Current self-update behavior |
 |---|---|---|---|
-| **Windows (`x86_64`)** | Unsigned standalone portable `.exe` (`papercraft-windows-x86_64-portable.exe`, `papercraft-server-windows-x86_64-portable.exe`) | `library/` and `server-data/` beside the `.exe` | Downloads `.exe` from `latest.json`, verifies SHA-256, swaps in place, relaunches |
+| **Windows (`x86_64`)** | Per-user `.msi` installers (`papercraft-windows-x86_64.msi`, `papercraft-server-windows-x86_64.msi`) **and** standalone portable `.exe` (`papercraft-windows-x86_64-portable.exe`, `papercraft-server-windows-x86_64-portable.exe`) | Installed: `%LOCALAPPDATA%\PaperCraft\library\` and `%LOCALAPPDATA%\PaperCraft Server\`; Portable: `library/` and `server-data/` beside the `.exe` | Portable downloads `.exe` from `assets`, swaps in place, relaunches. Installed downloads `.msi` from `installer_assets`, verifies SHA-256 + OLE2 header, runs `msiexec /i ... /passive /norestart LAUNCHAFTERUPDATE=1`, and relaunches |
 | **Linux (`x86_64`)** | `.AppImage` (`papercraft`, `papercraft-server`) | `library/` and `server-data/` beside the `.AppImage` (or exe) | Downloads `.AppImage`, verifies SHA-256, swaps file in place, relaunches |
 | **macOS (`arm64` & `x86_64`, experimental)** | Separate ad-hoc signed `.dmg` and `.tar.gz` bundles (`macos-arm64` and `macos-x86_64`) | `~/Library/Application Support/PaperCraft/` and `PaperCraft Server/` | Replaces `.app` bundle via `.tar.gz` when running from a writable `.app` |
 | **Web (`wasm32`)** | `papercraft-web.zip` (`trunk build --release`) | Browser `localStorage` (`papercraft_workspace_v1`) | Static web deployment |

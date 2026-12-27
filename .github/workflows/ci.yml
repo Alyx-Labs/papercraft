@@ -33,6 +33,23 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --workspace
+      - name: Setup .NET SDK for WiX
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.x"
+      - name: Install WiX Toolset v5
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      - name: Build and ICE-validate Windows MSI installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build -p papercraft -p papercraft-server
+          cargo xtask windows-msi --skip-build --bin-dir target/debug --out-dir target/msi-ci
 
   web-wasm:
     name: WebAssembly & Trunk Build

@@ -1,0 +1,470 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="PaperCraft"
+           Manufacturer="Alyx Labs"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="7A4E9C2B-6F1D-4E8A-9B3C-2D5F8A1E4C7B"
+           Scope="perUser"
+           Language="1033"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="PaperCraft - Native notebook and handwriting studio"
+                        Manufacturer="Alyx Labs" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of PaperCraft is already installed." />
+
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="FindInstallFolder"
+                      Root="HKCU"
+                      Key="Software\Alyx Labs\PaperCraft"
+                      Name="InstallFolder"
+                      Type="raw" />
+    </Property>
+
+    <Icon Id="PaperCraftIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="PaperCraftIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Alyx-Labs/papercraft" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Alyx-Labs/papercraft/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Alyx-Labs/papercraft/releases" />
+    <Property Id="ARPCOMMENTS" Value="Native notebook and handwriting studio, built in pure Rust." />
+    <Property Id="ARPCONTACT" Value="Alyx Labs" />
+
+    <util:CloseApplication Id="ClosePaperCraft"
+                           Target="papercraft.exe"
+                           CloseMessage="yes"
+                           RebootPrompt="no" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="PaperCraft">
+          <Directory Id="LicensesFolder" Name="licenses" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature"
+             Title="PaperCraft"
+             Description="Installs PaperCraft notebook and handwriting studio and its Start Menu shortcut."
+             AllowAbsent="no"
+             ConfigurableDirectory="INSTALLFOLDER"
+             Level="1">
+      <ComponentRef Id="MainExecutableComponent" />
+      <ComponentRef Id="LicensesComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+
+      <Feature Id="DesktopShortcutFeature"
+               Title="Desktop Shortcut"
+               Description="Places a PaperCraft shortcut on your Desktop."
+               Level="1">
+        <ComponentRef Id="DesktopShortcutComponent" />
+      </Feature>
+
+      <Feature Id="FileAssociationsFeature"
+               Title="File Associations"
+               Description="Associates .pcraft, .pcraftpkg, .pcraftstickers, and adds PaperCraft as an Open With option for .pdf files."
+               Level="1">
+        <ComponentRef Id="FileAssociationsComponent" />
+      </Feature>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <UI>
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmpPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmpPath)" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch PaperCraft" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#PaperCraftExe]" />
+    <CustomAction Id="LaunchApplication"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixShellExec"
+                  Impersonate="yes" />
+
+    <Property Id="LAUNCHAFTERUPDATE" Secure="yes" />
+    <CustomAction Id="LaunchAfterUpdate"
+                  FileRef="PaperCraftExe"
+                  ExeCommand="--update-relaunch"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="LaunchAfterUpdate"
+              After="InstallFinalize"
+              Condition="LAUNCHAFTERUPDATE = &quot;1&quot; AND NOT (REMOVE = &quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <Fragment>
+    <Component Id="MainExecutableComponent"
+               Directory="INSTALLFOLDER"
+               Guid="11C4A7E2-5B89-4F0D-A612-8E3B9C7D4011">
+      <File Id="PaperCraftExe" Source="$(var.ExePath)" Name="papercraft.exe" />
+      <File Id="MsiMarkerFile" Source="$(var.MarkerPath)" Name=".papercraft-installed" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft"
+                     Name="InstallFolder"
+                     Type="string"
+                     Value="[INSTALLFOLDER]"
+                     KeyPath="yes" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft"
+                     Name="InstallKind"
+                     Type="string"
+                     Value="msi" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft"
+                     Name="Version"
+                     Type="string"
+                     Value="$(var.DisplayVersion)" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\App Paths\papercraft.exe"
+                     Type="string"
+                     Value="[INSTALLFOLDER]papercraft.exe" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\App Paths\papercraft.exe"
+                     Name="Path"
+                     Type="string"
+                     Value="[INSTALLFOLDER]" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      <RemoveFile Id="CleanupDesktopShortcutOnUninstall"
+                  Directory="DesktopFolder"
+                  Name="PaperCraft.lnk"
+                  On="uninstall" />
+    </Component>
+
+    <Component Id="LicensesComponent"
+               Directory="LicensesFolder"
+               Guid="22D5B8F3-6C9A-401E-B723-9F4C0D8E5122">
+      <File Id="LicMit" Source="$(var.LicensesDir)\LICENSE-MIT" />
+      <File Id="LicApache" Source="$(var.LicensesDir)\LICENSE-APACHE" />
+      <File Id="LicNotice" Source="$(var.LicensesDir)\NOTICE" />
+      <File Id="LicAttribution" Source="$(var.LicensesDir)\ATTRIBUTION.md" />
+      <File Id="LicThirdParty" Source="$(var.LicensesDir)\THIRD-PARTY-LICENSES.md" />
+      <File Id="LicBrand" Source="$(var.LicensesDir)\LICENSE-brand.txt" />
+      <File Id="LicRoboto" Source="$(var.LicensesDir)\Roboto-LICENSE.txt" />
+      <File Id="LicBricolage" Source="$(var.LicensesDir)\BricolageGrotesque-OFL.txt" />
+      <File Id="LicNotoEmoji" Source="$(var.LicensesDir)\NotoEmoji-OFL.txt" />
+      <File Id="LicNotoColorEmoji" Source="$(var.LicensesDir)\NotoColorEmoji-OFL.txt" />
+      <File Id="LicEmojiIcon" Source="$(var.LicensesDir)\emoji-icon-font-LICENSE.txt" />
+      <File Id="LicLucide" Source="$(var.LicensesDir)\Lucide-LICENSE.txt" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft"
+                     Name="LicensesInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+      <RemoveFolder Id="RemoveLicensesFolder" Directory="LicensesFolder" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcutComponent"
+               Directory="ProgramMenuFolder"
+               Guid="33E6C904-7DAB-412F-8834-A05D1E9F6233">
+      <Shortcut Id="StartMenuShortcut"
+                Name="PaperCraft"
+                Description="Native notebook and handwriting studio"
+                Target="[INSTALLFOLDER]papercraft.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="PaperCraftIcon.ico"
+                Advertise="no">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraft" />
+      </Shortcut>
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft"
+                     Name="StartMenuShortcutInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcutComponent"
+               Directory="DesktopFolder"
+               Guid="44F7DA15-8EBC-4230-9945-B16E2FA07344">
+      <Shortcut Id="DesktopShortcut"
+                Name="PaperCraft"
+                Description="Native notebook and handwriting studio"
+                Target="[INSTALLFOLDER]papercraft.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="PaperCraftIcon.ico"
+                Advertise="no">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraft" />
+      </Shortcut>
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft"
+                     Name="DesktopShortcutInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="FileAssociationsComponent"
+               Directory="INSTALLFOLDER"
+               Guid="5508EB26-9FCD-4341-AA56-C27F30B18455">
+      <!-- Capabilities & Default Apps registration -->
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities"
+                     Name="ApplicationName"
+                     Type="string"
+                     Value="PaperCraft"
+                     KeyPath="yes" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities"
+                     Name="ApplicationDescription"
+                     Type="string"
+                     Value="Native notebook and handwriting studio, built in pure Rust." />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities\FileAssociations"
+                     Name=".pcraft"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities\FileAssociations"
+                     Name=".ncraft"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities\FileAssociations"
+                     Name=".pcraftpkg"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities\FileAssociations"
+                     Name=".ncraftpkg"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities\FileAssociations"
+                     Name=".pcraftstickers"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.StickerPack" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft\Capabilities\FileAssociations"
+                     Name=".pdf"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Pdf" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\RegisteredApplications"
+                     Name="PaperCraft"
+                     Type="string"
+                     Value="Software\Alyx Labs\PaperCraft\Capabilities" />
+
+      <!-- ProgIds -->
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Notebook"
+                     Type="string"
+                     Value="PaperCraft Notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Notebook\DefaultIcon"
+                     Type="string"
+                     Value="[INSTALLFOLDER]papercraft.exe,0" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Notebook\shell\open\command"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]papercraft.exe&quot; &quot;%1&quot;" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Package"
+                     Type="string"
+                     Value="PaperCraft Workspace Package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Package\DefaultIcon"
+                     Type="string"
+                     Value="[INSTALLFOLDER]papercraft.exe,0" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Package\shell\open\command"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]papercraft.exe&quot; &quot;%1&quot;" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.StickerPack"
+                     Type="string"
+                     Value="PaperCraft Sticker Pack" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.StickerPack\DefaultIcon"
+                     Type="string"
+                     Value="[INSTALLFOLDER]papercraft.exe,0" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.StickerPack\shell\open\command"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]papercraft.exe&quot; &quot;%1&quot;" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Pdf"
+                     Type="string"
+                     Value="PDF Document (PaperCraft)" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Pdf\DefaultIcon"
+                     Type="string"
+                     Value="[INSTALLFOLDER]papercraft.exe,0" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\AlyxLabs.PaperCraft.Pdf\shell\open\command"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]papercraft.exe&quot; &quot;%1&quot;" />
+
+      <!-- Extension handlers (.pdf only adds OpenWithProgids so default PDF viewer stays untouched) -->
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraft"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraft"
+                     Name="Content Type"
+                     Type="string"
+                     Value="application/vnd.papercraft.notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraft"
+                     Name="PerceivedType"
+                     Type="string"
+                     Value="document" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraft\OpenWithProgids"
+                     Name="AlyxLabs.PaperCraft.Notebook"
+                     Type="string"
+                     Value="" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraft"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraft"
+                     Name="Content Type"
+                     Type="string"
+                     Value="application/vnd.papercraft.notebook" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraft"
+                     Name="PerceivedType"
+                     Type="string"
+                     Value="document" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraft\OpenWithProgids"
+                     Name="AlyxLabs.PaperCraft.Notebook"
+                     Type="string"
+                     Value="" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftpkg"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftpkg"
+                     Name="Content Type"
+                     Type="string"
+                     Value="application/vnd.papercraft.package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftpkg"
+                     Name="PerceivedType"
+                     Type="string"
+                     Value="document" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftpkg\OpenWithProgids"
+                     Name="AlyxLabs.PaperCraft.Package"
+                     Type="string"
+                     Value="" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraftpkg"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.Package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraftpkg"
+                     Name="Content Type"
+                     Type="string"
+                     Value="application/vnd.papercraft.package" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraftpkg"
+                     Name="PerceivedType"
+                     Type="string"
+                     Value="document" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.ncraftpkg\OpenWithProgids"
+                     Name="AlyxLabs.PaperCraft.Package"
+                     Type="string"
+                     Value="" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftstickers"
+                     Type="string"
+                     Value="AlyxLabs.PaperCraft.StickerPack" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftstickers"
+                     Name="Content Type"
+                     Type="string"
+                     Value="application/vnd.papercraft.stickerpack" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftstickers"
+                     Name="PerceivedType"
+                     Type="string"
+                     Value="document" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pcraftstickers\OpenWithProgids"
+                     Name="AlyxLabs.PaperCraft.StickerPack"
+                     Type="string"
+                     Value="" />
+
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\.pdf\OpenWithProgids"
+                     Name="AlyxLabs.PaperCraft.Pdf"
+                     Type="string"
+                     Value="" />
+
+      <!-- Applications entry for Explorer Open With menu -->
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe"
+                     Name="FriendlyAppName"
+                     Type="string"
+                     Value="PaperCraft" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\shell\open\command"
+                     Type="string"
+                     Value="&quot;[INSTALLFOLDER]papercraft.exe&quot; &quot;%1&quot;" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\SupportedTypes"
+                     Name=".pcraft"
+                     Type="string"
+                     Value="" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\SupportedTypes"
+                     Name=".ncraft"
+                     Type="string"
+                     Value="" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\SupportedTypes"
+                     Name=".pcraftpkg"
+                     Type="string"
+                     Value="" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\SupportedTypes"
+                     Name=".ncraftpkg"
+                     Type="string"
+                     Value="" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\SupportedTypes"
+                     Name=".pcraftstickers"
+                     Type="string"
+                     Value="" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Classes\Applications\papercraft.exe\SupportedTypes"
+                     Name=".pdf"
+                     Type="string"
+                     Value="" />
+    </Component>
+  </Fragment>
+</Wix>
+

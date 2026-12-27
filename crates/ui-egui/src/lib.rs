@@ -1592,6 +1592,7 @@ pub struct PlatformHooks {
     pub open_url: Option<OpenUrlFn>,
     pub paste_poll: Option<PastePollFn>,
     pub sync_desktop_shortcut: Option<SyncDesktopShortcutFn>,
+    pub on_before_update_relaunch: Option<Box<dyn FnMut()>>,
     pub enable_auto_update_check: bool,
     pub safe_insets: Option<SafeInsetsFn>,
     pub poll_back_pressed: Option<PollBackPressedFn>,
@@ -4570,10 +4571,11 @@ impl PaperCraftApp {
         self.session.last_export_status = Some(msg);
     }
 
-    fn poll_async_file_events(&mut self) {
+    fn poll_async_file_events(&mut self) -> bool {
         let Some(events) = self.hooks.poll_file_events.as_mut().map(|poll| poll()) else {
-            return;
+            return false;
         };
+        let mut had_external = false;
         for event in events {
             match event {
                 AsyncFileEvent::Opened(picked) => self.handle_opened_file_event(picked),
@@ -4589,7 +4591,8 @@ impl PaperCraftApp {
                 }
                 AsyncFileEvent::OpenBatchFinished => self.finish_async_open_batch(),
                 AsyncFileEvent::OpenedExternal(picked) => {
-                    self.handle_external_open_file_event(picked)
+                    had_external = true;
+                    self.handle_external_open_file_event(picked);
                 }
                 AsyncFileEvent::Saved { message } | AsyncFileEvent::Printed { message } => {
                     self.session.last_export_status = Some(message);
@@ -4598,6 +4601,7 @@ impl PaperCraftApp {
                 AsyncFileEvent::Error(msg) => self.handle_async_file_error(msg),
             }
         }
+        had_external
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -4714,7 +4718,14 @@ impl PaperCraftApp {
     }
 
     pub(crate) fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
-        self.poll_async_file_events();
+        let had_external = self.poll_async_file_events();
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        if had_external {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        let _ = had_external;
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() {
@@ -6689,7 +6700,8 @@ impl PaperCraftApp {
         if !self.startup_desktop_shortcut_synced {
             self.startup_desktop_shortcut_synced = true;
             #[cfg(not(debug_assertions))]
-            if self.session.prefs.auto_create_desktop_shortcut
+            if !papercraft_updater::is_msi_installed(papercraft_updater::AppId::PaperCraft)
+                && self.session.prefs.auto_create_desktop_shortcut
                 && let Some(sync_fn) = self.hooks.sync_desktop_shortcut.as_mut()
                 && let Err(err) = sync_fn(true)
             {
@@ -6755,13 +6767,19 @@ impl PaperCraftApp {
         self.flush_pending_autosaves();
         self.sync_worker.bump_session_generation();
         self.sync_worker.shutdown();
+        let mut before_relaunch_hook = self.hooks.on_before_update_relaunch.take();
+        let sync_desktop_shortcut = self.session.prefs.auto_create_desktop_shortcut;
         let mut handoff = None;
-        let res = self
-            .updater
-            .apply_ready_update_and_relaunch_with_hooks(true, || {
-                handoff = Some(self.session.release_workspace_lock_for_handoff());
-            });
+        let res =
+            self.updater
+                .apply_ready_update_and_relaunch_with_hooks(sync_desktop_shortcut, || {
+                    if let Some(cb) = before_relaunch_hook.as_mut() {
+                        cb();
+                    }
+                    handoff = Some(self.session.release_workspace_lock_for_handoff());
+                });
         if let Err(err) = res {
+            self.hooks.on_before_update_relaunch = before_relaunch_hook;
             if let Some(h) = handoff {
                 self.session.restore_workspace_lock_after_handoff(h);
             }

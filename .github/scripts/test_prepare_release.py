@@ -234,6 +234,37 @@ class PrepareReleaseTests(unittest.TestCase):
         ):
             self.assertIn(expected, ci_yml)
 
+    def test_workflows_package_windows_msi_alongside_portable_exe(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        release_yml = (repo_root / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        ci_yml = (repo_root / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+
+        for expected in (
+            "artifact: papercraft-windows-x86_64-portable.exe",
+            "server_artifact: papercraft-server-windows-x86_64-portable.exe",
+            "msi_artifact: papercraft-windows-x86_64.msi",
+            "server_msi_artifact: papercraft-server-windows-x86_64.msi",
+            "dotnet tool install --global wix --version 5.0.2",
+            "wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2",
+            'cargo xtask windows-msi --skip-build --version "${{ needs.resolve.outputs.tag }}" --bin-dir "target/${{ matrix.target }}/release" --out-dir "."',
+            '"windows-x86_64": ("papercraft-windows-x86_64-portable.exe", "exe")',
+            '"windows-x86_64": ("papercraft-windows-x86_64.msi", "msi")',
+            '"windows-x86_64": ("papercraft-server-windows-x86_64.msi", "msi")',
+            '"installer_assets": manifest_installer_assets',
+        ):
+            self.assertIn(expected, release_yml)
+
+        for expected in (
+            "dotnet tool install --global wix --version 5.0.2",
+            "wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2",
+            "cargo xtask windows-msi --skip-build --bin-dir target/debug --out-dir target/msi-ci",
+        ):
+            self.assertIn(expected, ci_yml)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@
 mod branding;
 mod layers;
 mod update_dev_server;
+mod windows_msi;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -285,6 +286,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("windows-msi") => match windows_msi::run(&rest) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
         Some("android-check") => match run_android_check() {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -308,13 +316,13 @@ fn main() -> ExitCode {
         },
         Some(other) => {
             eprintln!(
-                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, update-dev-server, android-check, android-apk, or android-aab)"
+                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, update-dev-server, windows-msi, android-check, android-apk, or android-aab)"
             );
             ExitCode::FAILURE
         }
         None => {
             eprintln!(
-                "usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server|android-check|android-apk|android-aab>"
+                "usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server|windows-msi|android-check|android-apk|android-aab>"
             );
             ExitCode::FAILURE
         }

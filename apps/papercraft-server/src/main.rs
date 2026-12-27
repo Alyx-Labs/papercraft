@@ -315,6 +315,10 @@ fn build_native_options(
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "windows")]
+    let _ = papercraft_tablet::windows::set_app_user_model_id(
+        papercraft_updater::AppId::PaperCraftServer.windows_app_user_model_id(),
+    );
     papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraftServer);
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();

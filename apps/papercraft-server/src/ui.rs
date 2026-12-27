@@ -1243,6 +1243,7 @@ mod tests {
                 staging_dir: dir.0.clone(),
             },
             is_custom_feed: false,
+            install_channel: papercraft_updater::InstallChannel::Portable,
         };
 
         let ctx = egui::Context::default();

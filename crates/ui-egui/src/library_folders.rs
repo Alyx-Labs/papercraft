@@ -4690,6 +4690,7 @@ mod tests {
                 target_path: std::path::PathBuf::from("papercraft.exe"),
                 staging_dir: std::env::temp_dir(),
             },
+            install_channel: papercraft_updater::InstallChannel::Portable,
             is_custom_feed: false,
         };
 

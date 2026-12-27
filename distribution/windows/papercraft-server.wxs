@@ -1,0 +1,212 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="PaperCraft Server"
+           Manufacturer="Alyx Labs"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="3E8B5D1A-9C4F-4A2E-8D6B-5F1A9C3E7B2D"
+           Scope="perUser"
+           Language="1033"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="PaperCraft Server - Self-hosted sync server control center"
+                        Manufacturer="Alyx Labs" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of PaperCraft Server is already installed." />
+
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="FindServerInstallFolder"
+                      Root="HKCU"
+                      Key="Software\Alyx Labs\PaperCraft Server"
+                      Name="InstallFolder"
+                      Type="raw" />
+    </Property>
+
+    <Icon Id="PaperCraftServerIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="PaperCraftServerIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Alyx-Labs/papercraft" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Alyx-Labs/papercraft/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Alyx-Labs/papercraft/releases" />
+    <Property Id="ARPCOMMENTS" Value="Self-hosted sync server and system-tray control center for PaperCraft." />
+    <Property Id="ARPCONTACT" Value="Alyx Labs" />
+
+    <util:CloseApplication Id="ClosePaperCraftServer"
+                           Target="papercraft-server.exe"
+                           CloseMessage="yes"
+                           EndSessionMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="PaperCraft Server">
+          <Directory Id="LicensesFolder" Name="licenses" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature"
+             Title="PaperCraft Server"
+             Description="Installs PaperCraft Server system-tray sync control center and its Start Menu shortcut."
+             AllowAbsent="no"
+             ConfigurableDirectory="INSTALLFOLDER"
+             Level="1">
+      <ComponentRef Id="ServerMainExecutableComponent" />
+      <ComponentRef Id="ServerLicensesComponent" />
+      <ComponentRef Id="ServerStartMenuShortcutComponent" />
+
+      <Feature Id="DesktopShortcutFeature"
+               Title="Desktop Shortcut"
+               Description="Places a PaperCraft Server shortcut on your Desktop."
+               Level="1">
+        <ComponentRef Id="ServerDesktopShortcutComponent" />
+      </Feature>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <UI>
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmpPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmpPath)" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch PaperCraft Server" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#PaperCraftServerExe]" />
+    <CustomAction Id="LaunchApplication"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixShellExec"
+                  Impersonate="yes" />
+
+    <Property Id="LAUNCHAFTERUPDATE" Secure="yes" />
+    <CustomAction Id="LaunchAfterUpdate"
+                  FileRef="PaperCraftServerExe"
+                  ExeCommand="--update-relaunch"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="LaunchAfterUpdate"
+              After="InstallFinalize"
+              Condition="LAUNCHAFTERUPDATE = &quot;1&quot; AND NOT (REMOVE = &quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <Fragment>
+    <Component Id="ServerMainExecutableComponent"
+               Directory="INSTALLFOLDER"
+               Guid="6619FC37-A0DE-4452-BB67-D38041C29566">
+      <File Id="PaperCraftServerExe" Source="$(var.ExePath)" Name="papercraft-server.exe" />
+      <File Id="ServerMsiMarkerFile" Source="$(var.MarkerPath)" Name=".papercraft-installed" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft Server"
+                     Name="InstallFolder"
+                     Type="string"
+                     Value="[INSTALLFOLDER]"
+                     KeyPath="yes" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft Server"
+                     Name="InstallKind"
+                     Type="string"
+                     Value="msi" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft Server"
+                     Name="Version"
+                     Type="string"
+                     Value="$(var.DisplayVersion)" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\App Paths\papercraft-server.exe"
+                     Type="string"
+                     Value="[INSTALLFOLDER]papercraft-server.exe" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\App Paths\papercraft-server.exe"
+                     Name="Path"
+                     Type="string"
+                     Value="[INSTALLFOLDER]" />
+      <RemoveFolder Id="RemoveServerInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      <RemoveFile Id="CleanupServerDesktopShortcutOnUninstall"
+                  Directory="DesktopFolder"
+                  Name="PaperCraft Server.lnk"
+                  On="uninstall" />
+    </Component>
+
+    <Component Id="ServerLicensesComponent"
+               Directory="LicensesFolder"
+               Guid="772A0D48-B1EF-4563-8C78-E49152D3A677">
+      <File Id="SrvLicMit" Source="$(var.LicensesDir)\LICENSE-MIT" />
+      <File Id="SrvLicApache" Source="$(var.LicensesDir)\LICENSE-APACHE" />
+      <File Id="SrvLicNotice" Source="$(var.LicensesDir)\NOTICE" />
+      <File Id="SrvLicAttribution" Source="$(var.LicensesDir)\ATTRIBUTION.md" />
+      <File Id="SrvLicThirdParty" Source="$(var.LicensesDir)\THIRD-PARTY-LICENSES.md" />
+      <File Id="SrvLicBrand" Source="$(var.LicensesDir)\LICENSE-brand.txt" />
+      <File Id="SrvLicRoboto" Source="$(var.LicensesDir)\Roboto-LICENSE.txt" />
+      <File Id="SrvLicBricolage" Source="$(var.LicensesDir)\BricolageGrotesque-OFL.txt" />
+      <File Id="SrvLicNotoEmoji" Source="$(var.LicensesDir)\NotoEmoji-OFL.txt" />
+      <File Id="SrvLicNotoColorEmoji" Source="$(var.LicensesDir)\NotoColorEmoji-OFL.txt" />
+      <File Id="SrvLicEmojiIcon" Source="$(var.LicensesDir)\emoji-icon-font-LICENSE.txt" />
+      <File Id="SrvLicLucide" Source="$(var.LicensesDir)\Lucide-LICENSE.txt" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft Server"
+                     Name="LicensesInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+      <RemoveFolder Id="RemoveServerLicensesFolder" Directory="LicensesFolder" On="uninstall" />
+    </Component>
+
+    <Component Id="ServerStartMenuShortcutComponent"
+               Directory="ProgramMenuFolder"
+               Guid="883B1E59-C2F0-4674-9D89-F5A263E4B788">
+      <Shortcut Id="ServerStartMenuShortcut"
+                Name="PaperCraft Server"
+                Description="Self-hosted sync server and system-tray control center"
+                Target="[INSTALLFOLDER]papercraft-server.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="PaperCraftServerIcon.ico"
+                Advertise="no">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraftServer" />
+      </Shortcut>
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft Server"
+                     Name="StartMenuShortcutInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="ServerDesktopShortcutComponent"
+               Directory="DesktopFolder"
+               Guid="994C2F6A-D301-4785-AE9A-06B374F5C899">
+      <Shortcut Id="ServerDesktopShortcut"
+                Name="PaperCraft Server"
+                Description="Self-hosted sync server and system-tray control center"
+                Target="[INSTALLFOLDER]papercraft-server.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="PaperCraftServerIcon.ico"
+                Advertise="no">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraftServer" />
+      </Shortcut>
+      <RegistryValue Root="HKCU"
+                     Key="Software\Alyx Labs\PaperCraft Server"
+                     Name="DesktopShortcutInstalled"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+  </Fragment>
+</Wix>
+

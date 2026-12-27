@@ -21,6 +21,7 @@ pub use commands::{
 };
 pub use library::{
     AutosaveJob, LocalStorageStatus, PathIoCoordinator, TrashedNotebook, default_library_dir,
+    default_library_dir_for_mode, os_user_library_dir,
 };
 pub use papercraft_compose::cover::{
     compose_flat_cover_page_svg, cover_artwork_inner_svg, crop_cover_rgba_slice,

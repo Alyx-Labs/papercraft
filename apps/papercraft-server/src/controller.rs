@@ -223,7 +223,8 @@ impl ServerController {
 
     pub fn sync_desktop_shortcut_on_startup_if_enabled(&mut self) {
         #[cfg(not(debug_assertions))]
-        if self.draft_settings.auto_create_desktop_shortcut
+        if !papercraft_updater::is_msi_installed(AppId::PaperCraftServer)
+            && self.draft_settings.auto_create_desktop_shortcut
             && let Some(sync_fn) = self.desktop_shortcut_sync.as_mut()
             && let Err(err) = sync_fn(true)
         {

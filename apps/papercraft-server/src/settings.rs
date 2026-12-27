@@ -337,7 +337,7 @@ impl ServerControlSettings {
             self.refresh_ttl_days,
             self.max_notebook_mb,
         );
-        cfg.extra_library_roots = exe_sibling_path("library").into_iter().collect();
+        cfg.extra_library_roots = discovery_library_roots();
         Ok(cfg)
     }
 
@@ -462,17 +462,38 @@ impl ServerControlSettings {
     }
 }
 
-/// Returns the portable config path (`<exe_dir>/server_control_config.json`).
+/// Returns the config path (`<exe_dir>/server_control_config.json` in portable mode, or
+/// `%LOCALAPPDATA%\PaperCraft Server\server_control_config.json` when MSI-installed).
 pub fn default_config_path() -> PathBuf {
-    exe_sibling_path(CONFIG_FILE_NAME).unwrap_or_else(|| PathBuf::from(CONFIG_FILE_NAME))
+    server_storage_path(CONFIG_FILE_NAME).unwrap_or_else(|| PathBuf::from(CONFIG_FILE_NAME))
 }
 
-/// Returns the portable default server data directory (`<exe_dir>/server-data`).
+/// Returns the default server data directory (`<exe_dir>/server-data` in portable mode, or
+/// `%LOCALAPPDATA%\PaperCraft Server\server-data` when MSI-installed).
 pub fn default_data_dir_string() -> String {
-    exe_sibling_path("server-data")
+    server_storage_path("server-data")
         .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR))
         .to_string_lossy()
         .into_owned()
+}
+
+fn server_storage_path(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    let force_installed =
+        papercraft_updater::is_msi_installed(papercraft_updater::AppId::PaperCraftServer);
+    resolve_server_storage_path(
+        &exe,
+        appimage.as_deref(),
+        home.as_deref(),
+        local_app_data.as_deref(),
+        app_data.as_deref(),
+        force_installed,
+        name,
+    )
 }
 
 fn exe_sibling_path(name: &str) -> Option<PathBuf> {
@@ -482,10 +503,34 @@ fn exe_sibling_path(name: &str) -> Option<PathBuf> {
     resolve_sibling_path(&exe, appimage.as_deref(), home.as_deref(), name)
 }
 
-fn resolve_sibling_path(
+fn discovery_library_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(sibling) = exe_sibling_path("library") {
+        roots.push(sibling);
+    }
+    if cfg!(target_os = "windows") {
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+        if let Some(base) = local_app_data
+            .or(app_data)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let installed_lib = base.join("PaperCraft").join("library");
+            if !roots.contains(&installed_lib) {
+                roots.push(installed_lib);
+            }
+        }
+    }
+    roots
+}
+
+fn resolve_server_storage_path(
     exe_path: &Path,
     appimage: Option<&Path>,
     home: Option<&Path>,
+    local_app_data: Option<&Path>,
+    app_data: Option<&Path>,
+    force_installed_mode: bool,
     name: &str,
 ) -> Option<PathBuf> {
     if let Some(img) = appimage.filter(|p| !p.as_os_str().is_empty())
@@ -505,7 +550,31 @@ fn resolve_sibling_path(
         );
     }
     let parent = exe_path.parent().filter(|p| !p.as_os_str().is_empty())?;
+    if papercraft_updater::install::has_portable_marker(parent) {
+        return Some(parent.join(name));
+    }
+    let is_installed = force_installed_mode
+        || papercraft_updater::install::has_msi_install_marker(
+            parent,
+            papercraft_updater::AppId::PaperCraftServer,
+        );
+    if is_installed
+        && let Some(base) = local_app_data
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| app_data.filter(|p| !p.as_os_str().is_empty()))
+    {
+        return Some(base.join("PaperCraft Server").join(name));
+    }
     Some(parent.join(name))
+}
+
+fn resolve_sibling_path(
+    exe_path: &Path,
+    appimage: Option<&Path>,
+    home: Option<&Path>,
+    name: &str,
+) -> Option<PathBuf> {
+    resolve_server_storage_path(exe_path, appimage, home, None, None, false, name)
 }
 
 fn is_inside_macos_app_bundle(exe_path: &Path) -> bool {
@@ -806,6 +875,81 @@ mod tests {
             Some(PathBuf::from(
                 "/Users/alex/Library/Application Support/PaperCraft Server/server-data"
             ))
+        );
+    }
+
+    #[test]
+    fn server_storage_path_switches_for_msi_install_and_respects_portable_override() {
+        let dir = temp_dir("msi_storage");
+        let exe_dir = dir.0.join("ProgramsServer");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let exe = exe_dir.join("papercraft-server.exe");
+        let local_app_data = dir.0.join("LocalAppData");
+
+        // Plain portable exe without markers uses sibling folder.
+        assert_eq!(
+            resolve_server_storage_path(
+                &exe,
+                None,
+                None,
+                Some(&local_app_data),
+                None,
+                false,
+                "server-data",
+            ),
+            Some(exe_dir.join("server-data"))
+        );
+
+        // force_installed_mode redirects to %LOCALAPPDATA%\PaperCraft Server\<name>.
+        assert_eq!(
+            resolve_server_storage_path(
+                &exe,
+                None,
+                None,
+                Some(&local_app_data),
+                None,
+                true,
+                CONFIG_FILE_NAME,
+            ),
+            Some(
+                local_app_data
+                    .join("PaperCraft Server")
+                    .join(CONFIG_FILE_NAME)
+            )
+        );
+
+        // .papercraft-installed marker redirects even without force_installed_mode.
+        fs::write(
+            exe_dir.join(papercraft_updater::MSI_INSTALL_MARKER_FILE),
+            "install_kind=msi\napp=papercraft-server\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_server_storage_path(
+                &exe,
+                None,
+                None,
+                Some(&local_app_data),
+                None,
+                false,
+                "server-data",
+            ),
+            Some(local_app_data.join("PaperCraft Server").join("server-data"))
+        );
+
+        // portable.txt overrides marker and force_installed_mode.
+        fs::write(exe_dir.join(papercraft_updater::PORTABLE_MARKER_FILE), b"").unwrap();
+        assert_eq!(
+            resolve_server_storage_path(
+                &exe,
+                None,
+                None,
+                Some(&local_app_data),
+                None,
+                true,
+                "server-data",
+            ),
+            Some(exe_dir.join("server-data"))
         );
     }
 }

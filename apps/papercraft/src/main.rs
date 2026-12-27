@@ -13,14 +13,13 @@ mod graphics;
 #[cfg(not(target_os = "windows"))]
 mod unix_platform;
 
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(target_os = "windows")]
-use std::sync::Arc;
-use std::sync::Mutex;
-#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DIAGNOSTIC_LOG_FILE: &str = "papercraft.log";
@@ -48,6 +47,93 @@ fn startup_workspace_lock_wait(
     } else {
         STARTUP_LOCK_WAIT_DEFAULT
     }
+}
+
+fn parse_startup_open_files<I, S>(args: I) -> Vec<PathBuf>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let mut out = Vec::new();
+    let mut after_terminator = false;
+    let mut iter = args.into_iter().skip(1);
+    while let Some(raw_arg) = iter.next() {
+        let os_arg: OsString = raw_arg.into();
+        if after_terminator {
+            if !os_arg.is_empty() {
+                out.push(PathBuf::from(os_arg));
+            }
+            continue;
+        }
+        let lossy = os_arg.to_string_lossy();
+        if lossy == "--" {
+            after_terminator = true;
+            continue;
+        }
+        if lossy == "--graphics" || lossy == "--probe-graphics" {
+            let _ = iter.next();
+            continue;
+        }
+        if lossy.starts_with("--graphics=")
+            || lossy.starts_with("--probe-graphics=")
+            || lossy == "--software"
+            || lossy == papercraft_updater::UPDATE_RELAUNCH_ARG
+            || lossy == papercraft_updater::AUTOSTART_ARG
+        {
+            continue;
+        }
+        if lossy.starts_with('-') {
+            continue;
+        }
+        if !os_arg.is_empty() {
+            out.push(PathBuf::from(os_arg));
+        }
+    }
+    out
+}
+
+fn absolutize_startup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    paths
+        .into_iter()
+        .map(|p| {
+            if p.is_absolute() {
+                p
+            } else if let Some(ref base) = cwd {
+                base.join(p)
+            } else {
+                p
+            }
+        })
+        .collect()
+}
+
+type RepaintWakerSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+fn fnv1a_64_with_offset(bytes: &[u8], offset: u64) -> u64 {
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
+    let mut hash = offset;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+fn single_instance_key_for_library_dir(dir: Option<&Path>) -> String {
+    let normalized = dir.map_or_else(
+        || "default".to_string(),
+        |p| {
+            p.to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase()
+        },
+    );
+    let bytes = normalized.as_bytes();
+    let h1 = fnv1a_64_with_offset(bytes, 0xCBF2_9CE4_8422_2325);
+    let h2 = fnv1a_64_with_offset(bytes, 0x8422_2325_CBF2_9CE4);
+    format!("{h1:016x}{h2:016x}")
 }
 
 fn sanitize_log_line(raw: &str) -> String {
@@ -512,12 +598,34 @@ fn main() -> ExitCode {
         graphics::LaunchGraphicsAction::Run(pref) => pref,
     };
 
+    #[cfg(target_os = "windows")]
+    let _ = papercraft_tablet::windows::set_app_user_model_id(
+        papercraft_updater::AppId::PaperCraft.windows_app_user_model_id(),
+    );
+
     let cleanup =
         papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft);
     let is_update_relaunch = is_update_relaunch_launch(std::env::args());
     let lock_wait =
         startup_workspace_lock_wait(is_update_relaunch, cleanup.previous_binary_still_running);
-    let library_dir = papercraft_engine::default_library_dir();
+    let is_msi = papercraft_updater::is_msi_installed(papercraft_updater::AppId::PaperCraft);
+    let library_dir = papercraft_engine::default_library_dir_for_mode(is_msi);
+    let startup_open_files =
+        absolutize_startup_paths(parse_startup_open_files(std::env::args_os()));
+
+    #[cfg(target_os = "windows")]
+    let instance_key = single_instance_key_for_library_dir(library_dir.as_deref());
+    #[cfg(target_os = "windows")]
+    if !startup_open_files.is_empty()
+        && !is_update_relaunch
+        && papercraft_tablet::windows::try_send_open_files_to_running_instance(
+            &instance_key,
+            &startup_open_files,
+        )
+    {
+        return ExitCode::SUCCESS;
+    }
+
     install_panic_logger(library_dir.clone());
     #[cfg(target_os = "windows")]
     if let Some(ref dir) = library_dir {
@@ -546,7 +654,63 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let (_monitor_guard, hooks) = install_platform_hooks();
+    let initial_external_events: Vec<papercraft_ui_egui::AsyncFileEvent> = startup_open_files
+        .into_iter()
+        .map(|path| {
+            papercraft_ui_egui::AsyncFileEvent::OpenedExternal(
+                papercraft_ui_egui::PickedOpenFile::Path(path),
+            )
+        })
+        .collect();
+    let external_events = Arc::new(Mutex::new(initial_external_events));
+    let ipc_repaint_waker: RepaintWakerSlot = Arc::new(Mutex::new(None));
+
+    #[cfg(target_os = "windows")]
+    let pipe_server_slot: Arc<
+        Mutex<Option<papercraft_tablet::windows::SingleInstancePipeServer>>,
+    > = {
+        let queue_for_ipc = Arc::clone(&external_events);
+        let waker_for_ipc = Arc::clone(&ipc_repaint_waker);
+        let server = papercraft_tablet::windows::SingleInstancePipeServer::start(
+            &instance_key,
+            Arc::new(move |paths| {
+                if let Ok(mut guard) = queue_for_ipc.lock() {
+                    for path in paths {
+                        guard.push(papercraft_ui_egui::AsyncFileEvent::OpenedExternal(
+                            papercraft_ui_egui::PickedOpenFile::Path(path),
+                        ));
+                    }
+                }
+                let waker = waker_for_ipc
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(Arc::clone));
+                if let Some(wake) = waker {
+                    wake();
+                }
+            }),
+        );
+        Arc::new(Mutex::new(server))
+    };
+
+    let (_monitor_guard, mut hooks) = install_platform_hooks();
+    let poll_events_queue = Arc::clone(&external_events);
+    hooks.poll_file_events = Some(Box::new(move || {
+        poll_events_queue
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default()
+    }));
+    #[cfg(target_os = "windows")]
+    {
+        let pipe_slot_for_update = Arc::clone(&pipe_server_slot);
+        hooks.on_before_update_relaunch = Some(Box::new(move || {
+            if let Ok(mut guard) = pipe_slot_for_update.lock() {
+                *guard = None;
+            }
+        }));
+    }
+
     let session = match library_dir.clone() {
         Some(dir) => Session::open_desktop_library_with_lock_wait(dir, lock_wait),
         None => Session::default(),
@@ -578,10 +742,15 @@ fn main() -> ExitCode {
 
         let native_options = build_native_options(profile);
         let mut slot = Some((session, hooks));
+        let setup_waker_slot = Arc::clone(&ipc_repaint_waker);
         let result = eframe::run_native(
             "PaperCraft",
             native_options,
             Box::new(|cc| {
+                let ipc_ctx = cc.egui_ctx.clone();
+                if let Ok(mut guard) = setup_waker_slot.lock() {
+                    *guard = Some(Arc::new(move || ipc_ctx.request_repaint()));
+                }
                 #[cfg(target_os = "windows")]
                 {
                     let repaint_ctx = cc.egui_ctx.clone();
@@ -698,5 +867,47 @@ mod tests {
             startup_workspace_lock_wait(true, true),
             STARTUP_LOCK_WAIT_AFTER_UPDATE
         );
+    }
+
+    #[test]
+    fn parse_startup_open_files_filters_flags_and_handles_terminator() {
+        let parsed = parse_startup_open_files([
+            "papercraft.exe",
+            "--software",
+            "--graphics",
+            "dx12",
+            "--graphics=vulkan",
+            "--probe-graphics",
+            "gl",
+            "--update-relaunch",
+            "--autostart",
+            "--unknown-flag",
+            r"C:\Notes\Algebra.pcraft",
+            "--",
+            "-leading-dash.pcraftpkg",
+        ]);
+        assert_eq!(
+            parsed,
+            vec![
+                PathBuf::from(r"C:\Notes\Algebra.pcraft"),
+                PathBuf::from("-leading-dash.pcraftpkg"),
+            ]
+        );
+    }
+
+    #[test]
+    fn single_instance_key_normalizes_separators_and_distinguishes_modes() {
+        let msi_a = single_instance_key_for_library_dir(Some(Path::new(
+            r"C:\Users\Alice\AppData\Local\PaperCraft\library",
+        )));
+        let msi_b = single_instance_key_for_library_dir(Some(Path::new(
+            "c:/users/alice/appdata/local/papercraft/library/",
+        )));
+        let portable =
+            single_instance_key_for_library_dir(Some(Path::new(r"D:\Portable\PaperCraft\library")));
+        assert_eq!(msi_a.len(), 32);
+        assert!(msi_a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(msi_a, msi_b);
+        assert_ne!(msi_a, portable);
     }
 }

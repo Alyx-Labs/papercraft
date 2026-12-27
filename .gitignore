@@ -71,6 +71,8 @@ __pycache__/
 apps/papercraft-web/dist/
 *.apk
 *.aab
+*.msi
+*.wixpdb
 *.pem
 *.key
 distribution/android/google-play/config.json

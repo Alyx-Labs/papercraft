@@ -1,12 +1,24 @@
 //! Platform-aware binary staging verification, atomic self-replacement, and relaunch.
 
-use std::fs::{self, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::UpdateError;
-use crate::manifest::{AppId, AssetFormat};
+use crate::manifest::{
+    AppId, AssetFormat, InstallChannel, MSI_INSTALL_MARKER_FILE, PORTABLE_MARKER_FILE,
+};
 use crate::version::SemVer;
+
+/// Windows Installer property passed on auto-updates so the MSI relaunches the app after `InstallFinalize`.
+pub const MSI_LAUNCH_AFTER_UPDATE_PROP: &str = "LAUNCHAFTERUPDATE=1";
+
+/// OLE2 Compound File header magic shared by all valid Windows Installer (`.msi`) databases.
+pub const MSI_OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+const MAX_MARKER_BYTES: u64 = 4096;
 
 /// Whether the current executable location supports in-place self-replacement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,20 +47,174 @@ pub struct StagedUpdate {
     pub sha256: String,
 }
 
+/// Returns the per-user temporary staging folder used for downloaded `.msi` updates and logs.
+#[must_use]
+pub fn msi_staging_dir() -> PathBuf {
+    std::env::temp_dir().join("PaperCraft-Updates")
+}
+
+/// Returns `true` when `exe_dir` contains a valid `.papercraft-installed` marker with `install_kind=msi`.
+#[must_use]
+pub fn has_msi_install_marker(exe_dir: &Path, app: AppId) -> bool {
+    let marker = exe_dir.join(MSI_INSTALL_MARKER_FILE);
+    let Ok(meta) = fs::metadata(&marker) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_MARKER_BYTES {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(&marker) else {
+        return false;
+    };
+    let mut is_msi = false;
+    let mut marker_app: Option<&str> = None;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let k = key.trim();
+        let v = val.trim();
+        if k.eq_ignore_ascii_case("install_kind") && v.eq_ignore_ascii_case("msi") {
+            is_msi = true;
+        } else if k.eq_ignore_ascii_case("app") {
+            marker_app = Some(v);
+        }
+    }
+    if !is_msi {
+        return false;
+    }
+    marker_app.is_none_or(|val| val.eq_ignore_ascii_case(app.manifest_key()))
+}
+
+/// Returns `true` when `exe_dir` contains an explicit `portable.txt` opt-in marker.
+#[must_use]
+pub fn has_portable_marker(exe_dir: &Path) -> bool {
+    exe_dir.join(PORTABLE_MARKER_FILE).is_file()
+}
+
+fn normalize_windows_dir_for_compare(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\");
+    stripped.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Detects whether the currently running binary is a Windows MSI install or a standalone portable build.
+#[must_use]
+pub fn detect_install_channel(app: AppId) -> InstallChannel {
+    let Ok(exe) = std::env::current_exe() else {
+        return InstallChannel::Portable;
+    };
+    #[cfg(target_os = "windows")]
+    let reg_dir = {
+        let key = app.windows_registry_key();
+        papercraft_tablet::windows::read_hkcu_reg_sz(key, "InstallFolder")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                papercraft_tablet::windows::read_hklm_reg_sz(key, "InstallFolder")
+                    .ok()
+                    .flatten()
+            })
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let reg_dir: Option<PathBuf> = None;
+
+    detect_install_channel_for(app, &exe, reg_dir.as_deref(), std::env::consts::OS)
+}
+
+/// Pure install-channel detector for deterministic cross-platform tests.
+#[must_use]
+pub fn detect_install_channel_for(
+    app: AppId,
+    current_exe: &Path,
+    registry_install_folder: Option<&Path>,
+    target_os: &str,
+) -> InstallChannel {
+    if target_os != "windows" {
+        return InstallChannel::Portable;
+    }
+    let Some(exe_dir) = current_exe.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return InstallChannel::Portable;
+    };
+    if has_portable_marker(exe_dir) {
+        return InstallChannel::Portable;
+    }
+    if has_msi_install_marker(exe_dir, app) {
+        return InstallChannel::WindowsMsi;
+    }
+    if let Some(reg_dir) = registry_install_folder {
+        let norm_reg = normalize_windows_dir_for_compare(reg_dir);
+        let norm_exe = normalize_windows_dir_for_compare(exe_dir);
+        if !norm_reg.is_empty() && norm_reg == norm_exe {
+            return InstallChannel::WindowsMsi;
+        }
+    }
+    InstallChannel::Portable
+}
+
+/// Convenience helper returning `true` when the running binary is managed by Windows Installer (`.msi`).
+#[must_use]
+pub fn is_msi_installed(app: AppId) -> bool {
+    detect_install_channel(app).is_windows_msi()
+}
+
+/// Returns `true` when `path` begins with the OLE2 Compound File header used by `.msi` packages.
+pub fn looks_like_msi_file(path: &Path) -> Result<bool, UpdateError> {
+    let mut file = File::open(path).map_err(|err| {
+        UpdateError::Io(format!(
+            "could not open installer `{}`: {err}",
+            path.display()
+        ))
+    })?;
+    let mut header = [0_u8; 8];
+    let mut filled = 0usize;
+    while filled < header.len() {
+        let n = file.read(&mut header[filled..]).map_err(|err| {
+            UpdateError::Io(format!(
+                "could not read installer `{}`: {err}",
+                path.display()
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled == header.len() && header == MSI_OLE2_MAGIC)
+}
+
 /// Probes whether this running binary can replace itself in place for `format`.
 #[must_use]
 pub fn probe_install_capability(app: AppId, format: AssetFormat) -> InstallCapability {
+    let channel = detect_install_channel(app);
+    probe_install_capability_with_channel(app, format, channel)
+}
+
+/// Probes install capability for an explicit [`InstallChannel`].
+#[must_use]
+pub fn probe_install_capability_with_channel(
+    app: AppId,
+    format: AssetFormat,
+    channel: InstallChannel,
+) -> InstallCapability {
     let Ok(exe) = std::env::current_exe() else {
         return InstallCapability::UnsupportedLayout {
             reason: "Could not locate the running executable path.".to_string(),
         };
     };
     let appimage_env = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    probe_install_capability_for(
+    let msi_stage =
+        (std::env::consts::OS == "windows" && format == AssetFormat::Msi).then(msi_staging_dir);
+    probe_install_capability_for_channel(
         app,
         format,
+        channel,
         &exe,
         appimage_env.as_deref(),
+        msi_stage.as_deref(),
         std::env::consts::OS,
     )
 }
@@ -62,6 +228,63 @@ pub fn probe_install_capability_for(
     appimage_env: Option<&Path>,
     target_os: &str,
 ) -> InstallCapability {
+    probe_install_capability_for_channel(
+        app,
+        format,
+        InstallChannel::Portable,
+        current_exe,
+        appimage_env,
+        None,
+        target_os,
+    )
+}
+
+/// Pure install-capability helper incorporating [`InstallChannel`] and an optional MSI staging dir.
+#[must_use]
+pub fn probe_install_capability_for_channel(
+    app: AppId,
+    format: AssetFormat,
+    channel: InstallChannel,
+    current_exe: &Path,
+    appimage_env: Option<&Path>,
+    msi_staging_override: Option<&Path>,
+    target_os: &str,
+) -> InstallCapability {
+    if format == AssetFormat::Unknown {
+        return unsupported_layout_for(format, target_os);
+    }
+    if channel == InstallChannel::WindowsMsi && format != AssetFormat::Msi {
+        return InstallCapability::UnsupportedLayout {
+            reason: "This PaperCraft installation is managed by Windows Installer (.msi) and cannot be overwritten with a portable executable. Download the .msi installer from GitHub Releases."
+                .to_string(),
+        };
+    }
+    if target_os == "windows" && format == AssetFormat::Msi {
+        let staging_dir = msi_staging_override.map_or_else(msi_staging_dir, Path::to_path_buf);
+        if let Err(err) = fs::create_dir_all(&staging_dir) {
+            return InstallCapability::ReadOnly {
+                target_path: current_exe.to_path_buf(),
+                reason: format!(
+                    "Temporary update folder `{}` could not be created ({err}). Download the .msi installer from GitHub Releases.",
+                    staging_dir.display()
+                ),
+            };
+        }
+        return match check_dir_writable(&staging_dir) {
+            Ok(()) => InstallCapability::Supported {
+                target_path: current_exe.to_path_buf(),
+                staging_dir,
+            },
+            Err(err) => InstallCapability::ReadOnly {
+                target_path: current_exe.to_path_buf(),
+                reason: format!(
+                    "Temporary update folder `{}` is not writable ({err}). Download the .msi installer from GitHub Releases.",
+                    staging_dir.display()
+                ),
+            },
+        };
+    }
+
     let Some(target_path) = resolve_target_path(app, format, current_exe, appimage_env, target_os)
     else {
         return unsupported_layout_for(format, target_os);
@@ -192,7 +415,31 @@ pub fn cleanup_stale_files_with_report(app: AppId) -> CleanupReport {
     } else {
         exe
     };
-    cleanup_stale_files_near_target_with_report(&target, app)
+    let report = cleanup_stale_files_near_target_with_report(&target, app);
+    cleanup_stale_msi_staging_files(&msi_staging_dir(), app);
+    report
+}
+
+/// Removes stale `.update.msi`, `.update.part`, and `.update.stage` files for `app` in `staging_dir`.
+pub fn cleanup_stale_msi_staging_files(staging_dir: &Path, app: AppId) {
+    let prefix = app.manifest_key();
+    let Ok(entries) = fs::read_dir(staging_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_app_msi_artifact = name.starts_with(prefix)
+            && (name.ends_with(".update.msi")
+                || name.ends_with(".update.part")
+                || name.ends_with(".update.stage"));
+        let is_probe = name.starts_with(".papercraft-update-probe-");
+        if is_app_msi_artifact || is_probe {
+            remove_path_best_effort(&path);
+        }
+    }
 }
 
 /// Removes stale `.old`, `.update.part`, and `.update.stage` artifacts next to `target_path`.
@@ -531,6 +778,57 @@ pub fn apply_staged_update_and_relaunch_with_shortcut(
     apply_staged_update_and_relaunch_with_hooks(staged, sync_desktop_shortcut, || {})
 }
 
+/// Builds the exact `msiexec.exe` argument vector for a passive, non-rebooting MSI upgrade.
+#[must_use]
+pub fn build_msiexec_upgrade_args(msi_path: &Path, log_path: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from("/i"),
+        msi_path.as_os_str().to_os_string(),
+        OsString::from("/passive"),
+        OsString::from("/norestart"),
+        OsString::from("/l*v"),
+        log_path.as_os_str().to_os_string(),
+        OsString::from(MSI_LAUNCH_AFTER_UPDATE_PROP),
+    ]
+}
+
+fn resolve_msiexec_path() -> PathBuf {
+    if let Some(sys_root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(sys_root).join("System32").join("msiexec.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("msiexec.exe")
+}
+
+/// Spawns `msiexec.exe` to apply a verified `.msi` upgrade passively and relaunch the app.
+pub fn spawn_windows_msi_upgrade(staged_msi: &Path, app: AppId) -> Result<(), UpdateError> {
+    #[cfg(target_os = "windows")]
+    {
+        let stage_dir = msi_staging_dir();
+        let _ = fs::create_dir_all(&stage_dir);
+        let log_path = stage_dir.join(format!("{}-last-msi-update.log", app.manifest_key()));
+        let args = build_msiexec_upgrade_args(staged_msi, &log_path);
+        Command::new(resolve_msiexec_path())
+            .args(args)
+            .spawn()
+            .map_err(|err| {
+                UpdateError::RelaunchFailed(format!(
+                    "Could not start Windows Installer (msiexec.exe): {err}"
+                ))
+            })?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (staged_msi, app);
+        Err(UpdateError::UnsupportedInstall(
+            "Windows Installer (.msi) upgrades are only supported on Windows.".to_string(),
+        ))
+    }
+}
+
 /// Installs `staged` in place, optionally refreshes the OS Desktop shortcut, invokes
 /// `before_relaunch` once the replacement succeeds, and then relaunches the updated binary.
 pub fn apply_staged_update_and_relaunch_with_hooks<F>(
@@ -541,6 +839,24 @@ pub fn apply_staged_update_and_relaunch_with_hooks<F>(
 where
     F: FnOnce(),
 {
+    if staged.format == AssetFormat::Msi {
+        let is_msi_ext = staged
+            .staged_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
+        if !staged.staged_path.is_file()
+            || !is_msi_ext
+            || !looks_like_msi_file(&staged.staged_path)?
+        {
+            return Err(UpdateError::InvalidManifest(
+                "Staged update is not a valid Windows Installer (.msi) package.".to_string(),
+            ));
+        }
+        before_relaunch();
+        return spawn_windows_msi_upgrade(&staged.staged_path, staged.app);
+    }
+
     let launch_path = replace_binary_on_disk(
         &staged.staged_path,
         &staged.target_path,
@@ -701,5 +1017,154 @@ mod tests {
         });
         assert!(res.is_err());
         assert!(!hook_called);
+    }
+
+    #[test]
+    fn detect_install_channel_handles_markers_registry_and_portable_override() {
+        let tmp = temp_dir("channel");
+        let exe_dir = tmp.0.join("PaperCraft");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let exe = exe_dir.join("papercraft.exe");
+        fs::write(&exe, b"exe").unwrap();
+
+        // Plain portable exe without markers or registry match.
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, None, "windows"),
+            InstallChannel::Portable
+        );
+
+        // Non-Windows always reports Portable.
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, Some(&exe_dir), "linux"),
+            InstallChannel::Portable
+        );
+
+        // Matching registry path (with \\?\ prefix, forward slash, casing, trailing slash).
+        let weird_reg = PathBuf::from(format!(
+            r"\\?\{}/",
+            exe_dir.to_string_lossy().to_ascii_uppercase()
+        ));
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, Some(&weird_reg), "windows"),
+            InstallChannel::WindowsMsi
+        );
+
+        // Coexisting portable exe in a different folder than the MSI registry entry stays Portable.
+        let other_dir = tmp.0.join("Other");
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, Some(&other_dir), "windows"),
+            InstallChannel::Portable
+        );
+
+        // Wrong app in .papercraft-installed does not trigger MSI mode for PaperCraft.
+        let marker = exe_dir.join(MSI_INSTALL_MARKER_FILE);
+        fs::write(&marker, "install_kind=msi\napp=papercraft-server\n").unwrap();
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, None, "windows"),
+            InstallChannel::Portable
+        );
+
+        // Matching .papercraft-installed activates MSI mode even without registry.
+        fs::write(&marker, "install_kind=msi\napp=papercraft\n").unwrap();
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, None, "windows"),
+            InstallChannel::WindowsMsi
+        );
+
+        // portable.txt always overrides .papercraft-installed and registry.
+        fs::write(exe_dir.join(PORTABLE_MARKER_FILE), b"").unwrap();
+        assert_eq!(
+            detect_install_channel_for(AppId::PaperCraft, &exe, Some(&exe_dir), "windows"),
+            InstallChannel::Portable
+        );
+    }
+
+    #[test]
+    fn msi_capability_magic_args_cleanup_and_corrupt_rejection() {
+        let tmp = temp_dir("msi_ops");
+        let exe = tmp.0.join("papercraft.exe");
+        let stage_dir = tmp.0.join("stage");
+
+        // MSI channel must block portable .exe replacement.
+        assert!(matches!(
+            probe_install_capability_for_channel(
+                AppId::PaperCraft,
+                AssetFormat::Exe,
+                InstallChannel::WindowsMsi,
+                &exe,
+                None,
+                Some(&stage_dir),
+                "windows",
+            ),
+            InstallCapability::UnsupportedLayout { .. }
+        ));
+
+        // MSI channel supports AssetFormat::Msi with writable staging directory.
+        let cap = probe_install_capability_for_channel(
+            AppId::PaperCraft,
+            AssetFormat::Msi,
+            InstallChannel::WindowsMsi,
+            &exe,
+            None,
+            Some(&stage_dir),
+            "windows",
+        );
+        match cap {
+            InstallCapability::Supported { staging_dir, .. } => {
+                assert_eq!(staging_dir, stage_dir);
+            }
+            other => panic!("expected Supported MSI cap, got {other:?}"),
+        }
+
+        // OLE2 magic verification.
+        let valid_msi = stage_dir.join("papercraft-windows-x86_64.msi.update.msi");
+        let bad_msi = stage_dir.join("papercraft-windows-x86_64.update.msi");
+        fs::write(&valid_msi, [MSI_OLE2_MAGIC.as_slice(), b"body"].concat()).unwrap();
+        fs::write(&bad_msi, b"MZ-not-an-msi").unwrap();
+        assert!(looks_like_msi_file(&valid_msi).unwrap());
+        assert!(!looks_like_msi_file(&bad_msi).unwrap());
+
+        // Corrupt staged MSI must fail BEFORE invoking before_relaunch.
+        let bad_staged = StagedUpdate {
+            app: AppId::PaperCraft,
+            version: SemVer::parse("0.17.0").unwrap(),
+            staged_path: bad_msi.clone(),
+            target_path: exe,
+            format: AssetFormat::Msi,
+            sha256: String::new(),
+        };
+        let mut hook_called = false;
+        let err = apply_staged_update_and_relaunch_with_hooks(&bad_staged, false, || {
+            hook_called = true;
+        });
+        assert!(matches!(err, Err(UpdateError::InvalidManifest(_))));
+        assert!(!hook_called);
+
+        // msiexec upgrade args.
+        let log_path = stage_dir.join("upd.log");
+        let args = build_msiexec_upgrade_args(&valid_msi, &log_path);
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("/i"),
+                valid_msi.as_os_str().to_os_string(),
+                OsString::from("/passive"),
+                OsString::from("/norestart"),
+                OsString::from("/l*v"),
+                log_path.as_os_str().to_os_string(),
+                OsString::from(MSI_LAUNCH_AFTER_UPDATE_PROP),
+            ]
+        );
+
+        // Cleanup removes matching app artifacts and preserves unrelated files.
+        let part = stage_dir.join("papercraft-windows-x86_64.msi.update.part");
+        let other = stage_dir.join("unrelated.msi");
+        fs::write(&part, b"part").unwrap();
+        fs::write(&other, b"keep").unwrap();
+        cleanup_stale_msi_staging_files(&stage_dir, AppId::PaperCraft);
+        assert!(!valid_msi.exists());
+        assert!(!bad_msi.exists());
+        assert!(!part.exists());
+        assert!(other.exists());
     }
 }

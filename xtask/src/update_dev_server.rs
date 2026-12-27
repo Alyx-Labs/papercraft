@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::thread;
 
 use papercraft_updater::SemVer;
+use papercraft_updater::install::MSI_OLE2_MAGIC;
 use papercraft_updater::manifest::{
-    AppId, AssetFormat, ENV_CURRENT_VERSION, ENV_MANIFEST_URL, PlatformAsset, ReleaseManifest,
-    current_platform_key,
+    AppId, AssetFormat, ENV_CURRENT_VERSION, ENV_INSTALL_CHANNEL, ENV_MANIFEST_URL, PlatformAsset,
+    ReleaseManifest, current_platform_key,
 };
 use sha2::{Digest, Sha256};
 
@@ -29,6 +30,8 @@ struct DevServerOptions {
     profile: Option<String>,
     papercraft_bin: Option<PathBuf>,
     server_bin: Option<PathBuf>,
+    papercraft_msi: Option<PathBuf>,
+    server_msi: Option<PathBuf>,
 }
 
 impl Default for DevServerOptions {
@@ -40,6 +43,8 @@ impl Default for DevServerOptions {
             profile: None,
             papercraft_bin: None,
             server_bin: None,
+            papercraft_msi: None,
+            server_msi: None,
         }
     }
 }
@@ -66,7 +71,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let root = crate::workspace_root()?;
     let (papercraft_path, server_path) = resolve_binary_paths(&root, &opts)?;
-    if papercraft_path.is_none() && server_path.is_none() {
+    let papercraft_msi =
+        validate_optional_msi_arg("--papercraft-msi", opts.papercraft_msi.as_deref())?;
+    let server_msi = validate_optional_msi_arg("--server-msi", opts.server_msi.as_deref())?;
+    if papercraft_path.is_none()
+        && server_path.is_none()
+        && papercraft_msi.is_none()
+        && server_msi.is_none()
+    {
         let profile_hint = opts.profile.as_deref().unwrap_or("debug");
         let target_hint = if profile_hint == "release" {
             "cargo build --release -p papercraft -p papercraft-server"
@@ -74,7 +86,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "cargo build -p papercraft -p papercraft-server"
         };
         return Err(format!(
-            "No compiled `papercraft` or `papercraft-server` binaries found under `{}`.\n\
+            "No compiled `papercraft` or `papercraft-server` binaries or .msi packages found under `{}`.\n\
              Build them first with:\n  {target_hint}",
             root.join("target").display()
         ));
@@ -84,12 +96,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|err| format!("failed to bind 127.0.0.1:{}: {err}", opts.port))?;
     let actual_port = listener.local_addr().map_or(opts.port, |addr| addr.port());
 
-    let state = Arc::new(build_server_state(
+    let state = Arc::new(build_server_state_with_installers(
         actual_port,
         &opts.version,
         &opts.notes,
         papercraft_path.as_deref(),
         server_path.as_deref(),
+        papercraft_msi.as_deref(),
+        server_msi.as_deref(),
     )?);
 
     print_usage_banner(
@@ -97,6 +111,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &opts.version,
         papercraft_path.as_deref(),
         server_path.as_deref(),
+        papercraft_msi.as_deref(),
+        server_msi.as_deref(),
     );
 
     for stream in listener.incoming() {
@@ -119,7 +135,7 @@ fn parse_args(args: &[String]) -> Result<DevServerOptions, String> {
         match arg {
             "-h" | "--help" => {
                 return Err(
-                    "usage: cargo xtask update-dev-server [--port 8799] [--version 9.9.9] [--notes \"...\"] [--profile debug|release] [--papercraft-bin PATH] [--server-bin PATH]"
+                    "usage: cargo xtask update-dev-server [--port 8799] [--version 9.9.9] [--notes \"...\"] [--profile debug|release] [--papercraft-bin PATH] [--server-bin PATH] [--papercraft-msi PATH] [--server-msi PATH]"
                         .to_string(),
                 );
             }
@@ -154,6 +170,17 @@ fn parse_args(args: &[String]) -> Result<DevServerOptions, String> {
             "--server-bin" => {
                 opts.server_bin =
                     Some(PathBuf::from(next_arg_value(args, &mut i, "--server-bin")?));
+            }
+            "--papercraft-msi" => {
+                opts.papercraft_msi = Some(PathBuf::from(next_arg_value(
+                    args,
+                    &mut i,
+                    "--papercraft-msi",
+                )?));
+            }
+            "--server-msi" => {
+                opts.server_msi =
+                    Some(PathBuf::from(next_arg_value(args, &mut i, "--server-msi")?));
             }
             other => {
                 return Err(format!("unknown update-dev-server option `{other}`"));
@@ -240,12 +267,54 @@ fn dev_asset_format() -> AssetFormat {
     }
 }
 
+fn validate_optional_msi_arg(flag: &str, path: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(p) = path else {
+        return Ok(None);
+    };
+    if !p.is_file() {
+        return Err(format!("{flag} `{}` does not exist", p.display()));
+    }
+    let mut file =
+        File::open(p).map_err(|err| format!("failed opening `{}`: {err}", p.display()))?;
+    let mut header = [0_u8; 8];
+    let mut filled = 0usize;
+    while filled < header.len() {
+        let n = file
+            .read(&mut header[filled..])
+            .map_err(|err| format!("failed reading `{}`: {err}", p.display()))?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    if filled != header.len() || header != MSI_OLE2_MAGIC {
+        return Err(format!(
+            "{flag} `{}` is not a valid Windows Installer (.msi) file (missing OLE2 header)",
+            p.display()
+        ));
+    }
+    Ok(Some(p.to_path_buf()))
+}
+
+#[cfg(test)]
 fn build_server_state(
     port: u16,
     version: &str,
     notes: &str,
     papercraft_bin: Option<&Path>,
     server_bin: Option<&Path>,
+) -> Result<ServerState, String> {
+    build_server_state_with_installers(port, version, notes, papercraft_bin, server_bin, None, None)
+}
+
+fn build_server_state_with_installers(
+    port: u16,
+    version: &str,
+    notes: &str,
+    papercraft_bin: Option<&Path>,
+    server_bin: Option<&Path>,
+    papercraft_msi: Option<&Path>,
+    server_msi: Option<&Path>,
 ) -> Result<ServerState, String> {
     let base_url = format!("http://127.0.0.1:{port}");
     let platform = current_platform_key();
@@ -254,6 +323,7 @@ fn build_server_state(
     let tag = format!("v{clean_version}");
 
     let mut manifest_assets: BTreeMap<String, BTreeMap<String, PlatformAsset>> = BTreeMap::new();
+    let mut installer_assets: BTreeMap<String, BTreeMap<String, PlatformAsset>> = BTreeMap::new();
     let mut served_assets: BTreeMap<String, ServedAsset> = BTreeMap::new();
 
     for (app, maybe_path) in [
@@ -298,6 +368,40 @@ fn build_server_state(
         );
     }
 
+    for (app, maybe_msi) in [
+        (AppId::PaperCraft, papercraft_msi),
+        (AppId::PaperCraftServer, server_msi),
+    ] {
+        let Some(path) = maybe_msi else {
+            continue;
+        };
+        let (sha256, size_bytes) = hash_file_sha256(path)?;
+        let file_name = format!("{}-{platform}-dev.msi", app.manifest_key());
+        let url = format!("{base_url}/assets/{file_name}");
+
+        let mut per_platform = BTreeMap::new();
+        per_platform.insert(
+            platform.clone(),
+            PlatformAsset {
+                file_name: file_name.clone(),
+                url,
+                sha256: sha256.clone(),
+                size_bytes,
+                format: AssetFormat::Msi,
+            },
+        );
+        installer_assets.insert(app.manifest_key().to_string(), per_platform);
+        served_assets.insert(
+            file_name.clone(),
+            ServedAsset {
+                file_name,
+                disk_path: path.to_path_buf(),
+                size_bytes,
+                sha256,
+            },
+        );
+    }
+
     let manifest = ReleaseManifest {
         schema_version: 1,
         version: clean_version.to_string(),
@@ -306,6 +410,7 @@ fn build_server_state(
         published_at: "2026-01-01T00:00:00Z".to_string(),
         notes: notes.to_string(),
         assets: manifest_assets,
+        installer_assets,
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest)
         .map_err(|err| format!("failed serializing dev manifest JSON: {err}"))?;
@@ -467,6 +572,8 @@ fn print_usage_banner(
     version: &str,
     papercraft_bin: Option<&Path>,
     server_bin: Option<&Path>,
+    papercraft_msi: Option<&Path>,
+    server_msi: Option<&Path>,
 ) {
     let manifest_url = format!("http://127.0.0.1:{port}/latest.json");
     println!("==> PaperCraft Local Update Dev Server listening on {manifest_url}");
@@ -476,6 +583,12 @@ fn print_usage_banner(
     }
     if let Some(s) = server_bin {
         println!("    papercraft-server binary: {}", s.display());
+    }
+    if let Some(p) = papercraft_msi {
+        println!("    papercraft MSI installer: {}", p.display());
+    }
+    if let Some(s) = server_msi {
+        println!("    papercraft-server MSI:    {}", s.display());
     }
     println!();
     println!(
@@ -492,6 +605,9 @@ fn print_usage_banner(
         }
         println!("    $env:{ENV_MANIFEST_URL}=\"{manifest_url}\"");
         println!("    $env:{ENV_CURRENT_VERSION}=\"0.1.0\"");
+        if papercraft_msi.is_some() || server_msi.is_some() {
+            println!("    $env:{ENV_INSTALL_CHANNEL}=\"msi\"   # or \"portable\"");
+        }
         println!("    & \"$env:TEMP\\papercraft-update-test\\papercraft.exe\"");
     } else {
         println!("  Shell:");
@@ -560,6 +676,7 @@ mod tests {
             current_version: SemVer::parse("0.1.1").unwrap(),
             manifest_url: format!("http://127.0.0.1:{port}/latest.json"),
             is_custom_feed: true,
+            install_channel: papercraft_updater::InstallChannel::Portable,
         };
         let outcome = check_for_update(&cfg).unwrap();
         let update = match outcome {
@@ -571,6 +688,75 @@ mod tests {
             update.asset.size_bytes,
             b"test-papercraft-payload".len() as u64
         );
+
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn serves_both_portable_and_msi_installer_assets_over_loopback_http() {
+        let tmp = temp_dir("dual_serve");
+        let fake_exe = tmp.0.join("papercraft.exe");
+        let fake_msi = tmp.0.join("papercraft.msi");
+        let bad_msi = tmp.0.join("bad.msi");
+        fs::write(&fake_exe, b"MZ-portable").unwrap();
+        let msi_bytes = [MSI_OLE2_MAGIC.as_slice(), b"msi-payload"].concat();
+        fs::write(&fake_msi, &msi_bytes).unwrap();
+        fs::write(&bad_msi, b"not-an-msi").unwrap();
+
+        assert!(validate_optional_msi_arg("--papercraft-msi", Some(&bad_msi)).is_err());
+        let valid_msi = validate_optional_msi_arg("--papercraft-msi", Some(&fake_msi))
+            .unwrap()
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(
+            build_server_state_with_installers(
+                port,
+                "9.9.9",
+                "Dual channel dev check",
+                Some(&fake_exe),
+                None,
+                Some(&valid_msi),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let state_srv = Arc::clone(&state);
+        let srv = thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                handle_connection(stream, &state_srv);
+            }
+        });
+
+        let portable_cfg = UpdateConfig {
+            app: AppId::PaperCraft,
+            current_version: SemVer::parse("0.1.0").unwrap(),
+            manifest_url: format!("http://127.0.0.1:{port}/latest.json"),
+            is_custom_feed: true,
+            install_channel: papercraft_updater::InstallChannel::Portable,
+        };
+        let portable_upd = match check_for_update(&portable_cfg).unwrap() {
+            CheckOutcome::UpdateAvailable(u) => *u,
+            other => panic!("expected portable UpdateAvailable, got {other:?}"),
+        };
+        assert_eq!(portable_upd.asset.format, dev_asset_format());
+
+        let msi_cfg = UpdateConfig {
+            install_channel: papercraft_updater::InstallChannel::WindowsMsi,
+            ..portable_cfg
+        };
+        let msi_upd = match check_for_update(&msi_cfg).unwrap() {
+            CheckOutcome::UpdateAvailable(u) => *u,
+            other => panic!("expected MSI UpdateAvailable, got {other:?}"),
+        };
+        assert_eq!(msi_upd.asset.format, AssetFormat::Msi);
+        assert_eq!(msi_upd.asset.size_bytes, msi_bytes.len() as u64);
 
         let _ = TcpStream::connect(("127.0.0.1", port));
         let _ = srv.join();

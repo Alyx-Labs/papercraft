@@ -6,7 +6,7 @@ use std::path::Path;
 
 use color_quant::NeuQuant;
 use image::imageops::{self, FilterType};
-use image::{ImageReader, Rgba, RgbaImage};
+use image::{ImageFormat, ImageReader, Rgb, RgbImage, Rgba, RgbaImage};
 
 const PNG_SIZES: [u32; 9] = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
 const PNG_PALETTE_COLORS: usize = 256;
@@ -24,9 +24,14 @@ const APPLE_SIZES: [(u32, &[u8; 4]); 7] = [
 const MAX_SOURCE_DIMENSION: u32 = 8192;
 const MAX_SOURCE_PIXELS: u64 = 16_777_216;
 const MASTER_SIZE: u32 = 1024;
+const MSI_BANNER_WIDTH: u32 = 493;
+const MSI_BANNER_HEIGHT: u32 = 58;
+const MSI_DIALOG_WIDTH: u32 = 493;
+const MSI_DIALOG_HEIGHT: u32 = 312;
 
 pub fn run() -> Result<usize, String> {
-    let branding_dir = crate::workspace_root()?
+    let root = crate::workspace_root()?;
+    let branding_dir = root
         .join("apps")
         .join("papercraft")
         .join("assets")
@@ -57,13 +62,89 @@ pub fn run() -> Result<usize, String> {
     write_asset(&branding_dir.join("papercraft.ico"), &encode_ico(&pngs)?)?;
     write_asset(&branding_dir.join("papercraft.icns"), &encode_icns(&pngs)?)?;
 
+    let wix_assets_dir = root.join("distribution").join("windows").join("assets");
+    fs::create_dir_all(&wix_assets_dir)
+        .map_err(|err| format!("could not create {}: {err}", wix_assets_dir.display()))?;
+    write_asset(
+        &wix_assets_dir.join("banner.bmp"),
+        &encode_bmp_24(&build_msi_banner(&master))?,
+    )?;
+    write_asset(
+        &wix_assets_dir.join("dialog.bmp"),
+        &encode_bmp_24(&build_msi_dialog(&master))?,
+    )?;
+
     println!(
         "source: {} ({} × {} px)",
         source_path.display(),
         source_width,
         source_height
     );
-    Ok(pngs.len() + 3)
+    Ok(pngs.len() + 5)
+}
+
+fn composite_logo_on_rgb(canvas: &mut RgbImage, logo: &RgbaImage, dst_x: u32, dst_y: u32) {
+    let cw = canvas.width();
+    let ch = canvas.height();
+    for y in 0..logo.height() {
+        let py = dst_y.saturating_add(y);
+        if py >= ch {
+            break;
+        }
+        for x in 0..logo.width() {
+            let px = dst_x.saturating_add(x);
+            if px >= cw {
+                break;
+            }
+            let src = logo.get_pixel(x, y).0;
+            let alpha = f32::from(src[3]) / 255.0;
+            let inv = 1.0 - alpha;
+            let bg = canvas.get_pixel(px, py).0;
+            let r = (f32::from(src[0]) * alpha + f32::from(bg[0]) * inv)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g = (f32::from(src[1]) * alpha + f32::from(bg[1]) * inv)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (f32::from(src[2]) * alpha + f32::from(bg[2]) * inv)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            canvas.put_pixel(px, py, Rgb([r, g, b]));
+        }
+    }
+}
+
+fn build_msi_banner(master: &RgbaImage) -> RgbImage {
+    let mut canvas =
+        RgbImage::from_pixel(MSI_BANNER_WIDTH, MSI_BANNER_HEIGHT, Rgb([0xF8, 0xFA, 0xFC]));
+    for x in 0..MSI_BANNER_WIDTH {
+        canvas.put_pixel(x, MSI_BANNER_HEIGHT - 1, Rgb([0xE2, 0xE8, 0xF0]));
+    }
+    let logo = resize_square(master, 40);
+    composite_logo_on_rgb(&mut canvas, &logo, 442, 9);
+    canvas
+}
+
+fn build_msi_dialog(master: &RgbaImage) -> RgbImage {
+    let mut canvas =
+        RgbImage::from_pixel(MSI_DIALOG_WIDTH, MSI_DIALOG_HEIGHT, Rgb([0xFF, 0xFF, 0xFF]));
+    for y in 0..MSI_DIALOG_HEIGHT {
+        for x in 0..164 {
+            canvas.put_pixel(x, y, Rgb([0x13, 0x22, 0x38]));
+        }
+        canvas.put_pixel(164, y, Rgb([0xE2, 0xE8, 0xF0]));
+    }
+    let logo = resize_square(master, 96);
+    composite_logo_on_rgb(&mut canvas, &logo, 34, 44);
+    canvas
+}
+
+fn encode_bmp_24(image: &RgbImage) -> Result<Vec<u8>, String> {
+    let mut out = Cursor::new(Vec::new());
+    image
+        .write_to(&mut out, ImageFormat::Bmp)
+        .map_err(|err| format!("could not encode 24-bit BMP asset: {err}"))?;
+    Ok(out.into_inner())
 }
 
 fn image_dimensions(path: &Path) -> Result<(u32, u32), String> {

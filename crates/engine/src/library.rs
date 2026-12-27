@@ -325,26 +325,64 @@ impl LibraryState {
     }
 }
 
-/// Returns the default PaperCraft library directory, falling back to an OS-standard writable
-/// user-data location when the portable directory beside a system-installed binary is read-only.
-///
-/// - Standalone executables (Windows `.exe`, raw Unix binary): `<exe_dir>/library` (or OS user data fallback if fresh & read-only)
-/// - Linux AppImage (`APPIMAGE` env var set): `<appimage_dir>/library` (or XDG user data fallback if read-only)
-/// - macOS `.app` bundle (`*.app/Contents/MacOS/*`): `~/Library/Application Support/PaperCraft/library`
-pub fn default_library_dir() -> Option<PathBuf> {
-    let exe_path = std::env::current_exe().ok()?;
-    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+pub const ENV_LIBRARY_DIR: &str = "PAPERCRAFT_LIBRARY_DIR";
+pub const MSI_INSTALL_MARKER_FILE: &str = ".papercraft-installed";
+pub const PORTABLE_MARKER_FILE: &str = "portable.txt";
+const MAX_INSTALL_MARKER_BYTES: u64 = 4096;
+
+/// Returns the OS-standard per-user PaperCraft library directory without inspecting the executable folder.
+#[must_use]
+pub fn os_user_library_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let fallback = os_fallback_library_dir_from_env(
+    os_fallback_library_dir_from_env(
         std::env::consts::OS,
         local_app_data.as_deref(),
         app_data.as_deref(),
         xdg_data_home.as_deref(),
         home.as_deref(),
-    );
+    )
+}
+
+/// Resolves the library directory honoring `PAPERCRAFT_LIBRARY_DIR`, preferring the OS-standard
+/// per-user directory when `prefer_os_user_dir` is `true` (such as MSI-installed builds).
+#[must_use]
+pub fn default_library_dir_for_mode(prefer_os_user_dir: bool) -> Option<PathBuf> {
+    if let Some(override_dir) = std::env::var_os(ENV_LIBRARY_DIR) {
+        let trimmed = override_dir.to_string_lossy();
+        let clean = trimmed.trim();
+        if !clean.is_empty() {
+            return Some(PathBuf::from(clean));
+        }
+    }
+    if prefer_os_user_dir {
+        return os_user_library_dir().or_else(default_library_dir);
+    }
+    default_library_dir()
+}
+
+/// Returns the default PaperCraft library directory, falling back to an OS-standard writable
+/// user-data location when installed via MSI or when the portable directory beside a system-installed
+/// binary is read-only.
+///
+/// - Explicit `PAPERCRAFT_LIBRARY_DIR` env var override when set
+/// - Standalone executables (Windows `.exe`, raw Unix binary): `<exe_dir>/library` (unless MSI-installed or fresh & read-only)
+/// - Linux AppImage (`APPIMAGE` env var set): `<appimage_dir>/library` (or XDG user data fallback if read-only)
+/// - macOS `.app` bundle (`*.app/Contents/MacOS/*`): `~/Library/Application Support/PaperCraft/library`
+pub fn default_library_dir() -> Option<PathBuf> {
+    if let Some(override_dir) = std::env::var_os(ENV_LIBRARY_DIR) {
+        let trimmed = override_dir.to_string_lossy();
+        let clean = trimmed.trim();
+        if !clean.is_empty() {
+            return Some(PathBuf::from(clean));
+        }
+    }
+    let exe_path = std::env::current_exe().ok()?;
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let fallback = os_user_library_dir();
     resolve_library_dir_with_fallback(
         &exe_path,
         appimage.as_deref(),
@@ -352,6 +390,40 @@ pub fn default_library_dir() -> Option<PathBuf> {
         fallback.as_deref(),
         probe_dir_writable,
     )
+}
+
+fn has_msi_install_marker_in_exe_dir(exe_path: &Path) -> bool {
+    let Some(exe_dir) = exe_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return false;
+    };
+    if exe_dir.join(PORTABLE_MARKER_FILE).is_file() {
+        return false;
+    }
+    let marker = exe_dir.join(MSI_INSTALL_MARKER_FILE);
+    let Ok(meta) = fs::metadata(&marker) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_INSTALL_MARKER_BYTES {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(&marker) else {
+        return false;
+    };
+    let mut is_msi = false;
+    let mut marker_app: Option<&str> = None;
+    for raw_line in text.lines() {
+        let Some((key, val)) = raw_line.trim().split_once('=') else {
+            continue;
+        };
+        let k = key.trim();
+        let v = val.trim();
+        if k.eq_ignore_ascii_case("install_kind") && v.eq_ignore_ascii_case("msi") {
+            is_msi = true;
+        } else if k.eq_ignore_ascii_case("app") {
+            marker_app = Some(v);
+        }
+    }
+    is_msi && marker_app.is_none_or(|val| val.eq_ignore_ascii_case("papercraft"))
 }
 
 fn non_empty_path(p: Option<&Path>) -> Option<&Path> {
@@ -463,6 +535,15 @@ where
     F: Fn(&Path) -> bool,
 {
     let primary = resolve_library_dir(exe_path, appimage, home)?;
+    let has_portable = exe_path
+        .parent()
+        .is_some_and(|dir| dir.join(PORTABLE_MARKER_FILE).is_file());
+    if !has_portable
+        && has_msi_install_marker_in_exe_dir(exe_path)
+        && let Some(fb) = fallback.filter(|p| !p.as_os_str().is_empty())
+    {
+        return Some(fb.to_path_buf());
+    }
     if has_existing_library_data(&primary) {
         return Some(primary);
     }
@@ -3736,6 +3817,39 @@ mod tests {
                 false
             });
         assert_eq!(resolved_existing, Some(primary));
+    }
+
+    #[test]
+    fn resolve_library_dir_routes_msi_marker_to_os_dir_unless_portable_override_exists() {
+        let guard = temp_lib_dir("msi_marker");
+        let exe_dir = guard.0.join("ProgramsPaperCraft");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let exe_path = exe_dir.join("papercraft.exe");
+        let os_user_dir = guard.0.join("LocalAppDataPaperCraft").join("library");
+
+        // Plain portable exe without markers uses <exe_dir>/library.
+        assert_eq!(
+            resolve_library_dir_with_fallback(&exe_path, None, None, Some(&os_user_dir), |_| true),
+            Some(exe_dir.join("library"))
+        );
+
+        // .papercraft-installed redirects to OS user data dir even when exe_dir is writable.
+        std::fs::write(
+            exe_dir.join(MSI_INSTALL_MARKER_FILE),
+            "install_kind=msi\napp=papercraft\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_library_dir_with_fallback(&exe_path, None, None, Some(&os_user_dir), |_| true),
+            Some(os_user_dir.clone())
+        );
+
+        // portable.txt overrides .papercraft-installed and restores <exe_dir>/library.
+        std::fs::write(exe_dir.join(PORTABLE_MARKER_FILE), b"").unwrap();
+        assert_eq!(
+            resolve_library_dir_with_fallback(&exe_path, None, None, Some(&os_user_dir), |_| true),
+            Some(exe_dir.join("library"))
+        );
     }
 
     #[test]

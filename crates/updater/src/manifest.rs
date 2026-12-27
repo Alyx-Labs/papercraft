@@ -18,6 +18,41 @@ pub const OFFICIAL_DOWNLOAD_PREFIX: &str =
 
 pub const ENV_MANIFEST_URL: &str = "PAPERCRAFT_UPDATE_MANIFEST_URL";
 pub const ENV_CURRENT_VERSION: &str = "PAPERCRAFT_UPDATE_CURRENT_VERSION";
+pub const ENV_INSTALL_CHANNEL: &str = "PAPERCRAFT_UPDATE_CHANNEL";
+pub const MSI_INSTALL_MARKER_FILE: &str = ".papercraft-installed";
+pub const PORTABLE_MARKER_FILE: &str = "portable.txt";
+
+/// Distribution channel of the currently running PaperCraft installation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstallChannel {
+    #[default]
+    Portable,
+    WindowsMsi,
+}
+
+impl InstallChannel {
+    #[must_use]
+    pub const fn is_windows_msi(self) -> bool {
+        matches!(self, Self::WindowsMsi)
+    }
+
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Portable => "Portable",
+            Self::WindowsMsi => "Installed",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_override(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "portable" | "exe" => Some(Self::Portable),
+            "msi" | "installed" => Some(Self::WindowsMsi),
+            _ => None,
+        }
+    }
+}
 
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
@@ -92,6 +127,24 @@ impl AppId {
             Self::PaperCraftServer => "Self-Hosted Sync Server",
         }
     }
+
+    /// Explicit Windows AppUserModelID for taskbar grouping and shortcut matching.
+    #[must_use]
+    pub const fn windows_app_user_model_id(self) -> &'static str {
+        match self {
+            Self::PaperCraft => "AlyxLabs.PaperCraft",
+            Self::PaperCraftServer => "AlyxLabs.PaperCraftServer",
+        }
+    }
+
+    /// Per-user/per-machine Windows registry key written by the MSI installer.
+    #[must_use]
+    pub const fn windows_registry_key(self) -> &'static str {
+        match self {
+            Self::PaperCraft => r"Software\Alyx Labs\PaperCraft",
+            Self::PaperCraftServer => r"Software\Alyx Labs\PaperCraft Server",
+        }
+    }
 }
 
 /// Packaging format of a downloadable release artifact.
@@ -105,6 +158,10 @@ pub enum AssetFormat {
     Binary,
     #[serde(rename = "macos-app-tar-gz")]
     MacOsAppTarGz,
+    #[serde(rename = "msi")]
+    Msi,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Per-platform downloadable binary entry inside [`ReleaseManifest`].
@@ -133,6 +190,8 @@ pub struct ReleaseManifest {
     pub notes: String,
     #[serde(default)]
     pub assets: BTreeMap<String, BTreeMap<String, PlatformAsset>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installer_assets: BTreeMap<String, BTreeMap<String, PlatformAsset>>,
 }
 
 /// Returns the platform key used inside `ReleaseManifest.assets.<app>.<platform>`.
@@ -166,6 +225,25 @@ fn platform_label_for(os: &str, arch: &str) -> String {
         ("macos", "aarch64") => "macOS (Apple Silicon)".to_string(),
         ("macos", "x86_64") => "macOS (Intel)".to_string(),
         (other_os, other_arch) => format!("{other_os} ({other_arch})"),
+    }
+}
+
+/// Returns a human-readable label describing the host OS, CPU architecture, and install channel.
+#[must_use]
+pub fn platform_label_with_channel(channel: InstallChannel) -> String {
+    platform_label_with_channel_for(std::env::consts::OS, std::env::consts::ARCH, channel)
+}
+
+#[must_use]
+fn platform_label_with_channel_for(os: &str, arch: &str, channel: InstallChannel) -> String {
+    match (os, arch, channel) {
+        ("windows", "x86_64", InstallChannel::WindowsMsi) => {
+            "Windows (x86_64 · Installed)".to_string()
+        }
+        ("windows", "x86_64", InstallChannel::Portable) => {
+            "Windows (x86_64 · Portable)".to_string()
+        }
+        _ => platform_label_for(os, arch),
     }
 }
 
@@ -457,5 +535,121 @@ mod tests {
         assert_eq!(mac_intel.file_name, "papercraft-macos-x86_64.tar.gz");
         assert_eq!(mac_intel.format, AssetFormat::MacOsAppTarGz);
         assert_eq!(mac_intel.size_bytes, 654_321);
+    }
+
+    #[test]
+    fn release_manifest_with_installer_assets_is_backwards_compatible_with_v016_clients() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        enum LegacyV016AssetFormat {
+            #[serde(rename = "exe")]
+            Exe,
+            #[serde(rename = "appimage")]
+            AppImage,
+            #[serde(rename = "binary")]
+            Binary,
+            #[serde(rename = "macos-app-tar-gz")]
+            MacOsAppTarGz,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct LegacyV016PlatformAsset {
+            #[allow(dead_code)]
+            file_name: String,
+            #[allow(dead_code)]
+            url: String,
+            #[allow(dead_code)]
+            sha256: String,
+            #[serde(default)]
+            #[allow(dead_code)]
+            size_bytes: u64,
+            format: LegacyV016AssetFormat,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct LegacyV016ReleaseManifest {
+            schema_version: u32,
+            version: String,
+            #[serde(default)]
+            assets: BTreeMap<String, BTreeMap<String, LegacyV016PlatformAsset>>,
+        }
+
+        let json_str = r#"{
+            "schema_version": 1,
+            "version": "0.17.0",
+            "tag": "v0.17.0",
+            "assets": {
+                "papercraft": {
+                    "windows-x86_64": {
+                        "file_name": "papercraft-windows-x86_64-portable.exe",
+                        "url": "https://github.com/Alyx-Labs/papercraft/releases/download/v0.17.0/papercraft-windows-x86_64-portable.exe",
+                        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                        "size_bytes": 123456,
+                        "format": "exe"
+                    }
+                }
+            },
+            "installer_assets": {
+                "papercraft": {
+                    "windows-x86_64": {
+                        "file_name": "papercraft-windows-x86_64.msi",
+                        "url": "https://github.com/Alyx-Labs/papercraft/releases/download/v0.17.0/papercraft-windows-x86_64.msi",
+                        "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                        "size_bytes": 234567,
+                        "format": "msi"
+                    }
+                }
+            }
+        }"#;
+
+        let legacy: LegacyV016ReleaseManifest = serde_json::from_str(json_str).unwrap();
+        assert_eq!(legacy.schema_version, 1);
+        assert_eq!(legacy.version, "0.17.0");
+        assert_eq!(
+            legacy.assets["papercraft"]["windows-x86_64"].format,
+            LegacyV016AssetFormat::Exe
+        );
+
+        let modern: ReleaseManifest = serde_json::from_str(json_str).unwrap();
+        assert_eq!(
+            modern.assets["papercraft"]["windows-x86_64"].format,
+            AssetFormat::Exe
+        );
+        assert_eq!(
+            modern.installer_assets["papercraft"]["windows-x86_64"].format,
+            AssetFormat::Msi
+        );
+        assert_eq!(
+            modern.installer_assets["papercraft"]["windows-x86_64"].file_name,
+            "papercraft-windows-x86_64.msi"
+        );
+
+        let unknown_fmt: AssetFormat = serde_json::from_str("\"future-pkg\"").unwrap();
+        assert_eq!(unknown_fmt, AssetFormat::Unknown);
+
+        assert_eq!(
+            platform_label_with_channel_for("windows", "x86_64", InstallChannel::WindowsMsi),
+            "Windows (x86_64 · Installed)"
+        );
+        assert_eq!(
+            platform_label_with_channel_for("windows", "x86_64", InstallChannel::Portable),
+            "Windows (x86_64 · Portable)"
+        );
+        assert_eq!(
+            platform_label_with_channel_for("linux", "x86_64", InstallChannel::Portable),
+            "Linux AppImage (x86_64)"
+        );
+        assert_eq!(
+            InstallChannel::parse_override("msi"),
+            Some(InstallChannel::WindowsMsi)
+        );
+        assert_eq!(
+            InstallChannel::parse_override("installed"),
+            Some(InstallChannel::WindowsMsi)
+        );
+        assert_eq!(
+            InstallChannel::parse_override("portable"),
+            Some(InstallChannel::Portable)
+        );
+        assert_eq!(InstallChannel::parse_override("invalid"), None);
     }
 }

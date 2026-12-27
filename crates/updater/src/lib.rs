@@ -29,8 +29,9 @@ use std::fmt;
 
 pub use manifest::{
     AppId, AssetFormat, DEFAULT_MANIFEST_URL, DEFAULT_RELEASES_PAGE_URL, ENV_CURRENT_VERSION,
-    ENV_MANIFEST_URL, MAX_ASSET_BYTES, MAX_MANIFEST_BYTES, PUBLISHER_NAME, PlatformAsset,
-    ReleaseManifest, current_platform_key, current_platform_label, format_bytes,
+    ENV_INSTALL_CHANNEL, ENV_MANIFEST_URL, InstallChannel, MAX_ASSET_BYTES, MAX_MANIFEST_BYTES,
+    MSI_INSTALL_MARKER_FILE, PORTABLE_MARKER_FILE, PUBLISHER_NAME, PlatformAsset, ReleaseManifest,
+    current_platform_key, current_platform_label, format_bytes, platform_label_with_channel,
 };
 pub use version::SemVer;
 
@@ -46,15 +47,16 @@ pub use client::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use install::{
-    CleanupReport, InstallCapability, StagedUpdate, UPDATE_RELAUNCH_ARG,
-    apply_staged_update_and_relaunch, apply_staged_update_and_relaunch_with_hooks,
-    apply_staged_update_and_relaunch_with_shortcut, cleanup_stale_files,
-    cleanup_stale_files_with_report, probe_install_capability,
+    CleanupReport, InstallCapability, MSI_LAUNCH_AFTER_UPDATE_PROP, MSI_OLE2_MAGIC, StagedUpdate,
+    UPDATE_RELAUNCH_ARG, apply_staged_update_and_relaunch,
+    apply_staged_update_and_relaunch_with_hooks, apply_staged_update_and_relaunch_with_shortcut,
+    cleanup_stale_files, cleanup_stale_files_with_report, detect_install_channel, is_msi_installed,
+    probe_install_capability, probe_install_capability_with_channel,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use shortcut::{
-    ShortcutOutcome, shortcut_architecture_hint, sync_desktop_shortcut,
-    sync_desktop_shortcut_for_target,
+    ShortcutOutcome, shortcut_architecture_hint, shortcut_architecture_hint_for,
+    sync_desktop_shortcut, sync_desktop_shortcut_for_target,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker::{UpdateStatus, UpdateWorker};

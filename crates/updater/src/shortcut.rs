@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::install::macos_app_bundle_root;
-use crate::manifest::AppId;
+use crate::manifest::{AppId, InstallChannel};
 
 #[cfg(target_os = "linux")]
 const MAX_USER_DIRS_BYTES: u64 = 64 * 1024;
@@ -21,16 +21,31 @@ const APP_ICON_PNG: &[u8] =
 /// Returns a concise, plain-English description of how PaperCraft creates Desktop shortcuts on the current OS.
 #[must_use]
 pub const fn shortcut_architecture_hint() -> &'static str {
+    shortcut_architecture_hint_for(InstallChannel::Portable)
+}
+
+/// Returns a plain-English description of Desktop shortcut handling for the given install channel.
+#[must_use]
+pub const fn shortcut_architecture_hint_for(channel: InstallChannel) -> &'static str {
     #[cfg(target_os = "windows")]
     {
-        "Creates a Windows shortcut (.lnk) on your Desktop pointing to this app's current folder."
+        match channel {
+            InstallChannel::WindowsMsi => {
+                "Creates or removes a Windows shortcut (.lnk) on your Desktop pointing to your installed app."
+            }
+            InstallChannel::Portable => {
+                "Creates a Windows shortcut (.lnk) on your Desktop pointing to this app's current folder."
+            }
+        }
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = channel;
         "Creates a Desktop link to this app bundle so you can open it directly from your Desktop."
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        let _ = channel;
         "Creates a desktop launcher (.desktop) on your Desktop pointing to this AppImage or binary."
     }
 }

@@ -139,7 +139,8 @@ Pre-built binaries are published on [GitHub Releases (`v0.16.2-beta`)](https://g
       <h3>📓 PaperCraft App (Desktop)</h3>
       <p>The notebook &amp; handwriting workspace. Works <b>100% offline</b> with local accounts out of the box.</p>
       <ul>
-        <li><b>Windows</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-windows-x86_64-portable.exe"><code>papercraft-windows-x86_64-portable.exe</code></a> <sub>(portable <code>.exe</code>)</sub></li>
+        <li><b>Windows Installer</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-windows-x86_64.msi"><code>papercraft-windows-x86_64.msi</code></a> <sub>(recommended · Start Menu, file associations, Apps &amp; Features)</sub></li>
+        <li><b>Windows Portable</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-windows-x86_64-portable.exe"><code>papercraft-windows-x86_64-portable.exe</code></a> <sub>(standalone portable <code>.exe</code>)</sub></li>
         <li><b>Linux</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-linux-x86_64.AppImage"><code>papercraft-linux-x86_64.AppImage</code></a> <sub>(<code>chmod +x</code> before running)</sub></li>
         <li><b>macOS</b> (<code>arm64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-macos-arm64.dmg"><code>papercraft-macos-arm64.dmg</code></a> <sub>(Apple Silicon · experimental)</sub></li>
         <li><b>macOS</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-macos-x86_64.dmg"><code>papercraft-macos-x86_64.dmg</code></a> <sub>(Intel · experimental)</sub></li>
@@ -149,7 +150,8 @@ Pre-built binaries are published on [GitHub Releases (`v0.16.2-beta`)](https://g
       <h3>☁️ PaperCraft Server (System Tray — Optional)</h3>
       <p>Optional self-hosted sync server &amp; account manager that sits in your tray (LAN or private mesh VPN).</p>
       <ul>
-        <li><b>Windows</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-windows-x86_64-portable.exe"><code>papercraft-server-windows-x86_64-portable.exe</code></a> <sub>(portable <code>.exe</code>)</sub></li>
+        <li><b>Windows Installer</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-windows-x86_64.msi"><code>papercraft-server-windows-x86_64.msi</code></a> <sub>(recommended · Start Menu, Apps &amp; Features)</sub></li>
+        <li><b>Windows Portable</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-windows-x86_64-portable.exe"><code>papercraft-server-windows-x86_64-portable.exe</code></a> <sub>(standalone portable <code>.exe</code>)</sub></li>
         <li><b>Linux</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-linux-x86_64.AppImage"><code>papercraft-server-linux-x86_64.AppImage</code></a> <sub>(<code>chmod +x</code> before running)</sub></li>
         <li><b>macOS</b> (<code>arm64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-macos-arm64.dmg"><code>papercraft-server-macos-arm64.dmg</code></a> <sub>(Apple Silicon · experimental)</sub></li>
         <li><b>macOS</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-macos-x86_64.dmg"><code>papercraft-server-macos-x86_64.dmg</code></a> <sub>(Intel · experimental)</sub></li>
@@ -159,12 +161,11 @@ Pre-built binaries are published on [GitHub Releases (`v0.16.2-beta`)](https://g
 </table>
 
 > [!IMPORTANT]
-> **Portable setup & where to place the files (`papercraft` and `papercraft-server`):**
+> **Windows Installer (`.msi`) vs. Portable setup:**
 >
-> Both **PaperCraft App** and **PaperCraft Server** ship as self-contained portable applications with no separate installer. Before launching them for the first time, **move each executable (`.exe` / `.AppImage`) or `.app` bundle into the permanent, writable folder where you want to keep and run it** (for example `C:\Users\<you>\Apps\PaperCraft\` on Windows, `~/Applications/PaperCraft/` on Linux, or `/Applications` on macOS — avoid running from a temporary `Downloads` folder or read-only system directories like `C:\Program Files`):
->
-> - **Portable data & updates live right next to the executable:** On Windows and Linux, the Desktop app creates `library/` and the Server creates `server_control_config.json` and `server-data/` beside the executable (and on all platforms, in-app updates replace that file in place).
-> - **Automatic Desktop shortcut:** Both apps have a **Create Desktop shortcut automatically** switch enabled by default (**Settings -> System -> App Updates** in the Desktop app, and **App Updates** in `papercraft-server`). It creates a native launcher (`PaperCraft.lnk` / `PaperCraft Server.lnk` on Windows, a `.desktop` launcher + icon in `XDG_DESKTOP_DIR` on Linux, or a `.app` link on macOS) pointing to that permanent folder, and **automatically refreshes the shortcut whenever the app updates** so you never have to search for the executable.
+> - **Windows Installer (`.msi`, recommended):** Installs per-user into `%LOCALAPPDATA%\Programs\PaperCraft\` (and `PaperCraft Server\`) with no administrator prompt, registers Start Menu &amp; optional Desktop shortcuts, adds Apps &amp; Features uninstall support, associates `.pcraft` / `.pcraftpkg` / `.pcraftstickers` (plus **Open With** for `.pdf`), stores your notebooks safely under `%LOCALAPPDATA%\PaperCraft\library\`, and updates cleanly via the `.msi` channel.
+> - **Portable builds (`.exe` / `.AppImage` / `.app`):** Before launching a portable build for the first time, **move each executable into the permanent, writable folder where you want to keep and run it** (for example `C:\Users\<you>\Apps\PaperCraft\` on Windows, `~/Applications/PaperCraft/` on Linux, or `/Applications` on macOS — avoid running from `Downloads` or read-only system directories). Portable data (`library/`, `server_control_config.json`, `server-data/`) and in-place self-updates stay right next to the executable.
+> - **Automatic Desktop shortcut:** In portable mode, both apps enable **Create Desktop shortcut automatically** by default (**Settings -> System -> App Updates** in the Desktop app, and **App Updates** in `papercraft-server`) and refresh it automatically after updates. In Windows Installer (`.msi`) mode, the installer owns the optional Desktop shortcut.
 
 <details>
 <summary><b>WebAssembly bundle, SHA-256 checksums, headless CLI server, and platform notes</b></summary>

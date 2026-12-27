@@ -384,6 +384,32 @@ unsafe extern "system" {
         lp_overlapped: *mut std::ffi::c_void,
     ) -> i32;
     fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    fn ReadFile(
+        h_file: *mut std::ffi::c_void,
+        lp_buffer: *mut u8,
+        n_number_of_bytes_to_read: u32,
+        lp_number_of_bytes_read: *mut u32,
+        lp_overlapped: *mut std::ffi::c_void,
+    ) -> i32;
+    fn FlushFileBuffers(h_file: *mut std::ffi::c_void) -> i32;
+    fn GetLastError() -> u32;
+    #[allow(clippy::too_many_arguments)]
+    fn CreateNamedPipeW(
+        lp_name: *const u16,
+        dw_open_mode: u32,
+        dw_pipe_mode: u32,
+        n_max_instances: u32,
+        n_out_buffer_size: u32,
+        n_in_buffer_size: u32,
+        n_default_time_out: u32,
+        lp_security_attributes: *const std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+    fn ConnectNamedPipe(
+        h_named_pipe: *mut std::ffi::c_void,
+        lp_overlapped: *mut std::ffi::c_void,
+    ) -> i32;
+    fn DisconnectNamedPipe(h_named_pipe: *mut std::ffi::c_void) -> i32;
+    fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
     fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
     fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
@@ -411,6 +437,7 @@ unsafe extern "system" {
         h_token: *mut std::ffi::c_void,
         ppsz_path: *mut *mut u16,
     ) -> i32;
+    fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
 }
 
 #[link(name = "ole32")]
@@ -517,6 +544,25 @@ const SIGDN_FILESYSPATH: i32 = -2_147_123_200; // 0x80058000
 
 const HKEY_CURRENT_USER: *mut std::ffi::c_void =
     std::ptr::without_provenance_mut((0x8000_0001_u32 as i32 as isize) as usize);
+const HKEY_LOCAL_MACHINE: *mut std::ffi::c_void =
+    std::ptr::without_provenance_mut((0x8000_0002_u32 as i32 as isize) as usize);
+const INVALID_HANDLE_VALUE: *mut std::ffi::c_void = std::ptr::without_provenance_mut(usize::MAX);
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const OPEN_EXISTING: u32 = 3;
+const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+const PIPE_TYPE_MESSAGE: u32 = 0x0000_0004;
+const PIPE_READMODE_MESSAGE: u32 = 0x0000_0002;
+const PIPE_WAIT: u32 = 0x0000_0000;
+const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+const ERROR_PIPE_BUSY: u32 = 231;
+const ERROR_PIPE_CONNECTED: u32 = 535;
+const MAX_AUMID_CHARS: usize = 128;
+const MAX_IPC_KEY_CHARS: usize = 64;
+const MAX_IPC_PAYLOAD_BYTES: usize = 64 * 1024;
+const MAX_IPC_PATHS: usize = 64;
+const IPC_ACK_BYTES: &[u8] = b"OK";
 const ERROR_SUCCESS: i32 = 0;
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const REG_OPTION_NON_VOLATILE: u32 = 0;
@@ -1609,28 +1655,36 @@ pub fn delete_hkcu_reg_value(subkey: &str, value_name: &str) -> Result<bool, Str
 
 /// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from `HKEY_CURRENT_USER\<subkey>`, returning `Ok(None)` if absent.
 pub fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Result<Option<String>, String> {
+    read_reg_sz(HKEY_CURRENT_USER, "HKCU", subkey, value_name)
+}
+
+/// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from `HKEY_LOCAL_MACHINE\<subkey>`, returning `Ok(None)` if absent.
+pub fn read_hklm_reg_sz(subkey: &str, value_name: &str) -> Result<Option<String>, String> {
+    read_reg_sz(HKEY_LOCAL_MACHINE, "HKLM", subkey, value_name)
+}
+
+fn read_reg_sz(
+    root: *mut std::ffi::c_void,
+    root_label: &str,
+    subkey: &str,
+    value_name: &str,
+) -> Result<Option<String>, String> {
     validate_reg_text(subkey, "subkey", false)?;
     validate_reg_text(value_name, "value name", false)?;
 
     let subkey_wide = str_to_wide_null(subkey);
     let name_wide = str_to_wide_null(value_name);
     let mut raw_key: *mut std::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: `HKEY_CURRENT_USER` is a valid root key and `subkey_wide` is NUL-terminated UTF-16.
-    let open_status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            subkey_wide.as_ptr(),
-            0,
-            KEY_QUERY_VALUE,
-            &mut raw_key,
-        )
-    };
+    // SAFETY: `root` is a valid predefined hive key (`HKEY_CURRENT_USER` or `HKEY_LOCAL_MACHINE`)
+    // and `subkey_wide` is NUL-terminated UTF-16.
+    let open_status =
+        unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, KEY_QUERY_VALUE, &mut raw_key) };
     if open_status == ERROR_FILE_NOT_FOUND {
         return Ok(None);
     }
     if open_status != ERROR_SUCCESS || raw_key.is_null() {
         return Err(format!(
-            "Could not open HKCU\\{subkey} (Win32 error {open_status})."
+            "Could not open {root_label}\\{subkey} (Win32 error {open_status})."
         ));
     }
     let _guard = RegKeyGuard(raw_key);
@@ -1653,12 +1707,12 @@ pub fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Result<Option<String>
     }
     if probe_status != ERROR_SUCCESS {
         return Err(format!(
-            "Could not query registry value `{value_name}` under HKCU\\{subkey} (Win32 error {probe_status})."
+            "Could not query registry value `{value_name}` under {root_label}\\{subkey} (Win32 error {probe_status})."
         ));
     }
     if reg_type != REG_SZ && reg_type != REG_EXPAND_SZ {
         return Err(format!(
-            "Registry value `{value_name}` under HKCU\\{subkey} has unsupported type {reg_type}."
+            "Registry value `{value_name}` under {root_label}\\{subkey} has unsupported type {reg_type}."
         ));
     }
     if byte_len == 0 {
@@ -1666,7 +1720,7 @@ pub fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Result<Option<String>
     }
     if (byte_len as usize) > MAX_REG_STRING_BYTES {
         return Err(format!(
-            "Registry value `{value_name}` under HKCU\\{subkey} exceeds maximum size ({MAX_REG_STRING_BYTES} bytes)."
+            "Registry value `{value_name}` under {root_label}\\{subkey} exceeds maximum size ({MAX_REG_STRING_BYTES} bytes)."
         ));
     }
 
@@ -1688,12 +1742,12 @@ pub fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Result<Option<String>
     }
     if read_status != ERROR_SUCCESS {
         return Err(format!(
-            "Could not read registry value `{value_name}` under HKCU\\{subkey} (Win32 error {read_status})."
+            "Could not read registry value `{value_name}` under {root_label}\\{subkey} (Win32 error {read_status})."
         ));
     }
     if reg_type != REG_SZ && reg_type != REG_EXPAND_SZ {
         return Err(format!(
-            "Registry value `{value_name}` under HKCU\\{subkey} changed to unsupported type {reg_type}."
+            "Registry value `{value_name}` under {root_label}\\{subkey} changed to unsupported type {reg_type}."
         ));
     }
 
@@ -1708,6 +1762,286 @@ pub fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Result<Option<String>
         units.push(unit);
     }
     Ok(Some(String::from_utf16_lossy(&units)))
+}
+
+/// Assigns the process's explicit Windows AppUserModelID for taskbar grouping and shortcut matching.
+pub fn set_app_user_model_id(aumid: &str) -> Result<(), String> {
+    if aumid.is_empty()
+        || aumid.chars().count() > MAX_AUMID_CHARS
+        || aumid.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(
+            "AppUserModelID is empty, too long, or contains invalid characters.".to_string(),
+        );
+    }
+    let wide = str_to_wide_null(aumid);
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 string living for the duration of the call.
+    let hr = unsafe { SetCurrentProcessExplicitAppUserModelID(wide.as_ptr()) };
+    if hr < 0 {
+        return Err(format!(
+            "SetCurrentProcessExplicitAppUserModelID failed (HRESULT 0x{hr:08x})."
+        ));
+    }
+    Ok(())
+}
+
+struct WinHandleGuard(*mut std::ffi::c_void);
+
+// SAFETY: A Win32 kernel pipe handle has no thread affinity for read/write/connect/close operations
+// when exclusively owned by a single thread at a time.
+unsafe impl Send for WinHandleGuard {}
+
+impl Drop for WinHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `self.0` is a valid owned Win32 kernel handle.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn build_open_file_pipe_name(instance_key: &str) -> Result<String, String> {
+    let valid = !instance_key.is_empty()
+        && instance_key.len() <= MAX_IPC_KEY_CHARS
+        && instance_key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !valid {
+        return Err("Invalid single-instance pipe key.".to_string());
+    }
+    Ok(format!(r"\\.\pipe\PaperCraft-OpenFile-{instance_key}"))
+}
+
+fn encode_ipc_paths(paths: &[PathBuf]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut count = 0usize;
+    for path in paths {
+        if count >= MAX_IPC_PATHS {
+            break;
+        }
+        let text = path.to_string_lossy();
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
+            continue;
+        }
+        let needed = trimmed.len().saturating_add(usize::from(!out.is_empty()));
+        if out.len().saturating_add(needed) > MAX_IPC_PAYLOAD_BYTES {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(trimmed.as_bytes());
+        count += 1;
+    }
+    out
+}
+
+fn decode_ipc_paths(payload: &[u8]) -> Vec<PathBuf> {
+    let Ok(text) = std::str::from_utf8(payload) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.contains('\0'))
+        .take(MAX_IPC_PATHS)
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn open_pipe_client(pipe_name_wide: &[u16]) -> Option<WinHandleGuard> {
+    for attempt in 0..2 {
+        // SAFETY: `pipe_name_wide` is NUL-terminated UTF-16 and all optional pointers are null.
+        let handle = unsafe {
+            CreateFileW(
+                pipe_name_wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            return Some(WinHandleGuard(handle));
+        }
+        // SAFETY: `GetLastError` reads the calling thread's Win32 error code.
+        let err = unsafe { GetLastError() };
+        if attempt == 0 && err == ERROR_PIPE_BUSY {
+            // SAFETY: `pipe_name_wide` is NUL-terminated UTF-16.
+            let _ = unsafe { WaitNamedPipeW(pipe_name_wide.as_ptr(), 500) };
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn write_all_handle(handle: *mut std::ffi::c_void, bytes: &[u8]) -> bool {
+    let Ok(len) = u32::try_from(bytes.len()) else {
+        return false;
+    };
+    let mut written: u32 = 0;
+    // SAFETY: `handle` is an open pipe handle and `bytes` is valid for `len` bytes.
+    let ok = unsafe {
+        WriteFile(
+            handle,
+            bytes.as_ptr(),
+            len,
+            &mut written,
+            std::ptr::null_mut(),
+        )
+    };
+    ok != 0 && written == len
+}
+
+/// Attempts to forward file-open paths to an already running PaperCraft instance sharing `instance_key`.
+#[must_use]
+pub fn try_send_open_files_to_running_instance(instance_key: &str, paths: &[PathBuf]) -> bool {
+    let payload = encode_ipc_paths(paths);
+    if payload.is_empty() {
+        return false;
+    }
+    let Ok(pipe_name) = build_open_file_pipe_name(instance_key) else {
+        return false;
+    };
+    let pipe_name_wide = str_to_wide_null(&pipe_name);
+    let Some(handle) = open_pipe_client(&pipe_name_wide) else {
+        return false;
+    };
+    if !write_all_handle(handle.0, &payload) {
+        return false;
+    }
+    // SAFETY: `handle.0` is an open pipe handle.
+    let _ = unsafe { FlushFileBuffers(handle.0) };
+    let mut ack = [0_u8; 2];
+    let mut read_n: u32 = 0;
+    // SAFETY: `handle.0` is an open pipe handle and `ack` has capacity for 2 bytes.
+    let ok = unsafe {
+        ReadFile(
+            handle.0,
+            ack.as_mut_ptr(),
+            ack.len() as u32,
+            &mut read_n,
+            std::ptr::null_mut(),
+        )
+    };
+    ok != 0 && read_n as usize == IPC_ACK_BYTES.len() && ack == IPC_ACK_BYTES
+}
+
+/// Local-only single-instance named pipe listener receiving OS file-open requests.
+pub struct SingleInstancePipeServer {
+    pipe_name: String,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SingleInstancePipeServer {
+    /// Creates and starts the local named pipe server for `instance_key`, returning `None` if already owned.
+    #[must_use]
+    pub fn start(
+        instance_key: &str,
+        on_files: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
+    ) -> Option<Self> {
+        let pipe_name = build_open_file_pipe_name(instance_key).ok()?;
+        let pipe_name_wide = str_to_wide_null(&pipe_name);
+        // SAFETY: `pipe_name_wide` is NUL-terminated UTF-16; `FILE_FLAG_FIRST_PIPE_INSTANCE` enforces
+        // exclusive ownership and `PIPE_REJECT_REMOTE_CLIENTS` restricts access to local processes only.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                pipe_name_wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                MAX_IPC_PAYLOAD_BYTES as u32,
+                1000,
+                std::ptr::null(),
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let guard = WinHandleGuard(handle);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let worker = std::thread::Builder::new()
+            .name("papercraft-open-file-ipc".to_string())
+            .spawn(move || run_open_file_pipe_loop(guard, thread_stop, on_files))
+            .ok()?;
+        Some(Self {
+            pipe_name,
+            stop,
+            worker: Some(worker),
+        })
+    }
+}
+
+fn run_open_file_pipe_loop(
+    pipe: WinHandleGuard,
+    stop: Arc<AtomicBool>,
+    on_files: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
+) {
+    let mut buf = vec![0_u8; MAX_IPC_PAYLOAD_BYTES];
+    while !stop.load(Ordering::Acquire) {
+        // SAFETY: `pipe.0` is an exclusively owned message-mode named pipe server handle.
+        let connected = unsafe { ConnectNamedPipe(pipe.0, std::ptr::null_mut()) };
+        // SAFETY: `GetLastError` reads the calling thread's error state after `ConnectNamedPipe`.
+        let err = if connected == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        if connected == 0 && err != ERROR_PIPE_CONNECTED {
+            continue;
+        }
+        if stop.load(Ordering::Acquire) {
+            // SAFETY: `pipe.0` is connected and owned by this loop.
+            let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+            break;
+        }
+
+        let mut read_n: u32 = 0;
+        // SAFETY: `pipe.0` is a connected message-mode pipe and `buf` holds `MAX_IPC_PAYLOAD_BYTES` bytes.
+        let read_ok = unsafe {
+            ReadFile(
+                pipe.0,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut read_n,
+                std::ptr::null_mut(),
+            )
+        };
+        if read_ok != 0 && read_n > 0 {
+            let paths = decode_ipc_paths(&buf[..(read_n as usize).min(buf.len())]);
+            let _ = write_all_handle(pipe.0, IPC_ACK_BYTES);
+            // SAFETY: `pipe.0` is connected and owned by this loop.
+            let _ = unsafe { FlushFileBuffers(pipe.0) };
+            // SAFETY: `pipe.0` is connected and owned by this loop.
+            let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+            if !paths.is_empty() {
+                on_files(paths);
+            }
+        } else {
+            // SAFETY: `pipe.0` is connected and owned by this loop.
+            let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+        }
+    }
+}
+
+impl Drop for SingleInstancePipeServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let pipe_name_wide = str_to_wide_null(&self.pipe_name);
+        let _wake = open_pipe_client(&pipe_name_wide);
+        drop(_wake);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 /// Opens the native Windows Explorer folder picker dialog and returns the selected directory, if confirmed.
@@ -3508,5 +3842,55 @@ mod tests {
             std::mem::size_of::<EXCEPTION_POINTERS>(),
             2 * std::mem::size_of::<usize>()
         );
+    }
+
+    #[test]
+    fn set_app_user_model_id_validates_and_accepts_clean_id() {
+        assert!(set_app_user_model_id("").is_err());
+        assert!(set_app_user_model_id("Alyx Labs.PaperCraft").is_err());
+        assert!(set_app_user_model_id("bad\nid").is_err());
+        assert!(set_app_user_model_id(&"a".repeat(MAX_AUMID_CHARS + 1)).is_err());
+        assert!(set_app_user_model_id("AlyxLabs.PaperCraft.Test").is_ok());
+    }
+
+    #[test]
+    fn single_instance_pipe_server_forwards_unicode_paths_and_rejects_duplicate() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let key = format!("test_{}_{nanos}", std::process::id());
+        let received: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+        let recv_cb = Arc::clone(&received);
+        let server = SingleInstancePipeServer::start(
+            &key,
+            Arc::new(move |paths| {
+                if let Ok(mut guard) = recv_cb.lock() {
+                    guard.extend(paths);
+                }
+            }),
+        )
+        .expect("pipe server should bind unique key");
+
+        // Second server for the same instance key must fail cleanly.
+        assert!(SingleInstancePipeServer::start(&key, Arc::new(|_| {})).is_none());
+
+        let sent = vec![
+            PathBuf::from(r"C:\Users\Alice\Notes\Linear Algebra.pcraft"),
+            PathBuf::from(r"D:\Área de Trabalho\Backup.pcraftpkg"),
+        ];
+        assert!(try_send_open_files_to_running_instance(&key, &sent));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if received.lock().is_ok_and(|g| g.len() == sent.len()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*received.lock().unwrap(), sent);
+
+        // Clean shutdown must join without blocking.
+        drop(server);
+        assert!(!try_send_open_files_to_running_instance(&key, &sent));
     }
 }
