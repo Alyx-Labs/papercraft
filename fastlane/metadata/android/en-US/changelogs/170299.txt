@@ -1,0 +1,11 @@
+Features:
+- Set Light theme as the default for new workspaces.
+- Added a UI Background color tab to Infinite presets (sync protocol v16).
+- Deferred the first-access nickname modal until first interaction.
+
+Improvements:
+- Upgraded UI buttons with Roboto Medium and tactile squircles.
+- Redesigned the Profile and Sync drawer to match Appearance.
+
+Bug Fixes:
+- Preserved pastel and custom folder colors across themes.
