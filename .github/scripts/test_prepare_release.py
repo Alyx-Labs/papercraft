@@ -304,6 +304,16 @@ class PrepareReleaseTests(unittest.TestCase):
         ):
             self.assertIn(expected, deploy_block)
 
+    def test_ci_and_android_workflows_do_not_run_on_branch_push(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        for workflow_name in ("ci.yml", "android.yml"):
+            workflow = (repo_root / ".github" / "workflows" / workflow_name).read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("\n  push:", workflow)
+            self.assertIn("\n  pull_request:", workflow)
+            self.assertIn("\n  workflow_dispatch:", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
