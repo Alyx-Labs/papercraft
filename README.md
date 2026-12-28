@@ -16,7 +16,7 @@
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache%202.0-3a3a3a?style=flat-square">
   <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-f59e0b?style=flat-square">
   <br>
-  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.17.3-beta" src="https://img.shields.io/badge/release-v0.17.3--beta-10b981?style=flat-square"></a>
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.17.4-beta" src="https://img.shields.io/badge/release-v0.17.4--beta-10b981?style=flat-square"></a>
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
 </p>
 
@@ -111,7 +111,7 @@
 > [!TIP]
 > **Try PaperCraft now — no install needed:** open **[web.papercraft.ink](https://web.papercraft.ink/)** (100% client-side WebAssembly).
 
-Pre-built binaries are published on [GitHub Releases (`v0.17.3-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone apps**—install the Desktop app on its own for offline use, and add the Server only if you want self-hosted sync:
+Pre-built binaries are published on [GitHub Releases (`v0.17.4-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone apps**—install the Desktop app on its own for offline use, and add the Server only if you want self-hosted sync:
 
 <table>
   <tr>

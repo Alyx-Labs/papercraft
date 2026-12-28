@@ -1,0 +1,2 @@
+Bug Fixes:
+- Prevent GPU/IPC startup freezes and add runtime-guard checks
