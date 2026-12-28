@@ -2825,80 +2825,1349 @@ pub(crate) fn draw_browse_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
 // Breadcrumb & subfolder tiles
 // ---------------------------------------------------------------------------
 
-const BREADCRUMB_ROW_HEIGHT: f32 = 18.0;
+const BREADCRUMB_ROW_HEIGHT: f32 = 24.0;
+const BREADCRUMB_TOUCH_ROW_HEIGHT: f32 = 30.0;
+const BREADCRUMB_MIN_PARENT_W: f32 = 56.0;
+const BREADCRUMB_MIN_CURRENT_W: f32 = 72.0;
+const BREADCRUMB_COMPACT_PARENT_W: f32 = 44.0;
+const BREADCRUMB_COMPACT_CURRENT_W: f32 = 60.0;
+const BREADCRUMB_POPUP_MIN_W: f32 = 180.0;
+const BREADCRUMB_POPUP_MAX_W: f32 = 248.0;
+const BREADCRUMB_POPUP_MAX_H: f32 = 260.0;
+
+/// Inputs needed to render the Library hierarchy breadcrumb trail.
+pub(crate) struct BreadcrumbContext<'a> {
+    pub(crate) scope: &'a LibraryScope,
+    pub(crate) tree: &'a [FolderNode],
+    pub(crate) touch_ergonomics: bool,
+    pub(crate) popup_max_width: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BreadcrumbMetrics {
+    row_h: f32,
+    font_size: f32,
+    crumb_hpad: f32,
+    up_btn_w: f32,
+    up_gap: f32,
+    ellipsis_w: f32,
+    sep_w: f32,
+    sep_interactive_w: f32,
+    chevron_extra_w: f32,
+    item_gap: f32,
+    popup_row_h: f32,
+}
+
+impl BreadcrumbMetrics {
+    fn for_touch(touch: bool) -> Self {
+        if touch {
+            Self {
+                row_h: BREADCRUMB_TOUCH_ROW_HEIGHT,
+                font_size: 12.5,
+                crumb_hpad: 6.0,
+                up_btn_w: 30.0,
+                up_gap: 4.0,
+                ellipsis_w: 30.0,
+                sep_w: 14.0,
+                sep_interactive_w: 14.0,
+                chevron_extra_w: 16.0,
+                item_gap: 1.0,
+                popup_row_h: 36.0,
+            }
+        } else {
+            Self {
+                row_h: BREADCRUMB_ROW_HEIGHT,
+                font_size: 12.0,
+                crumb_hpad: 5.0,
+                up_btn_w: 24.0,
+                up_gap: 3.0,
+                ellipsis_w: 24.0,
+                sep_w: 14.0,
+                sep_interactive_w: 18.0,
+                chevron_extra_w: 15.0,
+                item_gap: 1.0,
+                popup_row_h: 30.0,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BreadcrumbEntry {
+    label: String,
+    scope: LibraryScope,
+    /// Folder path (`Some("")` for Library root, `Some("Math/Calculus")` for folders, `None` for special views).
+    folder_path: Option<String>,
+    /// `true` when at least one sibling folder exists under the same parent.
+    has_siblings: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct VisibleCrumbSlot {
+    entry_index: usize,
+    max_text_w: f32,
+    truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BreadcrumbPlan {
+    leading: Vec<VisibleCrumbSlot>,
+    hidden: Vec<usize>,
+    trailing: Vec<VisibleCrumbSlot>,
+}
+
+/// Returns all sibling folders sharing the same parent as `folder_path` (including itself).
+fn sibling_folders_for(tree: &[FolderNode], folder_path: &str) -> Vec<FolderNode> {
+    if folder_path.is_empty() {
+        return Vec::new();
+    }
+    subfolders_of(tree, folder_parent(folder_path))
+}
+
+/// Immediate parent scope and human-readable label for 1-tap upward navigation.
+fn parent_scope_for(scope: &LibraryScope) -> Option<(LibraryScope, String)> {
+    match scope {
+        LibraryScope::All => None,
+        LibraryScope::Folder(path) => {
+            let parent = folder_parent(path);
+            if parent.is_empty() {
+                Some((LibraryScope::All, "Library".to_string()))
+            } else {
+                Some((
+                    LibraryScope::Folder(parent.to_string()),
+                    folder_leaf(parent).to_string(),
+                ))
+            }
+        }
+        LibraryScope::Favorites
+        | LibraryScope::Unfiled
+        | LibraryScope::Trash
+        | LibraryScope::Tag(_) => Some((LibraryScope::All, "Library".to_string())),
+    }
+}
+
+fn build_breadcrumb_entries(scope: &LibraryScope, tree: &[FolderNode]) -> Vec<BreadcrumbEntry> {
+    match scope {
+        LibraryScope::All => vec![BreadcrumbEntry {
+            label: "Library".to_string(),
+            scope: LibraryScope::All,
+            folder_path: Some(String::new()),
+            has_siblings: false,
+        }],
+        LibraryScope::Folder(path) => {
+            let mut entries = vec![BreadcrumbEntry {
+                label: "Library".to_string(),
+                scope: LibraryScope::All,
+                folder_path: Some(String::new()),
+                has_siblings: false,
+            }];
+            let mut prefix = String::new();
+            for segment in path.split('/').filter(|seg| !seg.is_empty()) {
+                prefix = join_folder(&prefix, segment);
+                let has_siblings = sibling_folders_for(tree, &prefix).len() > 1;
+                entries.push(BreadcrumbEntry {
+                    label: segment.to_string(),
+                    scope: LibraryScope::Folder(prefix.clone()),
+                    folder_path: Some(prefix.clone()),
+                    has_siblings,
+                });
+            }
+            entries
+        }
+        LibraryScope::Favorites
+        | LibraryScope::Unfiled
+        | LibraryScope::Trash
+        | LibraryScope::Tag(_) => vec![
+            BreadcrumbEntry {
+                label: "Library".to_string(),
+                scope: LibraryScope::All,
+                folder_path: Some(String::new()),
+                has_siblings: false,
+            },
+            BreadcrumbEntry {
+                label: scope.title(),
+                scope: scope.clone(),
+                folder_path: None,
+                has_siblings: false,
+            },
+        ],
+    }
+}
+
+fn separator_is_interactive(entries: &[BreadcrumbEntry], target_idx: usize, touch: bool) -> bool {
+    !touch
+        && target_idx + 1 < entries.len()
+        && entries.get(target_idx).is_some_and(|e| e.has_siblings)
+}
+
+fn separator_width(
+    entries: &[BreadcrumbEntry],
+    target_idx: usize,
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> f32 {
+    if separator_is_interactive(entries, target_idx, touch) {
+        m.sep_interactive_w
+    } else {
+        m.sep_w
+    }
+}
+
+fn crumb_overhead(entries: &[BreadcrumbEntry], entry_idx: usize, m: BreadcrumbMetrics) -> f32 {
+    let is_last = entry_idx + 1 == entries.len();
+    let has_siblings = entries.get(entry_idx).is_some_and(|e| e.has_siblings);
+    let base = if is_last && !has_siblings {
+        m.crumb_hpad
+    } else {
+        m.crumb_hpad * 2.0
+    };
+    if is_last && has_siblings {
+        base + m.chevron_extra_w
+    } else {
+        base
+    }
+}
+
+fn make_crumb_slot(
+    natural_widths: &[f32],
+    entry_index: usize,
+    max_text_w: f32,
+) -> VisibleCrumbSlot {
+    let nat = natural_widths.get(entry_index).copied().unwrap_or(0.0);
+    let safe_max = max_text_w.max(16.0);
+    VisibleCrumbSlot {
+        entry_index,
+        max_text_w: safe_max.min(nat.max(16.0)),
+        truncated: safe_max + 0.5 < nat,
+    }
+}
+
+/// Splits `budget` between parent and current labels without wasting slack on a shorter label.
+fn allocate_two_segment_widths(
+    parent_nat: f32,
+    current_nat: f32,
+    budget: f32,
+    min_parent: f32,
+    min_current: f32,
+) -> (f32, f32) {
+    let safe_budget = if budget.is_finite() {
+        budget.max(32.0)
+    } else {
+        160.0
+    };
+    if parent_nat + current_nat <= safe_budget {
+        return (parent_nat, current_nat);
+    }
+    let parent_share = safe_budget * 0.42;
+    let current_share = safe_budget - parent_share;
+    if parent_nat <= parent_share {
+        let cur = (safe_budget - parent_nat).min(current_nat).max(16.0);
+        return (parent_nat, cur);
+    }
+    if current_nat <= current_share {
+        let par = (safe_budget - current_nat).min(parent_nat).max(16.0);
+        return (par, current_nat);
+    }
+    let cur_floor = min_current.min(safe_budget * 0.65);
+    let par_floor = min_parent.min(safe_budget * 0.35);
+    let cur_ceil = (safe_budget - par_floor).max(cur_floor);
+    let cur = current_share.clamp(cur_floor, cur_ceil);
+    let par = (safe_budget - cur).max(16.0);
+    (par, cur)
+}
+
+fn full_trail_width(
+    entries: &[BreadcrumbEntry],
+    natural_widths: &[f32],
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> f32 {
+    let mut total = 0.0_f32;
+    let mut widgets = 0usize;
+    for idx in 0..entries.len() {
+        if idx > 0 {
+            total += separator_width(entries, idx, m, touch);
+            widgets += 1;
+        }
+        let nat = natural_widths.get(idx).copied().unwrap_or(0.0);
+        total += nat + crumb_overhead(entries, idx, m);
+        widgets += 1;
+    }
+    total + m.item_gap * widgets.saturating_sub(1) as f32
+}
+
+fn collapsed_with_root_width(
+    entries: &[BreadcrumbEntry],
+    natural_widths: &[f32],
+    tail_start: usize,
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> f32 {
+    let root_w = natural_widths.first().copied().unwrap_or(0.0) + crumb_overhead(entries, 0, m);
+    let mut total = root_w + m.sep_w + m.ellipsis_w;
+    let mut widgets = 3usize;
+    for idx in tail_start..entries.len() {
+        total += separator_width(entries, idx, m, touch);
+        total += natural_widths.get(idx).copied().unwrap_or(0.0) + crumb_overhead(entries, idx, m);
+        widgets += 2;
+    }
+    total + m.item_gap * widgets.saturating_sub(1) as f32
+}
+
+fn plan_two_entry_breadcrumb(
+    entries: &[BreadcrumbEntry],
+    natural_widths: &[f32],
+    trail_budget: f32,
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> BreadcrumbPlan {
+    let overhead = crumb_overhead(entries, 0, m)
+        + separator_width(entries, 1, m, touch)
+        + crumb_overhead(entries, 1, m)
+        + m.item_gap * 2.0;
+    let text_budget = (trail_budget - overhead).max(32.0);
+    let root_nat = natural_widths.first().copied().unwrap_or(40.0);
+    let cur_nat = natural_widths.get(1).copied().unwrap_or(40.0);
+    let (root_w, cur_w) = if text_budget >= root_nat + BREADCRUMB_COMPACT_CURRENT_W {
+        (root_nat, (text_budget - root_nat).min(cur_nat).max(16.0))
+    } else {
+        allocate_two_segment_widths(
+            root_nat,
+            cur_nat,
+            text_budget,
+            36.0,
+            BREADCRUMB_COMPACT_CURRENT_W,
+        )
+    };
+    BreadcrumbPlan {
+        leading: vec![
+            make_crumb_slot(natural_widths, 0, root_w),
+            make_crumb_slot(natural_widths, 1, cur_w),
+        ],
+        hidden: Vec::new(),
+        trailing: Vec::new(),
+    }
+}
+
+fn plan_three_entry_with_root(
+    entries: &[BreadcrumbEntry],
+    natural_widths: &[f32],
+    trail_budget: f32,
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> Option<BreadcrumbPlan> {
+    let root_nat = natural_widths.first().copied().unwrap_or(40.0);
+    let par_nat = natural_widths.get(1).copied().unwrap_or(40.0);
+    let cur_nat = natural_widths.get(2).copied().unwrap_or(40.0);
+    let overhead = root_nat
+        + crumb_overhead(entries, 0, m)
+        + separator_width(entries, 1, m, touch)
+        + crumb_overhead(entries, 1, m)
+        + separator_width(entries, 2, m, touch)
+        + crumb_overhead(entries, 2, m)
+        + m.item_gap * 4.0;
+    let rem = trail_budget - overhead;
+    let min_needed = par_nat.min(BREADCRUMB_MIN_PARENT_W) + cur_nat.min(BREADCRUMB_MIN_CURRENT_W);
+    if rem < min_needed {
+        return None;
+    }
+    let (par_w, cur_w) = allocate_two_segment_widths(
+        par_nat,
+        cur_nat,
+        rem,
+        BREADCRUMB_MIN_PARENT_W,
+        BREADCRUMB_MIN_CURRENT_W,
+    );
+    Some(BreadcrumbPlan {
+        leading: vec![
+            make_crumb_slot(natural_widths, 0, root_nat),
+            make_crumb_slot(natural_widths, 1, par_w),
+            make_crumb_slot(natural_widths, 2, cur_w),
+        ],
+        hidden: Vec::new(),
+        trailing: Vec::new(),
+    })
+}
+
+fn plan_deep_breadcrumb_with_root(
+    entries: &[BreadcrumbEntry],
+    natural_widths: &[f32],
+    trail_budget: f32,
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> Option<BreadcrumbPlan> {
+    let n = entries.len();
+    let root_nat = natural_widths.first().copied().unwrap_or(40.0);
+    for tail_start in 2..=(n - 2) {
+        if collapsed_with_root_width(entries, natural_widths, tail_start, m, touch) <= trail_budget
+        {
+            let trailing = (tail_start..n)
+                .map(|idx| {
+                    let nat = natural_widths.get(idx).copied().unwrap_or(0.0);
+                    make_crumb_slot(natural_widths, idx, nat)
+                })
+                .collect();
+            return Some(BreadcrumbPlan {
+                leading: vec![make_crumb_slot(natural_widths, 0, root_nat)],
+                hidden: (1..tail_start).collect(),
+                trailing,
+            });
+        }
+    }
+
+    let par_idx = n - 2;
+    let cur_idx = n - 1;
+    let par_nat = natural_widths.get(par_idx).copied().unwrap_or(40.0);
+    let cur_nat = natural_widths.get(cur_idx).copied().unwrap_or(40.0);
+    let overhead = root_nat
+        + crumb_overhead(entries, 0, m)
+        + m.sep_w
+        + m.ellipsis_w
+        + separator_width(entries, par_idx, m, touch)
+        + crumb_overhead(entries, par_idx, m)
+        + separator_width(entries, cur_idx, m, touch)
+        + crumb_overhead(entries, cur_idx, m)
+        + m.item_gap * 6.0;
+    let rem = trail_budget - overhead;
+    let min_needed = par_nat.min(BREADCRUMB_MIN_PARENT_W) + cur_nat.min(BREADCRUMB_MIN_CURRENT_W);
+    if rem < min_needed {
+        return None;
+    }
+    let (par_w, cur_w) = allocate_two_segment_widths(
+        par_nat,
+        cur_nat,
+        rem,
+        BREADCRUMB_MIN_PARENT_W,
+        BREADCRUMB_MIN_CURRENT_W,
+    );
+    Some(BreadcrumbPlan {
+        leading: vec![make_crumb_slot(natural_widths, 0, root_nat)],
+        hidden: (1..par_idx).collect(),
+        trailing: vec![
+            make_crumb_slot(natural_widths, par_idx, par_w),
+            make_crumb_slot(natural_widths, cur_idx, cur_w),
+        ],
+    })
+}
+
+/// Computes a responsive single-row breadcrumb plan for desktop and mobile widths.
+///
+/// Progressive strategy:
+/// 1. Show the full path when it fits naturally.
+/// 2. For deep paths (`>= 4` entries), collapse middle ancestors into `…` while keeping
+///    `Library` and as many trailing ancestors as fit.
+/// 3. Truncate parent and current labels proportionally before folding `Library` into `…`.
+/// 4. On narrow mobile viewports, fold `Library` into `…` (`… > Parent > Current`) and,
+///    at extreme narrow widths, fall back to `… > Current` while `[<]` stays 1 tap away.
+fn plan_breadcrumb_layout(
+    entries: &[BreadcrumbEntry],
+    natural_widths: &[f32],
+    avail_w: f32,
+    m: BreadcrumbMetrics,
+    touch: bool,
+) -> BreadcrumbPlan {
+    let n = entries.len();
+    if n == 0 {
+        return BreadcrumbPlan {
+            leading: Vec::new(),
+            hidden: Vec::new(),
+            trailing: Vec::new(),
+        };
+    }
+    if n == 1 {
+        return BreadcrumbPlan {
+            leading: vec![make_crumb_slot(
+                natural_widths,
+                0,
+                natural_widths.first().copied().unwrap_or(0.0),
+            )],
+            hidden: Vec::new(),
+            trailing: Vec::new(),
+        };
+    }
+
+    let safe_avail = if avail_w.is_finite() {
+        avail_w.max(80.0)
+    } else {
+        400.0
+    };
+    let trail_budget = (safe_avail - m.up_btn_w - m.up_gap - m.item_gap * 2.0).max(48.0);
+
+    // Tier 1: Full path fits without truncation or collapsing.
+    if full_trail_width(entries, natural_widths, m, touch) <= trail_budget {
+        let leading = (0..n)
+            .map(|idx| {
+                let nat = natural_widths.get(idx).copied().unwrap_or(0.0);
+                make_crumb_slot(natural_widths, idx, nat)
+            })
+            .collect();
+        return BreadcrumbPlan {
+            leading,
+            hidden: Vec::new(),
+            trailing: Vec::new(),
+        };
+    }
+
+    // Tier 2 / Tier 3: Preserve `Library` when readable.
+    if n == 2 {
+        return plan_two_entry_breadcrumb(entries, natural_widths, trail_budget, m, touch);
+    }
+    if n == 3
+        && let Some(plan) =
+            plan_three_entry_with_root(entries, natural_widths, trail_budget, m, touch)
+    {
+        return plan;
+    }
+    if n >= 4
+        && let Some(plan) =
+            plan_deep_breadcrumb_with_root(entries, natural_widths, trail_budget, m, touch)
+    {
+        return plan;
+    }
+
+    // Tier 4: Compact mobile mode — fold `Library` into `…`, keeping `… > Parent > Current`.
+    let par_idx = n - 2;
+    let cur_idx = n - 1;
+    let par_nat = natural_widths.get(par_idx).copied().unwrap_or(40.0);
+    let cur_nat = natural_widths.get(cur_idx).copied().unwrap_or(40.0);
+    let compact_overhead = m.ellipsis_w
+        + separator_width(entries, par_idx, m, touch)
+        + crumb_overhead(entries, par_idx, m)
+        + separator_width(entries, cur_idx, m, touch)
+        + crumb_overhead(entries, cur_idx, m)
+        + m.item_gap * 4.0;
+    let compact_rem = trail_budget - compact_overhead;
+    let compact_min =
+        par_nat.min(BREADCRUMB_COMPACT_PARENT_W) + cur_nat.min(BREADCRUMB_COMPACT_CURRENT_W);
+    if compact_rem >= compact_min {
+        let (par_w, cur_w) = allocate_two_segment_widths(
+            par_nat,
+            cur_nat,
+            compact_rem,
+            BREADCRUMB_COMPACT_PARENT_W,
+            BREADCRUMB_COMPACT_CURRENT_W,
+        );
+        return BreadcrumbPlan {
+            leading: Vec::new(),
+            hidden: (0..par_idx).collect(),
+            trailing: vec![
+                make_crumb_slot(natural_widths, par_idx, par_w),
+                make_crumb_slot(natural_widths, cur_idx, cur_w),
+            ],
+        };
+    }
+
+    // Tier 5: Ultra-narrow fallback — `… > Current`, with all ancestors inside `…`.
+    let fallback_overhead = m.ellipsis_w
+        + separator_width(entries, cur_idx, m, touch)
+        + crumb_overhead(entries, cur_idx, m)
+        + m.item_gap * 2.0;
+    let cur_w = (trail_budget - fallback_overhead).max(24.0).min(cur_nat);
+    BreadcrumbPlan {
+        leading: Vec::new(),
+        hidden: (0..cur_idx).collect(),
+        trailing: vec![make_crumb_slot(natural_widths, cur_idx, cur_w)],
+    }
+}
 
 /// Standardized fixed-height navigation trail rendered above every Library scope header
 /// so switching between Library, folders, and special views never shifts vertical layout.
 pub(crate) fn draw_scope_breadcrumb(
     ui: &mut egui::Ui,
-    scope: &LibraryScope,
+    ctx: BreadcrumbContext<'_>,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
+    let m = BreadcrumbMetrics::for_touch(ctx.touch_ergonomics);
+    let popup_w = if ctx.popup_max_width.is_finite() {
+        ctx.popup_max_width
+            .clamp(BREADCRUMB_POPUP_MIN_W, BREADCRUMB_POPUP_MAX_W)
+    } else {
+        224.0
+    };
+    let entries = build_breadcrumb_entries(ctx.scope, ctx.tree);
+    let natural_widths: Vec<f32> = entries
+        .iter()
+        .map(|entry| {
+            ui.painter()
+                .layout_no_wrap(
+                    entry.label.clone(),
+                    FontId::proportional(m.font_size),
+                    t.text,
+                )
+                .size()
+                .x
+                .ceil()
+        })
+        .collect();
+    let plan = plan_breadcrumb_layout(
+        &entries,
+        &natural_widths,
+        ui.available_width(),
+        m,
+        ctx.touch_ergonomics,
+    );
+
     ui.horizontal(|ui| {
-        ui.set_height(BREADCRUMB_ROW_HEIGHT);
-        ui.spacing_mut().item_spacing.x = 2.0;
-        match scope {
-            LibraryScope::All => {
-                ui.label(RichText::new("Library").size(11.5).color(t.text_muted));
+        ui.set_height(m.row_h);
+        ui.spacing_mut().item_spacing.x = m.item_gap;
+
+        if entries.len() <= 1 {
+            draw_root_static_crumb(ui, m, t);
+            return;
+        }
+
+        if let Some((parent_scope, parent_label)) = parent_scope_for(ctx.scope) {
+            if draw_breadcrumb_up_button(ui, &parent_label, m, t).clicked() {
+                actions.push(LibraryAction::Navigate(parent_scope));
             }
-            LibraryScope::Folder(path) => {
-                if crumb(ui, "Library", "root", t).clicked() {
-                    actions.push(LibraryAction::Navigate(LibraryScope::All));
-                }
-                let mut prefix = String::new();
-                let segments: Vec<&str> = path.split('/').collect();
-                let last = segments.len().saturating_sub(1);
-                for (i, segment) in segments.iter().enumerate() {
-                    let (sep_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                    paint_icon(ui.painter(), sep_rect, Icon::NextPage, t.icon_fg_muted);
-                    prefix = join_folder(&prefix, segment);
-                    if i == last {
-                        ui.label(RichText::new(*segment).size(11.5).color(t.text));
-                    } else if crumb(ui, segment, &prefix, t).clicked() {
-                        actions.push(LibraryAction::Navigate(LibraryScope::Folder(
-                            prefix.clone(),
-                        )));
-                    }
-                }
+            ui.add_space(m.up_gap);
+        }
+
+        let render = BreadcrumbRenderCtx {
+            entries: &entries,
+            tree: ctx.tree,
+            m,
+            touch: ctx.touch_ergonomics,
+            popup_w,
+            t,
+        };
+
+        for (pos, slot) in plan.leading.iter().enumerate() {
+            if pos > 0 {
+                draw_breadcrumb_separator(ui, slot.entry_index, &render, actions);
             }
-            LibraryScope::Favorites
-            | LibraryScope::Unfiled
-            | LibraryScope::Trash
-            | LibraryScope::Tag(_) => {
-                if crumb(ui, "Library", "root", t).clicked() {
-                    actions.push(LibraryAction::Navigate(LibraryScope::All));
-                }
-                let (sep_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                paint_icon(ui.painter(), sep_rect, Icon::NextPage, t.icon_fg_muted);
-                ui.label(RichText::new(scope.title()).size(11.5).color(t.text));
+            draw_breadcrumb_slot(ui, slot, &render, actions);
+        }
+
+        if !plan.hidden.is_empty() {
+            if !plan.leading.is_empty() {
+                draw_plain_breadcrumb_separator(ui, m, t);
+            }
+            draw_breadcrumb_overflow_button(ui, &plan.hidden, &render, actions);
+            for slot in &plan.trailing {
+                draw_breadcrumb_separator(ui, slot.entry_index, &render, actions);
+                draw_breadcrumb_slot(ui, slot, &render, actions);
             }
         }
     });
 }
 
-fn crumb(ui: &mut egui::Ui, text: &str, id_key: &str, t: &Tokens) -> egui::Response {
-    let hov_id = ui.make_persistent_id(("papercraft_crumb_hov", id_key));
-    let prev_hovered = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(hov_id).unwrap_or(false));
-    let hover_t = crate::motion::hover_factor(ui.ctx(), hov_id.with("t"), prev_hovered);
-    let fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t);
-    let resp = ui
-        .add(egui::Label::new(RichText::new(text).size(11.5).color(fg)).sense(Sense::click()))
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.hovered() != prev_hovered {
-        ui.ctx().data_mut(|d| d.insert_temp(hov_id, resp.hovered()));
-    }
-    if hover_t > 0.02 {
-        let y = resp.rect.bottom() - 1.0;
-        ui.painter().hline(
-            resp.rect.x_range(),
-            y,
-            Stroke::new(1.0, t.text_muted.gamma_multiply(hover_t)),
+struct BreadcrumbRenderCtx<'a> {
+    entries: &'a [BreadcrumbEntry],
+    tree: &'a [FolderNode],
+    m: BreadcrumbMetrics,
+    touch: bool,
+    popup_w: f32,
+    t: &'a Tokens,
+}
+
+fn draw_root_static_crumb(ui: &mut egui::Ui, m: BreadcrumbMetrics, t: &Tokens) {
+    let galley = ui.painter().layout_no_wrap(
+        "Library".to_string(),
+        FontId::proportional(m.font_size),
+        t.text_muted,
+    );
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x.ceil(), m.row_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(
+            pos2(
+                rect.left(),
+                (rect.center().y - galley.size().y * 0.5).round(),
+            ),
+            galley,
+            t.text_muted,
         );
     }
+}
+
+fn draw_breadcrumb_up_button(
+    ui: &mut egui::Ui,
+    parent_label: &str,
+    m: BreadcrumbMetrics,
+    t: &Tokens,
+) -> egui::Response {
+    let id = ui.make_persistent_id("papercraft_breadcrumb_up_btn");
+    let (_, rect) = ui.allocate_space(Vec2::new(m.up_btn_w, m.row_h));
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("Back to {parent_label}"));
+    if ui.is_rect_visible(rect) {
+        let hov_t = crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered());
+        let press_t =
+            crate::motion::press_factor(ui.ctx(), id.with("prs"), resp.is_pointer_button_down_on());
+        let active_t = (hov_t + press_t * 0.35).clamp(0.0, 1.0);
+        if active_t > 0.01 {
+            ui.painter().rect_filled(
+                rect.shrink(0.5 * press_t),
+                CornerRadius::same(6),
+                crate::motion::lerp_color(
+                    Color32::TRANSPARENT,
+                    t.border.gamma_multiply(0.52),
+                    active_t,
+                ),
+            );
+        }
+        let icon_fg = crate::motion::lerp_color(t.icon_fg_muted, t.text, hov_t);
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+        paint_icon(ui.painter(), icon_rect, Icon::PrevPage, icon_fg);
+    }
     resp
+}
+
+fn draw_plain_breadcrumb_separator(ui: &mut egui::Ui, m: BreadcrumbMetrics, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(m.sep_w, m.row_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(12.0));
+        paint_icon(ui.painter(), icon_rect, Icon::NextPage, t.icon_fg_muted);
+    }
+}
+
+fn draw_breadcrumb_separator(
+    ui: &mut egui::Ui,
+    target_idx: usize,
+    render: &BreadcrumbRenderCtx<'_>,
+    actions: &mut Vec<LibraryAction>,
+) {
+    if !separator_is_interactive(render.entries, target_idx, render.touch) {
+        draw_plain_breadcrumb_separator(ui, render.m, render.t);
+        return;
+    }
+    let Some(target) = render.entries.get(target_idx) else {
+        draw_plain_breadcrumb_separator(ui, render.m, render.t);
+        return;
+    };
+    let Some(target_path) = target.folder_path.as_deref() else {
+        draw_plain_breadcrumb_separator(ui, render.m, render.t);
+        return;
+    };
+    let parent_path = folder_parent(target_path);
+    let siblings = sibling_folders_for(render.tree, target_path);
+    if siblings.len() <= 1 {
+        draw_plain_breadcrumb_separator(ui, render.m, render.t);
+        return;
+    }
+
+    let id = ui.make_persistent_id(("papercraft_crumb_sep", target_path.to_lowercase()));
+    let popup_id = id.with("siblings_popup");
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (_, rect) = ui.allocate_space(Vec2::new(render.m.sep_interactive_w, render.m.row_h));
+    let tip = if parent_path.is_empty() {
+        "Switch top-level folder".to_string()
+    } else {
+        format!("Switch folder in {}", folder_leaf(parent_path))
+    };
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+
+    if ui.is_rect_visible(rect) {
+        let hov_t =
+            crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() || menu_open);
+        let open_t = crate::motion::hover_factor(ui.ctx(), id.with("open"), menu_open);
+        let fill = crate::motion::lerp_color(
+            crate::motion::lerp_color(
+                Color32::TRANSPARENT,
+                render.t.border.gamma_multiply(0.45),
+                hov_t,
+            ),
+            render.t.accent_soft,
+            open_t,
+        );
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+        }
+        let fg = crate::motion::lerp_color(
+            crate::motion::lerp_color(render.t.icon_fg_muted, render.t.text, hov_t),
+            render.t.accent_icon_fg(),
+            open_t,
+        );
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(12.0));
+        paint_icon(ui.painter(), icon_rect, Icon::NextPage, fg);
+    }
+
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(4.0)
+        .width(render.popup_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_sibling_folder_popup_contents(
+                ui,
+                SiblingPopupSpec {
+                    parent_path,
+                    active_path: target_path,
+                    siblings: &siblings,
+                    row_h: render.m.popup_row_h,
+                },
+                render.t,
+                actions,
+            );
+        });
+}
+
+fn draw_breadcrumb_overflow_button(
+    ui: &mut egui::Ui,
+    hidden_indices: &[usize],
+    render: &BreadcrumbRenderCtx<'_>,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let id = ui.make_persistent_id("papercraft_breadcrumb_overflow");
+    let popup_id = id.with("ancestors_popup");
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (_, rect) = ui.allocate_space(Vec2::new(render.m.ellipsis_w, render.m.row_h));
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show hidden parent folders");
+
+    if ui.is_rect_visible(rect) {
+        let hov_t =
+            crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() || menu_open);
+        let open_t = crate::motion::hover_factor(ui.ctx(), id.with("open"), menu_open);
+        let fill = crate::motion::lerp_color(
+            crate::motion::lerp_color(
+                Color32::TRANSPARENT,
+                render.t.border.gamma_multiply(0.48),
+                hov_t,
+            ),
+            render.t.accent_soft,
+            open_t,
+        );
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        }
+        let fg = crate::motion::lerp_color(
+            crate::motion::lerp_color(render.t.icon_fg_muted, render.t.text, hov_t),
+            render.t.accent_icon_fg(),
+            open_t,
+        );
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+        paint_icon(ui.painter(), icon_rect, Icon::More, fg);
+    }
+
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(4.0)
+        .width(render.popup_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_hidden_ancestors_popup_contents(ui, hidden_indices, render, actions);
+        });
+}
+
+fn draw_breadcrumb_slot(
+    ui: &mut egui::Ui,
+    slot: &VisibleCrumbSlot,
+    render: &BreadcrumbRenderCtx<'_>,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let Some(entry) = render.entries.get(slot.entry_index) else {
+        return;
+    };
+    let is_last = slot.entry_index + 1 == render.entries.len();
+    if is_last {
+        draw_current_breadcrumb_slot(ui, entry, slot, render, actions);
+    } else {
+        draw_ancestor_breadcrumb_slot(ui, entry, slot, render, actions);
+    }
+}
+
+fn draw_ancestor_breadcrumb_slot(
+    ui: &mut egui::Ui,
+    entry: &BreadcrumbEntry,
+    slot: &VisibleCrumbSlot,
+    render: &BreadcrumbRenderCtx<'_>,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let m = render.m;
+    let t = render.t;
+    let id_key = entry.folder_path.as_deref().unwrap_or(entry.label.as_str());
+    let id = ui.make_persistent_id(("papercraft_crumb_ancestor", id_key.to_lowercase()));
+    let galley_measure = crumb_label_galley(ui, &entry.label, m.font_size, t.text_muted, slot);
+    let label_w = galley_measure.size().x.min(slot.max_text_w).ceil();
+    let total_w = label_w + m.crumb_hpad * 2.0;
+
+    let (_, rect) = ui.allocate_space(Vec2::new(total_w, m.row_h));
+    let tip = if slot.truncated {
+        format!("{} — Go to this level", entry.label)
+    } else if entry.scope == LibraryScope::All {
+        "Go to Library".to_string()
+    } else {
+        format!("Go to {}", entry.label)
+    };
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+
+    let drag_over =
+        entry.folder_path.is_some() && resp.dnd_hover_payload::<NotebookDragPayload>().is_some();
+    if let Some(target_folder) = entry.folder_path.as_deref()
+        && let Some(payload) = resp.dnd_release_payload::<NotebookDragPayload>()
+    {
+        actions.push(LibraryAction::MoveNotebook {
+            index: payload.index,
+            folder: target_folder.to_string(),
+        });
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hov_t = crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered());
+        let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("dnd"), drag_over);
+        let fill = crate::motion::lerp_color(
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hov_t),
+            t.accent_soft,
+            drag_t,
+        );
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        }
+        if drag_t > 0.02 {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5, t.accent.gamma_multiply(drag_t)),
+                StrokeKind::Inside,
+            );
+        }
+        let fg = crate::motion::lerp_color(
+            crate::motion::lerp_color(t.text_muted, t.text, hov_t),
+            t.accent,
+            drag_t,
+        );
+        let galley = crumb_label_galley(ui, &entry.label, m.font_size, fg, slot);
+        ui.painter().galley(
+            pos2(
+                rect.left() + m.crumb_hpad,
+                (rect.center().y - galley.size().y * 0.5).round(),
+            ),
+            galley,
+            fg,
+        );
+    }
+
+    if resp.clicked() {
+        actions.push(LibraryAction::Navigate(entry.scope.clone()));
+    }
+}
+
+fn draw_current_breadcrumb_slot(
+    ui: &mut egui::Ui,
+    entry: &BreadcrumbEntry,
+    slot: &VisibleCrumbSlot,
+    render: &BreadcrumbRenderCtx<'_>,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let m = render.m;
+    let t = render.t;
+    let siblings = entry
+        .folder_path
+        .as_deref()
+        .map(|p| sibling_folders_for(render.tree, p))
+        .unwrap_or_default();
+
+    if siblings.len() <= 1 {
+        let galley = crumb_label_galley(ui, &entry.label, m.font_size, t.text, slot);
+        let label_w = galley.size().x.min(slot.max_text_w).ceil();
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(label_w + m.crumb_hpad, m.row_h), Sense::hover());
+        if ui.is_rect_visible(rect) {
+            ui.painter().galley(
+                pos2(
+                    rect.left() + m.crumb_hpad * 0.5,
+                    (rect.center().y - galley.size().y * 0.5).round(),
+                ),
+                galley,
+                t.text,
+            );
+        }
+        if slot.truncated {
+            resp.on_hover_text(&entry.label);
+        }
+        return;
+    }
+
+    let current_path = entry.folder_path.as_deref().unwrap_or("");
+    let parent_path = folder_parent(current_path);
+    let id = ui.make_persistent_id(("papercraft_crumb_current", current_path.to_lowercase()));
+    let popup_id = id.with("siblings_popup");
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+
+    let galley_measure = crumb_label_galley(ui, &entry.label, m.font_size, t.text, slot);
+    let label_w = galley_measure.size().x.min(slot.max_text_w).ceil();
+    let total_w = label_w + m.crumb_hpad * 2.0 + m.chevron_extra_w;
+
+    let (_, rect) = ui.allocate_space(Vec2::new(total_w, m.row_h));
+    let tip = if slot.truncated {
+        format!("{}\nSwitch sibling folder", entry.label)
+    } else if parent_path.is_empty() {
+        "Switch top-level folder".to_string()
+    } else {
+        format!("Switch sibling folder in {}", folder_leaf(parent_path))
+    };
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+
+    if ui.is_rect_visible(rect) {
+        let hov_t =
+            crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() || menu_open);
+        let open_t = crate::motion::hover_factor(ui.ctx(), id.with("open"), menu_open);
+        let fill = crate::motion::lerp_color(
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hov_t),
+            t.accent_soft,
+            open_t,
+        );
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        }
+        let fg = crate::motion::lerp_color(t.text, t.accent, open_t);
+        let galley = crumb_label_galley(ui, &entry.label, m.font_size, fg, slot);
+        ui.painter().galley(
+            pos2(
+                rect.left() + m.crumb_hpad,
+                (rect.center().y - galley.size().y * 0.5).round(),
+            ),
+            galley,
+            fg,
+        );
+        let chev_fg = crate::motion::lerp_color(
+            crate::motion::lerp_color(t.icon_fg_muted, t.text, hov_t),
+            t.accent_icon_fg(),
+            open_t,
+        );
+        let chev_rect = Rect::from_center_size(
+            pos2(rect.right() - m.crumb_hpad - 5.5, rect.center().y + 0.5),
+            Vec2::splat(11.5),
+        );
+        paint_icon(ui.painter(), chev_rect, Icon::ChevronDown, chev_fg);
+    }
+
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(4.0)
+        .width(render.popup_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_sibling_folder_popup_contents(
+                ui,
+                SiblingPopupSpec {
+                    parent_path,
+                    active_path: current_path,
+                    siblings: &siblings,
+                    row_h: m.popup_row_h,
+                },
+                t,
+                actions,
+            );
+        });
+}
+
+fn crumb_label_galley(
+    ui: &egui::Ui,
+    label: &str,
+    font_size: f32,
+    color: Color32,
+    slot: &VisibleCrumbSlot,
+) -> std::sync::Arc<egui::Galley> {
+    if slot.truncated {
+        truncated_galley(ui, label, font_size, color, slot.max_text_w)
+    } else {
+        ui.painter()
+            .layout_no_wrap(label.to_string(), FontId::proportional(font_size), color)
+    }
+}
+
+struct BreadcrumbPopupRowSpec<'a> {
+    icon: Icon,
+    icon_color: Color32,
+    label: &'a str,
+    indent: f32,
+    selected: bool,
+    selected_fill: Color32,
+    selected_text: Color32,
+    count: Option<usize>,
+    row_h: f32,
+}
+
+fn draw_breadcrumb_popup_header(ui: &mut egui::Ui, title: &str, t: &Tokens) {
+    let max_w = (ui.available_width() - 8.0).max(40.0);
+    let galley = truncated_galley(ui, title, 11.0, t.text_muted, max_w);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(
+            pos2(
+                rect.left() + 6.0,
+                (rect.center().y - galley.size().y * 0.5).round(),
+            ),
+            galley,
+            t.text_muted,
+        );
+    }
+    ui.add_space(2.0);
+}
+
+fn draw_breadcrumb_popup_row(
+    ui: &mut egui::Ui,
+    spec: BreadcrumbPopupRowSpec<'_>,
+    t: &Tokens,
+) -> egui::Response {
+    let width = ui.available_width().clamp(80.0, 320.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, spec.row_h), Sense::click());
+    let mut is_truncated = false;
+    if ui.is_rect_visible(rect) {
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            resp.is_pointer_button_down_on(),
+        );
+        let active_t = (hov_t + press_t * 0.35).clamp(0.0, 1.0);
+        let rest_fill = crate::motion::lerp_color(
+            Color32::TRANSPARENT,
+            t.border.gamma_multiply(0.45),
+            active_t,
+        );
+        let fill = if spec.selected {
+            crate::motion::lerp_color(
+                spec.selected_fill,
+                t.border.gamma_multiply(0.45),
+                active_t * 0.25,
+            )
+        } else {
+            rest_fill
+        };
+        if fill.a() > 0 {
+            crate::squircle::paint_squircle_filled(
+                ui.painter(),
+                rect.shrink(0.25 * press_t),
+                7.0,
+                fill,
+            );
+        }
+
+        let left_x = rect.left() + 8.0 + spec.indent;
+        let icon_rect =
+            Rect::from_center_size(pos2(left_x + 7.5, rect.center().y), Vec2::splat(14.5));
+        paint_icon(ui.painter(), icon_rect, spec.icon, spec.icon_color);
+
+        let count_galley = (!spec.selected)
+            .then(|| spec.count.filter(|c| *c > 0))
+            .flatten()
+            .map(|count| {
+                ui.painter().layout_no_wrap(
+                    count.to_string(),
+                    FontId::proportional(11.0),
+                    t.text_muted,
+                )
+            });
+        let right_reserve = if spec.selected {
+            24.0
+        } else if let Some(ref cg) = count_galley {
+            cg.size().x.ceil() + 16.0
+        } else {
+            10.0
+        };
+        let label_x = left_x + 21.0;
+        let label_max_w = (rect.right() - right_reserve - label_x).max(24.0);
+        let font_size = if spec.row_h >= 34.0 { 13.5 } else { 13.0 };
+        let fg = if spec.selected {
+            spec.selected_text
+        } else {
+            t.text
+        };
+        let natural_w = ui
+            .painter()
+            .layout_no_wrap(spec.label.to_string(), FontId::proportional(font_size), fg)
+            .size()
+            .x;
+        is_truncated = natural_w > label_max_w + 0.5;
+        let galley = truncated_galley(ui, spec.label, font_size, fg, label_max_w);
+        ui.painter().galley(
+            pos2(label_x, (rect.center().y - galley.size().y * 0.5).round()),
+            galley,
+            fg,
+        );
+
+        if spec.selected {
+            let check_rect = Rect::from_center_size(
+                pos2(rect.right() - 13.0, rect.center().y),
+                Vec2::splat(13.5),
+            );
+            paint_icon(ui.painter(), check_rect, Icon::Check, spec.selected_text);
+        } else if let Some(cg) = count_galley {
+            ui.painter().galley(
+                pos2(
+                    rect.right() - 8.0 - cg.size().x,
+                    (rect.center().y - cg.size().y * 0.5).round(),
+                ),
+                cg,
+                t.text_muted,
+            );
+        }
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if is_truncated {
+        resp.on_hover_text(spec.label)
+    } else {
+        resp
+    }
+}
+
+fn draw_scrollable_breadcrumb_popup(
+    ui: &mut egui::Ui,
+    scroll_salt: (&str, &str),
+    t: &Tokens,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let scroll_id = ui.make_persistent_id(scroll_salt);
+    let pending_y = crate::scrollbar::take_pending_offset(ui.ctx(), scroll_id);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(scroll_salt)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(BREADCRUMB_POPUP_MAX_H)
+        .auto_shrink([false, true]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(ui, add_contents);
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = scroll_out.inner_rect.right() + 4.0;
+        let rail_top = scroll_out.inner_rect.top() + 2.0;
+        let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            pos2(rail_right - 12.0, rail_top),
+            pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_simple(
+            ui,
+            &scroll_out,
+            rail_rect,
+            1.5,
+            crate::scrollbar::ScrollBarVariant::Slim,
+            t,
+        );
+    }
+}
+
+struct SiblingPopupSpec<'a> {
+    parent_path: &'a str,
+    active_path: &'a str,
+    siblings: &'a [FolderNode],
+    row_h: f32,
+}
+
+fn draw_sibling_folder_popup_contents(
+    ui: &mut egui::Ui,
+    spec: SiblingPopupSpec<'_>,
+    t: &Tokens,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let header = if spec.parent_path.is_empty() {
+        "In Library".to_string()
+    } else {
+        format!("In {}", folder_leaf(spec.parent_path))
+    };
+    draw_breadcrumb_popup_header(ui, &header, t);
+    draw_scrollable_breadcrumb_popup(
+        ui,
+        ("papercraft_crumb_siblings_scroll", spec.parent_path),
+        t,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for node in spec.siblings {
+                let is_active = node.path.eq_ignore_ascii_case(spec.active_path);
+                let vis = folder_visual_colors(node.color, t);
+                let icon = folder_nav_icon(NavMode::Popup, is_active);
+                let resp = draw_breadcrumb_popup_row(
+                    ui,
+                    BreadcrumbPopupRowSpec {
+                        icon,
+                        icon_color: vis.icon,
+                        label: node.name(),
+                        indent: 0.0,
+                        selected: is_active,
+                        selected_fill: vis.soft_fill,
+                        selected_text: vis.selected_text,
+                        count: (node.total_notebooks > 0).then_some(node.total_notebooks),
+                        row_h: spec.row_h,
+                    },
+                    t,
+                );
+                if resp.clicked() {
+                    if !is_active {
+                        actions.push(LibraryAction::Navigate(LibraryScope::Folder(
+                            node.path.clone(),
+                        )));
+                    }
+                    ui.close();
+                }
+            }
+        },
+    );
+}
+
+fn draw_hidden_ancestors_popup_contents(
+    ui: &mut egui::Ui,
+    hidden_indices: &[usize],
+    render: &BreadcrumbRenderCtx<'_>,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let t = render.t;
+    draw_breadcrumb_popup_header(ui, "Parent levels", t);
+    draw_scrollable_breadcrumb_popup(
+        ui,
+        ("papercraft_crumb_hidden_scroll", "ancestors"),
+        t,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (depth_offset, &entry_idx) in hidden_indices.iter().enumerate() {
+                let Some(entry) = render.entries.get(entry_idx) else {
+                    continue;
+                };
+                let (icon, icon_color) = match &entry.scope {
+                    LibraryScope::All => (Icon::Library, t.icon_fg),
+                    LibraryScope::Folder(path) => {
+                        let custom = render
+                            .tree
+                            .iter()
+                            .find(|n| n.path.eq_ignore_ascii_case(path))
+                            .and_then(|n| n.color);
+                        (
+                            folder_nav_icon(NavMode::Popup, false),
+                            folder_visual_colors(custom, t).icon,
+                        )
+                    }
+                    other => (other.icon(), t.icon_fg),
+                };
+                let indent = (depth_offset.min(4) as f32) * 8.0;
+                let resp = draw_breadcrumb_popup_row(
+                    ui,
+                    BreadcrumbPopupRowSpec {
+                        icon,
+                        icon_color,
+                        label: &entry.label,
+                        indent,
+                        selected: false,
+                        selected_fill: t.accent_soft,
+                        selected_text: t.accent,
+                        count: None,
+                        row_h: render.m.popup_row_h,
+                    },
+                    t,
+                );
+                if resp.clicked() {
+                    actions.push(LibraryAction::Navigate(entry.scope.clone()));
+                    ui.close();
+                }
+            }
+        },
+    );
 }
 
 /// Layout specification for the folder cards grid in the Home library.
@@ -6204,6 +7473,372 @@ mod tests {
             thumb.left() >= content_right && thumb.right() <= drawer.right(),
             "Library drawer scrollbar {thumb:?} must sit inside right gutter [{content_right}, {}]",
             drawer.right()
+        );
+    }
+
+    #[test]
+    fn breadcrumb_layout_adapts_from_desktop_full_path_to_mobile_compact_collapse() {
+        let mut app = PaperCraftApp::default();
+        for folder in [
+            "University/2026/Semester 1/Engineering/Math/Calculus",
+            "University/2026/Semester 1/Engineering/Math/Algebra",
+            "University/2026/Semester 1/Engineering/Physics",
+        ] {
+            app.session
+                .execute("library.folder.create", &json!({ "path": folder }))
+                .unwrap();
+        }
+        let tree = folder_tree(&app);
+        let scope = LibraryScope::Folder(
+            "University/2026/Semester 1/Engineering/Math/Calculus".to_string(),
+        );
+        let entries = build_breadcrumb_entries(&scope, &tree);
+        assert_eq!(entries.len(), 7);
+        assert!(entries[5].has_siblings, "Math has sibling Physics");
+        assert!(entries[6].has_siblings, "Calculus has sibling Algebra");
+
+        let widths = [42.0_f32, 62.0, 32.0, 68.0, 74.0, 34.0, 54.0];
+        let desk = BreadcrumbMetrics::for_touch(false);
+        let touch = BreadcrumbMetrics::for_touch(true);
+
+        // Wide desktop keeps the complete hierarchy untruncated.
+        let wide = plan_breadcrumb_layout(&entries, &widths, 900.0, desk, false);
+        assert!(wide.hidden.is_empty());
+        assert_eq!(wide.leading.len(), 7);
+        assert!(wide.leading.iter().all(|s| !s.truncated));
+
+        // Medium width keeps Library + overflow + trailing ancestors.
+        let medium = plan_breadcrumb_layout(&entries, &widths, 360.0, desk, false);
+        assert_eq!(medium.leading.len(), 1);
+        assert_eq!(medium.leading[0].entry_index, 0);
+        assert!(!medium.hidden.is_empty());
+        assert_eq!(medium.hidden[0], 1);
+        assert_eq!(medium.trailing.last().unwrap().entry_index, 6);
+
+        // Narrow mobile folds Library into `…` so parent + current remain readable.
+        let long_widths = [44.0_f32, 96.0, 60.0, 96.0, 120.0, 130.0, 148.0];
+        let mobile = plan_breadcrumb_layout(&entries, &long_widths, 310.0, touch, true);
+        assert!(mobile.leading.is_empty());
+        assert_eq!(mobile.hidden, vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            mobile
+                .trailing
+                .iter()
+                .map(|s| s.entry_index)
+                .collect::<Vec<_>>(),
+            vec![5, 6]
+        );
+
+        // Ultra-narrow falls back to `… > Current` without panicking.
+        let tiny = plan_breadcrumb_layout(&entries, &long_widths, 140.0, touch, true);
+        assert!(tiny.leading.is_empty());
+        assert_eq!(tiny.hidden, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(tiny.trailing.len(), 1);
+        assert_eq!(tiny.trailing[0].entry_index, 6);
+
+        // Hostile widths (NaN, Infinity, negative, zero) always produce a valid plan.
+        for bad_w in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -50.0, 0.0] {
+            let safe = plan_breadcrumb_layout(&entries, &long_widths, bad_w, desk, false);
+            let visible_count = safe.leading.len() + safe.trailing.len();
+            assert!(
+                visible_count >= 1,
+                "expected visible crumb for width {bad_w}"
+            );
+        }
+    }
+
+    #[test]
+    fn breadcrumb_up_button_sibling_switcher_and_overflow_menu_navigate_end_to_end() {
+        fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        fn click_breadcrumb(
+            ctx: &egui::Context,
+            scope: &LibraryScope,
+            tree: &[FolderNode],
+            viewport: Vec2,
+            touch: bool,
+            pos: egui::Pos2,
+            t0: f64,
+        ) -> (Vec<LibraryAction>, Vec<(String, Rect)>) {
+            let t = Tokens::light();
+            let mut actions = Vec::new();
+            let mut texts = Vec::new();
+            for (step, pressed) in [(0.0, true), (0.04, false), (0.08, false)] {
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if step < 0.06 {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        time: Some(t0 + step),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            draw_scope_breadcrumb(
+                                ui,
+                                BreadcrumbContext {
+                                    scope,
+                                    tree,
+                                    touch_ergonomics: touch,
+                                    popup_max_width: 236.0,
+                                },
+                                &t,
+                                &mut actions,
+                            );
+                        });
+                    },
+                );
+                texts = collect_texts(&out.shapes);
+                out.drop_without_applying_deltas();
+            }
+            (actions, texts)
+        }
+
+        let mut app = PaperCraftApp::default();
+        for folder in ["Math/Algebra", "Math/Calculus", "Math/Geometry", "Physics"] {
+            app.session
+                .execute("library.folder.create", &json!({ "path": folder }))
+                .unwrap();
+        }
+        let tree = folder_tree(&app);
+        let scope = LibraryScope::Folder("Math/Calculus".to_string());
+        let ctx = egui::Context::default();
+        let desktop = Vec2::new(680.0, 380.0);
+        let t = Tokens::light();
+
+        // Prime initial desktop frame and verify all crumbs fit on one row.
+        let mut up_center = egui::Pos2::ZERO;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, desktop)),
+                time: Some(0.01),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let origin = ui.cursor().min;
+                    up_center = pos2(origin.x + 12.0, origin.y + 12.0);
+                    let mut actions = Vec::new();
+                    draw_scope_breadcrumb(
+                        ui,
+                        BreadcrumbContext {
+                            scope: &scope,
+                            tree: &tree,
+                            touch_ergonomics: false,
+                            popup_max_width: 236.0,
+                        },
+                        &t,
+                        &mut actions,
+                    );
+                });
+            },
+        );
+        let initial_texts = collect_texts(&out.shapes);
+        out.drop_without_applying_deltas();
+
+        let lib_r = initial_texts
+            .iter()
+            .find(|(s, _)| s == "Library")
+            .expect("Library crumb")
+            .1;
+        let math_r = initial_texts
+            .iter()
+            .find(|(s, _)| s == "Math")
+            .expect("Math crumb")
+            .1;
+        let calc_r = initial_texts
+            .iter()
+            .find(|(s, _)| s == "Calculus")
+            .expect("Calculus crumb")
+            .1;
+        assert!((lib_r.center().y - calc_r.center().y).abs() <= 2.0);
+        assert!(lib_r.right() < math_r.left());
+        assert!(math_r.right() < calc_r.left());
+
+        // 1. Clicking `[<]` up button jumps straight to immediate parent (`Math`).
+        let (up_actions, _) =
+            click_breadcrumb(&ctx, &scope, &tree, desktop, false, up_center, 0.20);
+        assert_eq!(
+            up_actions,
+            vec![LibraryAction::Navigate(LibraryScope::Folder(
+                "Math".to_string()
+            ))]
+        );
+
+        // 2. Clicking current folder (`Calculus ⌄`) opens sibling menu; clicking `Algebra` navigates directly.
+        let (_, popup_texts) =
+            click_breadcrumb(&ctx, &scope, &tree, desktop, false, calc_r.center(), 0.50);
+        assert!(
+            popup_texts.iter().any(|(s, _)| s == "In Math"),
+            "expected sibling popup header 'In Math', got {popup_texts:?}"
+        );
+        let algebra_pos = popup_texts
+            .iter()
+            .find(|(s, _)| s == "Algebra")
+            .expect("Algebra sibling entry")
+            .1
+            .center();
+        let (sib_actions, _) =
+            click_breadcrumb(&ctx, &scope, &tree, desktop, false, algebra_pos, 0.80);
+        assert_eq!(
+            sib_actions,
+            vec![LibraryAction::Navigate(LibraryScope::Folder(
+                "Math/Algebra".to_string()
+            ))]
+        );
+
+        // 3. Desktop separator between `Library` and `Math` switches `Math`'s siblings (`Physics`).
+        let sep_pos = pos2((lib_r.right() + math_r.left()) * 0.5, math_r.center().y);
+        let (_, anc_popup_texts) =
+            click_breadcrumb(&ctx, &scope, &tree, desktop, false, sep_pos, 1.10);
+        assert!(
+            anc_popup_texts.iter().any(|(s, _)| s == "In Library"),
+            "expected top-level sibling popup 'In Library', got {anc_popup_texts:?}"
+        );
+        let physics_pos = anc_popup_texts
+            .iter()
+            .find(|(s, _)| s == "Physics")
+            .expect("Physics top-level sibling")
+            .1
+            .center();
+        let (anc_sib_actions, _) =
+            click_breadcrumb(&ctx, &scope, &tree, desktop, false, physics_pos, 1.40);
+        assert_eq!(
+            anc_sib_actions,
+            vec![LibraryAction::Navigate(LibraryScope::Folder(
+                "Physics".to_string()
+            ))]
+        );
+
+        // 4. Touch mode keeps separators passive so mobile taps never misfire on chevrons.
+        let entries = build_breadcrumb_entries(&scope, &tree);
+        assert!(separator_is_interactive(&entries, 1, false));
+        assert!(!separator_is_interactive(&entries, 1, true));
+        assert!(!separator_is_interactive(&entries, 2, false));
+
+        // 5. Mobile deep path collapses leading ancestors into `…` and opens Parent levels menu.
+        let mut mobile_app = PaperCraftApp::default();
+        for folder in [
+            "University/2026/Semester 1/Differential Equations/Applied Multivariable Calculus",
+            "University/2026/Semester 1/Differential Equations/Applied Linear Algebra",
+        ] {
+            mobile_app
+                .session
+                .execute("library.folder.create", &json!({ "path": folder }))
+                .unwrap();
+        }
+        let mobile_tree = folder_tree(&mobile_app);
+        let mobile_scope = LibraryScope::Folder(
+            "University/2026/Semester 1/Differential Equations/Applied Multivariable Calculus"
+                .to_string(),
+        );
+        let mobile_ctx = egui::Context::default();
+        let mobile_vp = Vec2::new(340.0, 420.0);
+        let mut ellipsis_center = egui::Pos2::ZERO;
+        let out = mobile_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, mobile_vp)),
+                time: Some(0.01),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let origin = ui.cursor().min;
+                    let m_touch = BreadcrumbMetrics::for_touch(true);
+                    ellipsis_center = pos2(
+                        origin.x
+                            + m_touch.up_btn_w
+                            + m_touch.up_gap
+                            + m_touch.item_gap * 2.0
+                            + m_touch.ellipsis_w * 0.5,
+                        origin.y + m_touch.row_h * 0.5,
+                    );
+                    let mut actions = Vec::new();
+                    draw_scope_breadcrumb(
+                        ui,
+                        BreadcrumbContext {
+                            scope: &mobile_scope,
+                            tree: &mobile_tree,
+                            touch_ergonomics: true,
+                            popup_max_width: 236.0,
+                        },
+                        &t,
+                        &mut actions,
+                    );
+                });
+            },
+        );
+        let mobile_texts = collect_texts(&out.shapes);
+        out.drop_without_applying_deltas();
+        assert!(
+            mobile_texts
+                .iter()
+                .all(|(_, r)| r.right() <= mobile_vp.x + 1.0),
+            "mobile breadcrumb must never overflow viewport: {mobile_texts:?}"
+        );
+        let (_, hidden_menu_texts) = click_breadcrumb(
+            &mobile_ctx,
+            &mobile_scope,
+            &mobile_tree,
+            mobile_vp,
+            true,
+            ellipsis_center,
+            0.20,
+        );
+        assert!(
+            hidden_menu_texts.iter().any(|(s, _)| s == "Parent levels"),
+            "expected 'Parent levels' menu header, got {hidden_menu_texts:?}"
+        );
+        let uni_pos = hidden_menu_texts
+            .iter()
+            .find(|(s, _)| s == "University")
+            .expect("University entry inside hidden ancestors popup")
+            .1
+            .center();
+        let (jump_actions, _) = click_breadcrumb(
+            &mobile_ctx,
+            &mobile_scope,
+            &mobile_tree,
+            mobile_vp,
+            true,
+            uni_pos,
+            0.50,
+        );
+        assert_eq!(
+            jump_actions,
+            vec![LibraryAction::Navigate(LibraryScope::Folder(
+                "University".to_string()
+            ))]
         );
     }
 }

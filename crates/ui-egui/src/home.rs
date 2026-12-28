@@ -15,10 +15,10 @@ use crate::icons::{
     compact_icon_button, icon_button, paint_icon, sidebar_edge_button_sized, toolbar_icon_button,
 };
 use crate::library_folders::{
-    FOLDER_NAV_ICON_ASPECT, FolderGridSpec, FolderListSpec, FolderNode, LibraryAction,
-    LibraryScope, NotebookDragPayload, SIDEBAR_MIN_VIEWPORT, apply_library_action, current_scope,
-    display_folder_path, draw_scope_breadcrumb, draw_subfolder_list, draw_subfolder_tiles,
-    folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
+    BreadcrumbContext, FOLDER_NAV_ICON_ASPECT, FolderGridSpec, FolderListSpec, FolderNode,
+    LibraryAction, LibraryScope, NotebookDragPayload, SIDEBAR_MIN_VIEWPORT, apply_library_action,
+    current_scope, display_folder_path, draw_scope_breadcrumb, draw_subfolder_list,
+    draw_subfolder_tiles, folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
     move_to_folder_menu_contents, path_within, plural, show_sidebar_panel_in, subfolders_of,
 };
 use crate::modal::{self, ActiveModal};
@@ -1875,8 +1875,19 @@ fn draw_library_section_header(
     t: &Tokens,
 ) {
     let mut clicks = SectionHeaderClicks::default();
-    draw_scope_breadcrumb(ui, info.scope, t, &mut clicks.actions);
-    ui.add_space(6.0);
+    let breadcrumb_popup_w = clamped_home_popup_width(app, ui.ctx(), 236.0, false);
+    draw_scope_breadcrumb(
+        ui,
+        BreadcrumbContext {
+            scope: info.scope,
+            tree: info.tree,
+            touch_ergonomics: app.view.touch_ergonomics_active,
+            popup_max_width: breadcrumb_popup_w,
+        },
+        t,
+        &mut clicks.actions,
+    );
+    ui.add_space(4.0);
     let scope_color = match info.scope {
         LibraryScope::Folder(path) => app.session.prefs.folder_color(path),
         LibraryScope::Tag(tag) => app.session.prefs.tag_color(tag),
