@@ -6822,8 +6822,21 @@ impl PaperCraftApp {
         self.sync_platform_ime_session(&ctx);
         self.sync_system_back_enabled(&ctx);
         self.flush_web_cache_if_needed();
-        if let Some(cb) = self.hooks.on_first_frame.take() {
-            cb();
+        self.advance_first_frame_guard(&ctx);
+    }
+
+    fn advance_first_frame_guard(&mut self, ctx: &egui::Context) {
+        if self.hooks.on_first_frame.is_none() {
+            return;
+        }
+        if self.frame_counter >= 3 {
+            if let Some(cb) = self.hooks.on_first_frame.take() {
+                cb();
+            }
+        } else {
+            // Keep the startup crash guard armed until at least two GPU swapchain presents
+            // have completed without hanging or crashing the driver.
+            ctx.request_repaint();
         }
     }
 
@@ -16732,5 +16745,33 @@ mod tests {
             hud_app.view.active_modal,
             Some(modal::ActiveModal::FirstAccessNickname)
         );
+    }
+
+    #[test]
+    fn on_first_frame_guard_waits_for_two_presented_frames_before_firing() {
+        let fires = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fires_cb = std::sync::Arc::clone(&fires);
+        let hooks = PlatformHooks {
+            on_first_frame: Some(Box::new(move || {
+                fires_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        let ctx = egui::Context::default();
+        let screen_size = egui::vec2(1280.0, 800.0);
+        let mut time_s = 0.0;
+
+        let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        assert_eq!(fires.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        assert_eq!(fires.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        assert_eq!(fires.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        assert_eq!(fires.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

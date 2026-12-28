@@ -299,6 +299,15 @@ struct EXCEPTION_POINTERS {
     context_record: *mut std::ffi::c_void,
 }
 
+#[repr(C)]
+struct OVERLAPPED {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    h_event: *mut std::ffi::c_void,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBoxW(
@@ -410,6 +419,27 @@ unsafe extern "system" {
     ) -> i32;
     fn DisconnectNamedPipe(h_named_pipe: *mut std::ffi::c_void) -> i32;
     fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
+    fn CreateEventW(
+        lp_event_attributes: *const std::ffi::c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
+    fn ResetEvent(h_event: *mut std::ffi::c_void) -> i32;
+    fn WaitForMultipleObjects(
+        n_count: u32,
+        lp_handles: *const *mut std::ffi::c_void,
+        b_wait_all: i32,
+        dw_milliseconds: u32,
+    ) -> u32;
+    fn GetOverlappedResult(
+        h_file: *mut std::ffi::c_void,
+        lp_overlapped: *mut OVERLAPPED,
+        lp_number_of_bytes_transferred: *mut u32,
+        b_wait: i32,
+    ) -> i32;
+    fn CancelIo(h_file: *mut std::ffi::c_void) -> i32;
     fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
     fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
@@ -552,12 +582,17 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 const OPEN_EXISTING: u32 = 3;
 const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
 const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const PIPE_TYPE_MESSAGE: u32 = 0x0000_0004;
 const PIPE_READMODE_MESSAGE: u32 = 0x0000_0002;
 const PIPE_WAIT: u32 = 0x0000_0000;
 const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
 const ERROR_PIPE_BUSY: u32 = 231;
 const ERROR_PIPE_CONNECTED: u32 = 535;
+const ERROR_IO_PENDING: u32 = 997;
+const WAIT_OBJECT_0: u32 = 0x0000_0000;
+const INFINITE: u32 = 0xFFFF_FFFF;
+const IPC_IO_TIMEOUT_MS: u32 = 2000;
 const MAX_AUMID_CHARS: usize = 128;
 const MAX_IPC_KEY_CHARS: usize = 64;
 const MAX_IPC_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -1932,10 +1967,131 @@ pub fn try_send_open_files_to_running_instance(instance_key: &str, paths: &[Path
     ok != 0 && read_n as usize == IPC_ACK_BYTES.len() && ack == IPC_ACK_BYTES
 }
 
+struct SharedEventHandle(*mut std::ffi::c_void);
+
+// SAFETY: Win32 event kernel objects support concurrent `SetEvent` / `WaitForMultipleObjects`
+// across threads and are closed once when the last owning `Arc` is dropped.
+unsafe impl Send for SharedEventHandle {}
+// SAFETY: See `Send` impl above; `SharedEventHandle` only exposes thread-safe Win32 event waits/signals.
+unsafe impl Sync for SharedEventHandle {}
+
+impl SharedEventHandle {
+    fn new_manual_reset() -> Option<Self> {
+        // SAFETY: Creating an unnamed manual-reset initially non-signaled Win32 event uses no pointers.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        (!handle.is_null() && handle != INVALID_HANDLE_VALUE).then_some(Self(handle))
+    }
+
+    fn signal(&self) {
+        // SAFETY: `self.0` is a live owned Win32 event handle.
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+}
+
+impl Drop for SharedEventHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `self.0` is a valid owned Win32 event handle closed once on final drop.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+enum OverlappedWait {
+    Completed(u32),
+    Stopped,
+    Failed,
+}
+
+fn wait_overlapped_or_stop(
+    pipe: *mut std::ffi::c_void,
+    ov: &mut OVERLAPPED,
+    io_event: *mut std::ffi::c_void,
+    stop_event: *mut std::ffi::c_void,
+    timeout_ms: u32,
+) -> OverlappedWait {
+    let handles = [io_event, stop_event];
+    // SAFETY: `handles` contains two valid live Win32 event handles (`io_event` and `stop_event`).
+    let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms) };
+    if wait == WAIT_OBJECT_0 {
+        let mut transferred: u32 = 0;
+        // SAFETY: `pipe` is an overlapped pipe handle and `io_event` signaled I/O completion for `ov`.
+        let ok = unsafe { GetOverlappedResult(pipe, ov, &mut transferred, 0) };
+        if ok != 0 {
+            OverlappedWait::Completed(transferred)
+        } else {
+            OverlappedWait::Failed
+        }
+    } else {
+        // Cancel pending overlapped I/O and wait for kernel completion before `ov` or any associated
+        // buffer goes out of scope so the OS never writes into freed stack/heap memory.
+        // SAFETY: `pipe` is owned by the calling worker thread and `ov` stays alive through `GetOverlappedResult`.
+        unsafe {
+            let _ = CancelIo(pipe);
+            let mut ignored: u32 = 0;
+            let _ = GetOverlappedResult(pipe, ov, &mut ignored, 1);
+        }
+        if wait == WAIT_OBJECT_0 + 1 {
+            OverlappedWait::Stopped
+        } else {
+            OverlappedWait::Failed
+        }
+    }
+}
+
+fn write_all_overlapped(
+    pipe: *mut std::ffi::c_void,
+    bytes: &[u8],
+    io_event: *mut std::ffi::c_void,
+    stop_event: *mut std::ffi::c_void,
+) -> bool {
+    let Ok(len) = u32::try_from(bytes.len()) else {
+        return false;
+    };
+    // SAFETY: `io_event` is a valid manual-reset Win32 event owned by the worker thread.
+    unsafe {
+        let _ = ResetEvent(io_event);
+    }
+    let mut ov = OVERLAPPED {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        h_event: io_event,
+    };
+    let mut written: u32 = 0;
+    // SAFETY: `pipe` is an open overlapped pipe handle, `bytes` is valid for `len` bytes, and `ov`
+    // remains alive until either synchronous completion or `wait_overlapped_or_stop` completes/cancels I/O.
+    let ok = unsafe {
+        WriteFile(
+            pipe,
+            bytes.as_ptr(),
+            len,
+            &mut written,
+            std::ptr::from_mut(&mut ov).cast::<std::ffi::c_void>(),
+        )
+    };
+    if ok != 0 {
+        return written == len;
+    }
+    // SAFETY: `GetLastError` reads the calling thread's error state after `WriteFile`.
+    if unsafe { GetLastError() } != ERROR_IO_PENDING {
+        return false;
+    }
+    matches!(
+        wait_overlapped_or_stop(pipe, &mut ov, io_event, stop_event, IPC_IO_TIMEOUT_MS),
+        OverlappedWait::Completed(n) if n == len
+    )
+}
+
 /// Local-only single-instance named pipe listener receiving OS file-open requests.
 pub struct SingleInstancePipeServer {
-    pipe_name: String,
     stop: Arc<AtomicBool>,
+    stop_event: Arc<SharedEventHandle>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1947,13 +2103,16 @@ impl SingleInstancePipeServer {
         on_files: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
     ) -> Option<Self> {
         let pipe_name = build_open_file_pipe_name(instance_key).ok()?;
+        let stop_event = Arc::new(SharedEventHandle::new_manual_reset()?);
+        let io_event = SharedEventHandle::new_manual_reset()?;
         let pipe_name_wide = str_to_wide_null(&pipe_name);
         // SAFETY: `pipe_name_wide` is NUL-terminated UTF-16; `FILE_FLAG_FIRST_PIPE_INSTANCE` enforces
-        // exclusive ownership and `PIPE_REJECT_REMOTE_CLIENTS` restricts access to local processes only.
+        // exclusive ownership, `FILE_FLAG_OVERLAPPED` allows deterministic cancellation on shutdown,
+        // and `PIPE_REJECT_REMOTE_CLIENTS` restricts access to local processes only.
         let handle = unsafe {
             CreateNamedPipeW(
                 pipe_name_wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 4096,
@@ -1968,35 +2127,130 @@ impl SingleInstancePipeServer {
         let guard = WinHandleGuard(handle);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let thread_stop_event = Arc::clone(&stop_event);
         let worker = std::thread::Builder::new()
             .name("papercraft-open-file-ipc".to_string())
-            .spawn(move || run_open_file_pipe_loop(guard, thread_stop, on_files))
+            .spawn(move || {
+                run_open_file_pipe_loop(guard, io_event, thread_stop_event, thread_stop, on_files)
+            })
             .ok()?;
         Some(Self {
-            pipe_name,
             stop,
+            stop_event,
             worker: Some(worker),
         })
     }
 }
 
+enum PipeAcceptStatus {
+    Connected,
+    Retry,
+    Stopped,
+}
+
+fn accept_pipe_client(
+    pipe: *mut std::ffi::c_void,
+    io_event: *mut std::ffi::c_void,
+    stop_event: *mut std::ffi::c_void,
+) -> PipeAcceptStatus {
+    // SAFETY: `io_event` is a valid manual-reset Win32 event owned exclusively by this worker thread.
+    unsafe {
+        let _ = ResetEvent(io_event);
+    }
+    let mut connect_ov = OVERLAPPED {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        h_event: io_event,
+    };
+    // SAFETY: `pipe` is an exclusively owned overlapped message-mode named pipe server handle,
+    // and `connect_ov` remains alive until synchronous completion or `wait_overlapped_or_stop`.
+    let connected = unsafe {
+        ConnectNamedPipe(
+            pipe,
+            std::ptr::from_mut(&mut connect_ov).cast::<std::ffi::c_void>(),
+        )
+    };
+    if connected != 0 {
+        return PipeAcceptStatus::Connected;
+    }
+    // SAFETY: `GetLastError` reads the calling thread's error state after `ConnectNamedPipe`.
+    let err = unsafe { GetLastError() };
+    if err == ERROR_PIPE_CONNECTED {
+        return PipeAcceptStatus::Connected;
+    }
+    if err != ERROR_IO_PENDING {
+        return PipeAcceptStatus::Retry;
+    }
+    match wait_overlapped_or_stop(pipe, &mut connect_ov, io_event, stop_event, INFINITE) {
+        OverlappedWait::Completed(_) => PipeAcceptStatus::Connected,
+        OverlappedWait::Stopped => PipeAcceptStatus::Stopped,
+        OverlappedWait::Failed => PipeAcceptStatus::Retry,
+    }
+}
+
+fn read_pipe_message(
+    pipe: *mut std::ffi::c_void,
+    buf: &mut [u8],
+    io_event: *mut std::ffi::c_void,
+    stop_event: *mut std::ffi::c_void,
+) -> OverlappedWait {
+    let Ok(buf_len) = u32::try_from(buf.len()) else {
+        return OverlappedWait::Failed;
+    };
+    // SAFETY: `io_event` is a valid manual-reset Win32 event owned exclusively by this worker thread.
+    unsafe {
+        let _ = ResetEvent(io_event);
+    }
+    let mut read_ov = OVERLAPPED {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        h_event: io_event,
+    };
+    let mut read_n: u32 = 0;
+    // SAFETY: `pipe` is a connected overlapped message-mode pipe and `buf` holds `buf_len` bytes
+    // through completion or cancellation in `wait_overlapped_or_stop`.
+    let read_ok = unsafe {
+        ReadFile(
+            pipe,
+            buf.as_mut_ptr(),
+            buf_len,
+            &mut read_n,
+            std::ptr::from_mut(&mut read_ov).cast::<std::ffi::c_void>(),
+        )
+    };
+    if read_ok != 0 {
+        return OverlappedWait::Completed(read_n);
+    }
+    // SAFETY: `GetLastError` reads the calling thread's error state after `ReadFile`.
+    if unsafe { GetLastError() } != ERROR_IO_PENDING {
+        return OverlappedWait::Failed;
+    }
+    wait_overlapped_or_stop(pipe, &mut read_ov, io_event, stop_event, IPC_IO_TIMEOUT_MS)
+}
+
 fn run_open_file_pipe_loop(
     pipe: WinHandleGuard,
+    io_event: SharedEventHandle,
+    stop_event: Arc<SharedEventHandle>,
     stop: Arc<AtomicBool>,
     on_files: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
 ) {
     let mut buf = vec![0_u8; MAX_IPC_PAYLOAD_BYTES];
     while !stop.load(Ordering::Acquire) {
-        // SAFETY: `pipe.0` is an exclusively owned message-mode named pipe server handle.
-        let connected = unsafe { ConnectNamedPipe(pipe.0, std::ptr::null_mut()) };
-        // SAFETY: `GetLastError` reads the calling thread's error state after `ConnectNamedPipe`.
-        let err = if connected == 0 {
-            unsafe { GetLastError() }
-        } else {
-            0
-        };
-        if connected == 0 && err != ERROR_PIPE_CONNECTED {
-            continue;
+        match accept_pipe_client(pipe.0, io_event.0, stop_event.0) {
+            PipeAcceptStatus::Connected => {}
+            PipeAcceptStatus::Stopped => break,
+            PipeAcceptStatus::Retry => {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
         }
         if stop.load(Ordering::Acquire) {
             // SAFETY: `pipe.0` is connected and owned by this loop.
@@ -2004,25 +2258,29 @@ fn run_open_file_pipe_loop(
             break;
         }
 
-        let mut read_n: u32 = 0;
-        // SAFETY: `pipe.0` is a connected message-mode pipe and `buf` holds `MAX_IPC_PAYLOAD_BYTES` bytes.
-        let read_ok = unsafe {
-            ReadFile(
-                pipe.0,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                &mut read_n,
-                std::ptr::null_mut(),
-            )
+        let bytes_read = match read_pipe_message(pipe.0, &mut buf, io_event.0, stop_event.0) {
+            OverlappedWait::Completed(n) => Some(n),
+            OverlappedWait::Stopped => {
+                // SAFETY: `pipe.0` is connected and owned by this loop.
+                let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+                break;
+            }
+            OverlappedWait::Failed => None,
         };
-        if read_ok != 0 && read_n > 0 {
-            let paths = decode_ipc_paths(&buf[..(read_n as usize).min(buf.len())]);
-            let _ = write_all_handle(pipe.0, IPC_ACK_BYTES);
-            // SAFETY: `pipe.0` is connected and owned by this loop.
-            let _ = unsafe { FlushFileBuffers(pipe.0) };
+
+        if let Some(n) = bytes_read
+            && n > 0
+        {
+            let paths = decode_ipc_paths(&buf[..(n as usize).min(buf.len())]);
+            if write_all_overlapped(pipe.0, IPC_ACK_BYTES, io_event.0, stop_event.0)
+                && !stop.load(Ordering::Acquire)
+            {
+                // SAFETY: `pipe.0` is connected and owned by this loop.
+                let _ = unsafe { FlushFileBuffers(pipe.0) };
+            }
             // SAFETY: `pipe.0` is connected and owned by this loop.
             let _ = unsafe { DisconnectNamedPipe(pipe.0) };
-            if !paths.is_empty() {
+            if !paths.is_empty() && !stop.load(Ordering::Acquire) {
                 on_files(paths);
             }
         } else {
@@ -2035,9 +2293,7 @@ fn run_open_file_pipe_loop(
 impl Drop for SingleInstancePipeServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        let pipe_name_wide = str_to_wide_null(&self.pipe_name);
-        let _wake = open_pipe_client(&pipe_name_wide);
-        drop(_wake);
+        self.stop_event.signal();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -2417,7 +2673,6 @@ fn maybe_clear_stale_pen_on_mouse(msg_time_ms: u32) {
         .load(Ordering::Relaxed)
         .then(|| msg_time_ms.wrapping_sub(LAST_PEN_TIME_MS.load(Ordering::Relaxed)));
     if should_clear_stale_pen_on_mouse(true, is_promoted, os_alive, elapsed) {
-        clear_repaint_waker();
         clear_active_pen();
         POINTER_KIND.store(
             encode_pointer_kind(WinPointerKind::Mouse),
@@ -3892,5 +4147,18 @@ mod tests {
         // Clean shutdown must join without blocking.
         drop(server);
         assert!(!try_send_open_files_to_running_instance(&key, &sent));
+    }
+
+    #[test]
+    fn single_instance_pipe_server_drops_immediately_without_client() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        for i in 0..5 {
+            let key = format!("drop_race_{}_{nanos}_{i}", std::process::id());
+            let server = SingleInstancePipeServer::start(&key, Arc::new(|_| {}))
+                .expect("pipe server should bind unique key");
+            drop(server);
+        }
     }
 }

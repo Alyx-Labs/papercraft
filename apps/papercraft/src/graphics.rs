@@ -2,12 +2,14 @@
 
 use std::fmt::Write as _;
 #[cfg(target_os = "windows")]
-use std::io::Read as _;
+use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(target_os = "windows")]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::mpsc;
 #[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
@@ -26,7 +28,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(target_os = "windows")]
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 #[cfg(target_os = "windows")]
-const MAX_PROBE_OUTPUT_BYTES: u64 = 4096;
+const PROBE_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+#[cfg(any(target_os = "windows", test))]
+const MAX_PROBE_OUTPUT_BYTES: usize = 4096;
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GraphicsProfile {
@@ -443,6 +449,9 @@ fn probe_profile_in_process(profile: GraphicsProfile) -> Result<(), String> {
     };
     let adapter = &adapters[idx];
     let info = &infos[idx];
+    if let Some(reason) = legacy_intel_dx12_driver_reason(info) {
+        return Err(reason);
+    }
     let dev_desc = papercraft_ui_egui::compatible_wgpu_device_descriptor(adapter);
     let (device, _queue) = poll_future_sync(adapter.request_device(&dev_desc))
         .ok_or_else(|| "request_device did not finish".to_string())?
@@ -476,6 +485,54 @@ fn probe_profile_in_process(profile: GraphicsProfile) -> Result<(), String> {
         info.name, info.backend, info.device_type
     );
     Ok(())
+}
+
+const INTEL_PCI_VENDOR_ID: u32 = 0x8086;
+const MIN_STABLE_INTEL_DX12_DRIVER_MAJOR: u32 = 27;
+
+fn parse_driver_major_version(driver: &str) -> Option<u32> {
+    let trimmed = driver.trim();
+    let major_str = trimmed.split('.').next()?.trim();
+    if major_str.is_empty() {
+        return None;
+    }
+    major_str.parse::<u32>().ok()
+}
+
+fn is_legacy_intel_dx12_driver_fields(
+    backend: wgpu::Backend,
+    device_type: wgpu::DeviceType,
+    vendor: u32,
+    name: &str,
+    driver: &str,
+) -> bool {
+    if backend != wgpu::Backend::Dx12 || device_type == wgpu::DeviceType::Cpu {
+        return false;
+    }
+    let is_intel = vendor == INTEL_PCI_VENDOR_ID || name.to_ascii_lowercase().contains("intel");
+    if !is_intel {
+        return false;
+    }
+    parse_driver_major_version(driver)
+        .is_some_and(|major| major > 0 && major < MIN_STABLE_INTEL_DX12_DRIVER_MAJOR)
+}
+
+fn legacy_intel_dx12_driver_reason(info: &wgpu::AdapterInfo) -> Option<String> {
+    if is_legacy_intel_dx12_driver_fields(
+        info.backend,
+        info.device_type,
+        info.vendor,
+        &info.name,
+        &info.driver,
+    ) {
+        Some(format!(
+            "skipping legacy Intel DX12 driver {} on {} (WDDM <= 2.6 drivers can hang swapchain presentation; update Intel graphics driver or pass --graphics=dx12 to override)",
+            info.driver.trim(),
+            info.name
+        ))
+    } else {
+        None
+    }
 }
 
 fn cache_path(dir: &Path) -> PathBuf {
@@ -554,14 +611,24 @@ pub(crate) fn humanize_exit_code(code: u32) -> String {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn read_pipe_bounded(pipe: Option<impl std::io::Read>) -> String {
-    let Some(reader) = pipe else {
-        return String::new();
-    };
-    let mut buf = Vec::new();
-    let _ = reader.take(MAX_PROBE_OUTPUT_BYTES).read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf)
+#[cfg(any(target_os = "windows", test))]
+fn drain_pipe_bounded(mut reader: impl std::io::Read) -> String {
+    let mut kept = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = MAX_PROBE_OUTPUT_BYTES.saturating_sub(kept.len());
+                if remaining > 0 {
+                    kept.extend_from_slice(&chunk[..n.min(remaining)]);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&kept)
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
@@ -570,13 +637,37 @@ fn read_pipe_bounded(pipe: Option<impl std::io::Read>) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn spawn_pipe_drainer(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+) -> Option<mpsc::Receiver<String>> {
+    let reader = pipe?;
+    let (tx, rx) = mpsc::channel();
+    match std::thread::Builder::new()
+        .name("papercraft-gfx-probe-pipe".to_string())
+        .spawn(move || {
+            let text = drain_pipe_bounded(reader);
+            let _ = tx.send(text);
+        }) {
+        Ok(_) => Some(rx),
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn collect_pipe_output(rx: Option<mpsc::Receiver<String>>) -> String {
+    rx.and_then(|r| r.recv_timeout(PROBE_PIPE_DRAIN_TIMEOUT).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
 fn run_child_probe(exe: &Path, profile: GraphicsProfile) -> ProbeRecord {
-    let spawned = Command::new(exe)
-        .arg(format!("{PROBE_ARG_PREFIX}{}", profile.id()))
+    let mut cmd = Command::new(exe);
+    cmd.arg(format!("{PROBE_ARG_PREFIX}{}", profile.id()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
+        .creation_flags(CREATE_NO_WINDOW);
+    let spawned = cmd.spawn();
     let mut child = match spawned {
         Ok(c) => c,
         Err(err) => {
@@ -588,6 +679,11 @@ fn run_child_probe(exe: &Path, profile: GraphicsProfile) -> ProbeRecord {
         }
     };
 
+    // Drain stdout/stderr concurrently so verbose GPU drivers never deadlock on Windows' 4 KiB
+    // anonymous pipe buffer, and bound post-exit collection so inherited handles cannot hang startup.
+    let stdout_rx = spawn_pipe_drainer(child.stdout.take());
+    let stderr_rx = spawn_pipe_drainer(child.stderr.take());
+
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let status = loop {
         match child.try_wait() {
@@ -596,10 +692,16 @@ fn run_child_probe(exe: &Path, profile: GraphicsProfile) -> ProbeRecord {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let stderr = collect_pipe_output(stderr_rx);
+                    let detail = if stderr.is_empty() {
+                        format!("timed out after {}s", PROBE_TIMEOUT.as_secs())
+                    } else {
+                        format!("timed out after {}s: {stderr}", PROBE_TIMEOUT.as_secs())
+                    };
                     return ProbeRecord {
                         profile,
                         ok: false,
-                        detail: format!("timed out after {}s", PROBE_TIMEOUT.as_secs()),
+                        detail,
                     };
                 }
                 std::thread::sleep(PROBE_POLL_INTERVAL);
@@ -616,8 +718,8 @@ fn run_child_probe(exe: &Path, profile: GraphicsProfile) -> ProbeRecord {
         }
     };
 
-    let stdout = read_pipe_bounded(child.stdout.take());
-    let stderr = read_pipe_bounded(child.stderr.take());
+    let stdout = collect_pipe_output(stdout_rx);
+    let stderr = collect_pipe_output(stderr_rx);
     let Some(st) = status else {
         return ProbeRecord {
             profile,
@@ -999,5 +1101,69 @@ mod tests {
         assert!(msg.contains("https://web.papercraft.ink/"));
         assert!(msg.contains("library/papercraft.log"));
         assert!(msg.contains("4 GB RAM"));
+    }
+
+    #[test]
+    fn drain_pipe_bounded_drains_large_streams_without_exceeding_cap() {
+        let mut payload = b"  line one \n\n line two \n".to_vec();
+        payload.resize(MAX_PROBE_OUTPUT_BYTES * 4, b'x');
+        let mut cursor = std::io::Cursor::new(payload);
+        let text = drain_pipe_bounded(&mut cursor);
+        assert_eq!(cursor.position() as usize, MAX_PROBE_OUTPUT_BYTES * 4);
+        assert!(text.starts_with("line one | line two | "));
+        assert!(text.len() <= MAX_PROBE_OUTPUT_BYTES + 16);
+    }
+
+    #[test]
+    fn legacy_intel_dx12_driver_guard_flags_old_wddm_26_and_allows_modern() {
+        assert!(is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) UHD Graphics 630",
+            "26.20.100.7262",
+        ));
+        assert!(!is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) UHD Graphics 630",
+            "31.0.101.2134",
+        ));
+        assert!(!is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) Iris(R) Xe Graphics",
+            "27.20.100.8681",
+        ));
+        assert!(!is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::Cpu,
+            0x1414,
+            "Microsoft Basic Render Driver",
+            "10.0.26100.10248",
+        ));
+        assert!(!is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) UHD Graphics 630",
+            "26.20.100.7262",
+        ));
+        assert!(!is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::DiscreteGpu,
+            0x10DE,
+            "NVIDIA GeForce RTX 3060",
+            "26.21.14.4250",
+        ));
+        assert!(!is_legacy_intel_dx12_driver_fields(
+            wgpu::Backend::Dx12,
+            wgpu::DeviceType::IntegratedGpu,
+            INTEL_PCI_VENDOR_ID,
+            "Intel(R) UHD Graphics 630",
+            "",
+        ));
     }
 }

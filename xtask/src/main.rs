@@ -10,6 +10,7 @@
 
 mod branding;
 mod layers;
+mod runtime_guard;
 mod update_dev_server;
 mod windows_msi;
 
@@ -372,6 +373,8 @@ fn run_release_check(extra_args: &[String]) -> Result<(), String> {
 fn run_ci() -> Result<(), String> {
     let count = layers::run()?;
     println!("layers ok ({count} workspace crates checked)");
+    let guard_count = runtime_guard::run()?;
+    println!("runtime-guard ok ({guard_count} source files checked)");
     run_cargo_step("Checking formatting", &["fmt", "--all", "--", "--check"])?;
     run_cargo_step(
         "Running Clippy",
@@ -398,6 +401,16 @@ fn main() -> ExitCode {
         Some("layers") => match layers::run() {
             Ok(count) => {
                 println!("layers ok ({count} workspace crates checked)");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("runtime-guard") => match runtime_guard::run() {
+            Ok(count) => {
+                println!("runtime-guard ok ({count} source files checked)");
                 ExitCode::SUCCESS
             }
             Err(err) => {
@@ -480,13 +493,13 @@ fn main() -> ExitCode {
         },
         Some(other) => {
             eprintln!(
-                "unknown xtask command `{other}` (expected: layers, branding, ci, release-check, web, web-build, update-dev-server, windows-msi, android-check, android-apk, or android-aab)"
+                "unknown xtask command `{other}` (expected: layers, runtime-guard, branding, ci, release-check, web, web-build, update-dev-server, windows-msi, android-check, android-apk, or android-aab)"
             );
             ExitCode::FAILURE
         }
         None => {
             eprintln!(
-                "usage: cargo xtask <layers|branding|ci|release-check|web|web-build|update-dev-server|windows-msi|android-check|android-apk|android-aab>"
+                "usage: cargo xtask <layers|runtime-guard|branding|ci|release-check|web|web-build|update-dev-server|windows-msi|android-check|android-apk|android-aab>"
             );
             ExitCode::FAILURE
         }
