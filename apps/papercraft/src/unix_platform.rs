@@ -145,6 +145,25 @@ fn map_wayland_pointer_kind(
         WaylandPointerKind::Mouse => PointerDeviceKind::Mouse,
         WaylandPointerKind::Pen => PointerDeviceKind::Pen,
         WaylandPointerKind::Touch => PointerDeviceKind::Touch,
+        WaylandPointerKind::Touchpad => PointerDeviceKind::Touchpad,
+        WaylandPointerKind::Trackpoint => PointerDeviceKind::Trackpoint,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn map_input_device_class(
+    cls: papercraft_tablet::input::InputDeviceClass,
+) -> papercraft_ui_egui::stylus::PointerDeviceKind {
+    use papercraft_tablet::input::InputDeviceClass;
+    use papercraft_ui_egui::stylus::PointerDeviceKind;
+
+    match cls {
+        InputDeviceClass::Unknown => PointerDeviceKind::Unknown,
+        InputDeviceClass::Mouse => PointerDeviceKind::Mouse,
+        InputDeviceClass::Stylus => PointerDeviceKind::Pen,
+        InputDeviceClass::Touch => PointerDeviceKind::Touch,
+        InputDeviceClass::Touchpad => PointerDeviceKind::Touchpad,
+        InputDeviceClass::Trackpoint => PointerDeviceKind::Trackpoint,
     }
 }
 
@@ -181,7 +200,7 @@ fn map_egui_cursor_to_wayland(
     }
 }
 
-/// Attaches the guest Wayland `zwp_tablet_v2` monitor when running under a native Wayland window.
+/// Attaches the native Linux tablet monitor (Wayland `zwp_tablet_v2` or X11 XInput2).
 #[cfg(target_os = "linux")]
 pub fn attach_wayland_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut PlatformHooks) {
     use papercraft_ui_egui::stylus::{ConnectedStylusInfo, PenSample};
@@ -189,10 +208,24 @@ pub fn attach_wayland_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut
         HasDisplayHandle as _, HasWindowHandle as _, RawDisplayHandle, RawWindowHandle,
     };
 
-    let (Ok(RawDisplayHandle::Wayland(display)), Ok(RawWindowHandle::Wayland(window))) = (
+    let (Ok(display_raw), Ok(window_raw)) = (
         cc.display_handle().map(|h| h.as_raw()),
         cc.window_handle().map(|h| h.as_raw()),
     ) else {
+        return;
+    };
+
+    if matches!(
+        window_raw,
+        RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
+    ) {
+        attach_x11_tablet_hooks(cc, hooks);
+        return;
+    }
+
+    let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) =
+        (display_raw, window_raw)
+    else {
         return;
     };
 
@@ -269,6 +302,13 @@ pub fn attach_wayland_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut
         m_sec_barrel.is_secondary_barrel_button_down()
     }));
 
+    let m_priority = Arc::clone(&monitor);
+    hooks.priority_button = Some(Box::new(move || m_priority.priority_button()));
+
+    let m_had_contact = Arc::clone(&monitor);
+    hooks.had_pen_contact_in_frame =
+        Some(Box::new(move || m_had_contact.take_had_contact_in_frame()));
+
     let m_barrel_press = Arc::clone(&monitor);
     hooks.barrel_press_count = Some(Box::new(move || m_barrel_press.take_barrel_press_count()));
 
@@ -301,6 +341,97 @@ pub fn attach_wayland_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut
     hooks.sync_tablet_cursor = Some(Box::new(move |icon| {
         m_cursor.sync_cursor(map_egui_cursor_to_wayland(icon));
     }));
+
+    hooks.on_platform_exit = Some(Box::new(move || monitor.shutdown()));
+}
+
+#[cfg(target_os = "linux")]
+fn attach_x11_tablet_hooks(cc: &eframe::CreationContext<'_>, hooks: &mut PlatformHooks) {
+    use papercraft_ui_egui::stylus::{ConnectedStylusInfo, PenSample};
+
+    let repaint_ctx = cc.egui_ctx.clone();
+    let monitor = match papercraft_tablet::x11::Monitor::install(Arc::new(move || {
+        repaint_ctx.request_repaint();
+    })) {
+        Ok(m) => {
+            log::info!("Installed Linux X11 XInput2 stylus and device-isolation monitor");
+            Arc::new(m)
+        }
+        Err(err) => {
+            log::warn!(
+                "Linux X11 XInput2 monitor unavailable, falling back to pointer input: {err}"
+            );
+            return;
+        }
+    };
+
+    let m_samples = Arc::clone(&monitor);
+    hooks.tablet_poll = Some(Box::new(move || {
+        m_samples
+            .drain_samples()
+            .into_iter()
+            .map(|s| PenSample {
+                pressure: s.pressure,
+                tilt_x: s.tilt_x,
+                tilt_y: s.tilt_y,
+                rotation: s.rotation,
+                eraser: s.eraser,
+                barrel: s.barrel,
+                barrel_secondary: s.barrel_secondary,
+                time_ms: s.time_ms,
+            })
+            .collect()
+    }));
+
+    let m_prox = Arc::clone(&monitor);
+    hooks.pen_in_proximity = Some(Box::new(move || m_prox.pen_in_proximity()));
+
+    let m_kind = Arc::clone(&monitor);
+    hooks.pointer_device_kind = Some(Box::new(move || {
+        map_input_device_class(m_kind.pointer_device_kind())
+    }));
+
+    let m_end = Arc::clone(&monitor);
+    hooks.pen_end = Some(Box::new(move || m_end.pen_end()));
+
+    let m_barrel = Arc::clone(&monitor);
+    hooks.barrel_down = Some(Box::new(move || m_barrel.is_barrel_button_down()));
+
+    let m_sec_barrel = Arc::clone(&monitor);
+    hooks.secondary_barrel_down = Some(Box::new(move || {
+        m_sec_barrel.is_secondary_barrel_button_down()
+    }));
+
+    let m_priority = Arc::clone(&monitor);
+    hooks.priority_button = Some(Box::new(move || m_priority.priority_button()));
+
+    let m_barrel_press = Arc::clone(&monitor);
+    hooks.barrel_press_count = Some(Box::new(move || m_barrel_press.take_barrel_press_count()));
+
+    let m_sec_press = Arc::clone(&monitor);
+    hooks.secondary_barrel_press_count = Some(Box::new(move || {
+        m_sec_press.take_secondary_barrel_press_count()
+    }));
+
+    let m_dirty = Arc::clone(&monitor);
+    hooks.pen_devices_dirty = Some(Box::new(move || m_dirty.take_pen_devices_dirty()));
+
+    let m_devices = Arc::clone(&monitor);
+    hooks.connected_pen_devices = Some(Box::new(move || {
+        papercraft_tablet::linux::merge_pen_devices(
+            m_devices.connected_pen_devices(),
+            papercraft_tablet::linux::connected_pen_devices(),
+        )
+        .into_iter()
+        .map(|d| ConnectedStylusInfo {
+            name: d.name,
+            is_external: d.kind == papercraft_tablet::PenDeviceKind::External,
+        })
+        .collect()
+    }));
+
+    let m_blur = Arc::clone(&monitor);
+    hooks.on_window_focus_lost = Some(Box::new(move || m_blur.on_window_focus_lost()));
 
     hooks.on_platform_exit = Some(Box::new(move || monitor.shutdown()));
 }

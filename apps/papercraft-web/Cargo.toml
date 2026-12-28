@@ -19,6 +19,7 @@ papercraft-doc.workspace = true
 papercraft-engine.workspace = true
 papercraft-sync.workspace = true
 papercraft-sync-protocol.workspace = true
+papercraft-tablet.workspace = true
 papercraft-ui-egui.workspace = true
 eframe.workspace = true
 egui.workspace = true

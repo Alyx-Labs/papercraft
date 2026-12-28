@@ -150,11 +150,13 @@ pub(crate) fn use_touch_hold_to_drag(ui: &egui::Ui, app: &PaperCraftApp) -> bool
     let kind = app.stylus.pointer_device_kind();
     let is_touch = if any_touches || has_touch_event || kind == PointerDeviceKind::Touch {
         true
-    } else if kind == PointerDeviceKind::Mouse
-        || (!pointer_down
-            && !any_pressed
-            && hover_pos.is_some()
-            && !app.stylus.is_pen_in_proximity())
+    } else if matches!(
+        kind,
+        PointerDeviceKind::Mouse | PointerDeviceKind::Touchpad | PointerDeviceKind::Trackpoint
+    ) || (!pointer_down
+        && !any_pressed
+        && hover_pos.is_some()
+        && !app.stylus.is_pen_in_proximity())
     {
         false
     } else {

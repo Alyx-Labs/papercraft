@@ -315,6 +315,7 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
                 WinPointerKind::Mouse => PointerDeviceKind::Mouse,
                 WinPointerKind::Pen => PointerDeviceKind::Pen,
                 WinPointerKind::Touch => PointerDeviceKind::Touch,
+                WinPointerKind::Touchpad => PointerDeviceKind::Touchpad,
             },
         )),
         touch_transitions: Some(Box::new(|| {
@@ -339,6 +340,10 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
         barrel_down: Some(Box::new(papercraft_tablet::windows::is_barrel_button_down)),
         secondary_barrel_down: Some(Box::new(
             papercraft_tablet::windows::is_secondary_barrel_button_down,
+        )),
+        priority_button: Some(Box::new(papercraft_tablet::windows::priority_button)),
+        had_pen_contact_in_frame: Some(Box::new(
+            papercraft_tablet::windows::take_had_contact_in_frame,
         )),
         barrel_press_count: Some(Box::new(
             papercraft_tablet::windows::take_barrel_press_count,

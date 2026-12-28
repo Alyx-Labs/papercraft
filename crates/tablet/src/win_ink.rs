@@ -1,6 +1,7 @@
 //! Pure Windows Ink (`WM_POINTER*` / `POINTER_PEN_INFO`) packet decoder and state tracker.
 
 use crate::Sample;
+use crate::input::{ButtonSignal, PressureNormalizer, ResolvedButtons, StylusButtonId};
 
 pub const WM_POINTERUPDATE: u32 = 0x0245;
 pub const WM_POINTERDOWN: u32 = 0x0246;
@@ -23,8 +24,19 @@ pub const POINTER_FLAG_FIRSTBUTTON: u32 = 0x0000_0010;
 pub const POINTER_FLAG_SECONDBUTTON: u32 = 0x0000_0020;
 pub const POINTER_FLAG_THIRDBUTTON: u32 = 0x0000_0040;
 pub const POINTER_FLAG_FOURTHBUTTON: u32 = 0x0000_0080;
+pub const POINTER_FLAG_FIFTHBUTTON: u32 = 0x0000_0100;
 pub const POINTER_FLAG_CANCELED: u32 = 0x0000_8000;
 pub const POINTER_FLAG_DOWN: u32 = 0x0001_0000;
+
+pub const POINTER_CHANGE_NONE: i32 = 0;
+pub const POINTER_CHANGE_SECONDBUTTON_DOWN: i32 = 3;
+pub const POINTER_CHANGE_SECONDBUTTON_UP: i32 = 4;
+pub const POINTER_CHANGE_THIRDBUTTON_DOWN: i32 = 5;
+pub const POINTER_CHANGE_THIRDBUTTON_UP: i32 = 6;
+pub const POINTER_CHANGE_FOURTHBUTTON_DOWN: i32 = 7;
+pub const POINTER_CHANGE_FOURTHBUTTON_UP: i32 = 8;
+pub const POINTER_CHANGE_FIFTHBUTTON_DOWN: i32 = 9;
+pub const POINTER_CHANGE_FIFTHBUTTON_UP: i32 = 10;
 
 pub const POINTER_TYPE_TOUCH: u32 = 2;
 pub const POINTER_TYPE_PEN: u32 = 3;
@@ -38,6 +50,7 @@ pub enum WinPointerKind {
     Mouse,
     Pen,
     Touch,
+    Touchpad,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -451,6 +464,7 @@ pub struct RawPenPacket {
     pub pixel_x: i32,
     pub pixel_y: i32,
     pub dw_time: u32,
+    pub button_change_type: i32,
 }
 
 #[inline]
@@ -459,13 +473,52 @@ pub fn is_eraser_end(pen_flags: u32) -> bool {
 }
 
 #[inline]
-pub fn is_barrel_pressed(pen_flags: u32, pointer_flags: u32) -> bool {
-    (pen_flags & PEN_FLAG_BARREL) != 0 || (pointer_flags & POINTER_FLAG_SECONDBUTTON) != 0
+pub fn is_secondary_barrel_pressed(pointer_flags: u32) -> bool {
+    (pointer_flags
+        & (POINTER_FLAG_THIRDBUTTON | POINTER_FLAG_FOURTHBUTTON | POINTER_FLAG_FIFTHBUTTON))
+        != 0
+}
+
+/// Decodes Win32 `pen_flags`, `pointer_flags`, and `button_change_type` via the shared
+/// anti-collision [`ButtonSignal`] resolver so Side Button 2 never falls back into Side Button 1.
+#[must_use]
+pub fn decode_win_pen_buttons(
+    pen_flags: u32,
+    pointer_flags: u32,
+    button_change_type: i32,
+) -> ResolvedButtons {
+    let transition = match button_change_type {
+        POINTER_CHANGE_SECONDBUTTON_DOWN => Some((StylusButtonId::PrimaryBarrel, true)),
+        POINTER_CHANGE_SECONDBUTTON_UP => Some((StylusButtonId::PrimaryBarrel, false)),
+        POINTER_CHANGE_THIRDBUTTON_DOWN
+        | POINTER_CHANGE_FOURTHBUTTON_DOWN
+        | POINTER_CHANGE_FIFTHBUTTON_DOWN => Some((StylusButtonId::SecondaryBarrel, true)),
+        POINTER_CHANGE_THIRDBUTTON_UP
+        | POINTER_CHANGE_FOURTHBUTTON_UP
+        | POINTER_CHANGE_FIFTHBUTTON_UP => Some((StylusButtonId::SecondaryBarrel, false)),
+        _ => None,
+    };
+    let secondary_down_tr = matches!(transition, Some((StylusButtonId::SecondaryBarrel, true)));
+    let explicit_secondary = is_secondary_barrel_pressed(pointer_flags) || secondary_down_tr;
+    let explicit_primary = matches!(transition, Some((StylusButtonId::PrimaryBarrel, true)))
+        || ((pen_flags & PEN_FLAG_BARREL) != 0 && !secondary_down_tr);
+    let compat_primary =
+        (pen_flags & PEN_FLAG_BARREL) != 0 || (pointer_flags & POINTER_FLAG_SECONDBUTTON) != 0;
+
+    ButtonSignal {
+        explicit_primary,
+        explicit_secondary,
+        explicit_eraser: is_eraser_end(pen_flags),
+        compat_primary,
+        compat_secondary: false,
+        transition,
+    }
+    .resolve()
 }
 
 #[inline]
-pub fn is_secondary_barrel_pressed(pointer_flags: u32) -> bool {
-    (pointer_flags & (POINTER_FLAG_THIRDBUTTON | POINTER_FLAG_FOURTHBUTTON)) != 0
+pub fn is_barrel_pressed(pen_flags: u32, pointer_flags: u32) -> bool {
+    decode_win_pen_buttons(pen_flags, pointer_flags, POINTER_CHANGE_NONE).primary
 }
 
 /// Sanitizes a raw OS UTF-16 digitizer device name into a clean, bounded display label.
@@ -536,6 +589,7 @@ pub fn decode_pen_packet(pkt: &RawPenPacket) -> Sample {
     } else {
         0.0
     };
+    let buttons = decode_win_pen_buttons(pkt.pen_flags, pkt.pointer_flags, pkt.button_change_type);
     Sample {
         x_px: Some(pkt.pixel_x),
         y_px: Some(pkt.pixel_y),
@@ -543,9 +597,9 @@ pub fn decode_pen_packet(pkt: &RawPenPacket) -> Sample {
         tilt_x,
         tilt_y,
         rotation,
-        eraser: is_eraser_end(pkt.pen_flags),
-        barrel: is_barrel_pressed(pkt.pen_flags, pkt.pointer_flags),
-        barrel_secondary: is_secondary_barrel_pressed(pkt.pointer_flags),
+        eraser: buttons.eraser,
+        barrel: buttons.primary,
+        barrel_secondary: buttons.secondary,
         time_ms: Some(f64::from(pkt.dw_time)),
     }
     .sanitized()
@@ -555,25 +609,33 @@ fn extract_contact_samples(
     message: u32,
     packets: &[RawPenPacket],
     prev_latest: Option<Sample>,
+    pressure_norm: &mut PressureNormalizer,
 ) -> Vec<Sample> {
     // Exclude hovering (`!INCONTACT`) and canceled packets from pressure samples so
     // hover/lift zero readings never corrupt active stroke pressure or mouse fallback.
     let mut prev_p = prev_latest.map_or(0.0, |s| s.pressure);
     let mut out = Vec::with_capacity(packets.len());
-    for pkt in packets {
+    for (idx, pkt) in packets.iter().enumerate() {
         let in_contact =
             (pkt.pointer_flags & POINTER_FLAG_INCONTACT) != 0 || message == WM_POINTERDOWN;
         let canceled = (pkt.pointer_flags & POINTER_FLAG_CANCELED) != 0;
         if !in_contact || canceled {
             continue;
         }
+        let has_pressure_mask = (pkt.pen_mask & PEN_MASK_PRESSURE) != 0;
+        pressure_norm.set_advertises_pressure(has_pressure_mask);
         let mut s = decode_pen_packet(pkt);
-        if s.pressure <= 0.0 {
-            s.pressure = if message == WM_POINTERDOWN && prev_p <= 0.0 {
-                MIN_CONTACT_PRESSURE
+        let raw_opt = has_pressure_mask.then_some(s.pressure);
+        let is_initial_down = message == WM_POINTERDOWN && idx == 0;
+        if s.pressure <= 0.0 || !has_pressure_mask {
+            let norm_p = pressure_norm.normalize_contact(raw_opt, is_initial_down);
+            s.pressure = if norm_p > MIN_CONTACT_PRESSURE || (is_initial_down && prev_p <= 0.0) {
+                norm_p
             } else {
-                prev_p.max(MIN_CONTACT_PRESSURE)
+                prev_p.max(norm_p)
             };
+        } else {
+            s.pressure = pressure_norm.normalize_contact(Some(s.pressure), is_initial_down);
         }
         prev_p = s.pressure;
         out.push(s);
@@ -581,18 +643,48 @@ fn extract_contact_samples(
     out
 }
 
-fn resolve_barrel_flags(packets: &[RawPenPacket], msg_flags: u32) -> (bool, bool) {
-    if let Some(last_pkt) = packets.last() {
+fn resolve_barrel_flags(
+    packets: &[RawPenPacket],
+    msg_flags: u32,
+    prev_priority: Option<StylusButtonId>,
+) -> (bool, bool, Option<StylusButtonId>) {
+    let resolved = if let Some(last_pkt) = packets.last() {
         let combined = last_pkt.pointer_flags | msg_flags;
-        (
-            is_barrel_pressed(last_pkt.pen_flags, combined),
-            is_secondary_barrel_pressed(combined),
-        )
+        decode_win_pen_buttons(last_pkt.pen_flags, combined, last_pkt.button_change_type)
     } else {
-        (
-            (msg_flags & POINTER_FLAG_SECONDBUTTON) != 0,
-            is_secondary_barrel_pressed(msg_flags),
-        )
+        decode_win_pen_buttons(0, msg_flags, POINTER_CHANGE_NONE)
+    };
+    let priority = if resolved.eraser {
+        Some(StylusButtonId::EraserEnd)
+    } else if let Some((btn, true)) = resolved.transition {
+        match btn {
+            StylusButtonId::SecondaryBarrel if resolved.secondary => Some(btn),
+            StylusButtonId::PrimaryBarrel if resolved.primary => Some(btn),
+            _ => fallback_win_priority(prev_priority, resolved),
+        }
+    } else {
+        fallback_win_priority(prev_priority, resolved)
+    };
+    (resolved.primary, resolved.secondary, priority)
+}
+
+fn fallback_win_priority(
+    prev: Option<StylusButtonId>,
+    resolved: ResolvedButtons,
+) -> Option<StylusButtonId> {
+    if let Some(p) = prev {
+        match p {
+            StylusButtonId::PrimaryBarrel if resolved.primary => return Some(p),
+            StylusButtonId::SecondaryBarrel if resolved.secondary => return Some(p),
+            _ => {}
+        }
+    }
+    if resolved.secondary {
+        Some(StylusButtonId::SecondaryBarrel)
+    } else if resolved.primary {
+        Some(StylusButtonId::PrimaryBarrel)
+    } else {
+        None
     }
 }
 
@@ -601,16 +693,18 @@ fn resolve_barrel_flags(packets: &[RawPenPacket], msg_flags: u32) -> (bool, bool
 pub struct PenState {
     pub barrel: bool,
     pub barrel_secondary: bool,
+    pub priority_button: Option<StylusButtonId>,
     pub end: Option<bool>,
     pub pen_id: Option<u32>,
     pub in_contact: bool,
     pub contact_end: Option<bool>,
     pub latest: Option<Sample>,
+    pub pressure_norm: PressureNormalizer,
 }
 
 impl PenState {
     pub fn step(
-        self,
+        mut self,
         message: u32,
         w_param: usize,
         read_packets: impl FnOnce(u32) -> Vec<RawPenPacket>,
@@ -622,11 +716,13 @@ impl PenState {
                 let packets = read_packets(pointer_id);
                 if packets.is_empty() {
                     if self.pen_id == Some(pointer_id) {
-                        let (barrel, barrel_secondary) = resolve_barrel_flags(&packets, msg_flags);
+                        let (barrel, barrel_secondary, priority_button) =
+                            resolve_barrel_flags(&packets, msg_flags, self.priority_button);
                         return (
                             Self {
                                 barrel,
                                 barrel_secondary,
+                                priority_button,
                                 ..self
                             },
                             Vec::new(),
@@ -645,12 +741,19 @@ impl PenState {
                 } else {
                     last_in_contact && !last_canceled
                 };
-                let (barrel, barrel_secondary) = resolve_barrel_flags(&packets, msg_flags);
-                let contact_samples = extract_contact_samples(message, &packets, self.latest);
+                let (barrel, barrel_secondary, priority_button) =
+                    resolve_barrel_flags(&packets, msg_flags, self.priority_button);
+                let contact_samples = extract_contact_samples(
+                    message,
+                    &packets,
+                    self.latest,
+                    &mut self.pressure_norm,
+                );
                 let latest = contact_samples.last().copied();
                 let next = Self {
                     barrel,
                     barrel_secondary,
+                    priority_button,
                     end: eraser.or(self.end),
                     pen_id: Some(pointer_id),
                     in_contact,
@@ -660,6 +763,7 @@ impl PenState {
                         self.contact_end
                     },
                     latest,
+                    pressure_norm: self.pressure_norm,
                 };
                 (next, contact_samples)
             }
@@ -671,11 +775,14 @@ impl PenState {
             WM_POINTERUP => {
                 let msg_flags = ((w_param >> 16) & 0xFFFF) as u32;
                 let packets = read_packets(pointer_id);
-                let (barrel, barrel_secondary) = resolve_barrel_flags(&packets, msg_flags);
+                let (barrel, barrel_secondary, priority_button) =
+                    resolve_barrel_flags(&packets, msg_flags, self.priority_button);
+                self.pressure_norm.on_contact_end();
                 (
                     Self {
                         barrel,
                         barrel_secondary,
+                        priority_button,
                         in_contact: false,
                         latest: None,
                         ..self
@@ -683,24 +790,32 @@ impl PenState {
                     Vec::new(),
                 )
             }
-            WM_POINTERCAPTURECHANGED => (
-                Self {
-                    barrel: false,
-                    barrel_secondary: false,
-                    in_contact: false,
-                    latest: None,
-                    ..self
-                },
-                Vec::new(),
-            ),
+            WM_POINTERCAPTURECHANGED => {
+                self.pressure_norm.on_proximity_exit();
+                (
+                    Self {
+                        barrel: false,
+                        barrel_secondary: false,
+                        priority_button: None,
+                        in_contact: false,
+                        latest: None,
+                        ..self
+                    },
+                    Vec::new(),
+                )
+            }
             WM_POINTERLEAVE if self.pen_id.is_some_and(|id| id != pointer_id) => (self, Vec::new()),
-            WM_POINTERLEAVE => (
-                Self {
-                    contact_end: self.contact_end,
-                    ..Self::default()
-                },
-                Vec::new(),
-            ),
+            WM_POINTERLEAVE => {
+                self.pressure_norm.on_proximity_exit();
+                (
+                    Self {
+                        contact_end: self.contact_end,
+                        pressure_norm: self.pressure_norm,
+                        ..Self::default()
+                    },
+                    Vec::new(),
+                )
+            }
             _ => (self, Vec::new()),
         }
     }
@@ -725,6 +840,7 @@ mod tests {
             pixel_x: 320,
             pixel_y: 240,
             dw_time: 1234,
+            button_change_type: 0,
         };
         let s = decode_pen_packet(&pkt);
         assert!((s.pressure - 0.5).abs() < 1e-6);
@@ -1233,5 +1349,37 @@ mod tests {
         assert!(should_clear_stale_pen_contact(0));
         assert!(should_clear_stale_pen_contact(0x0002_0000));
         assert!(should_clear_stale_pen_contact(0x0004_0000));
+    }
+
+    #[test]
+    fn secondary_barrel_with_mirrored_pen_flag_barrel_never_collides_into_primary() {
+        let pkt = RawPenPacket {
+            pointer_id: 11,
+            pointer_flags: POINTER_FLAG_INCONTACT | POINTER_FLAG_THIRDBUTTON,
+            pen_flags: PEN_FLAG_BARREL,
+            pen_mask: PEN_MASK_PRESSURE,
+            pressure: 512,
+            button_change_type: POINTER_CHANGE_THIRDBUTTON_DOWN,
+            ..Default::default()
+        };
+        let s = decode_pen_packet(&pkt);
+        assert!(!s.barrel);
+        assert!(s.barrel_secondary);
+
+        let st = PenState::default();
+        let (st, samples) = st.step(WM_POINTERDOWN, 11, |_| vec![pkt]);
+        assert!(!st.barrel);
+        assert!(st.barrel_secondary);
+        assert_eq!(st.priority_button, Some(StylusButtonId::SecondaryBarrel));
+        assert_eq!(samples.len(), 1);
+        assert!(!samples[0].barrel && samples[0].barrel_secondary);
+
+        // Fifth button also maps to secondary barrel independently.
+        let fifth = decode_win_pen_buttons(
+            PEN_FLAG_BARREL,
+            POINTER_FLAG_FIFTHBUTTON,
+            POINTER_CHANGE_FIFTHBUTTON_DOWN,
+        );
+        assert!(!fifth.primary && fifth.secondary);
     }
 }

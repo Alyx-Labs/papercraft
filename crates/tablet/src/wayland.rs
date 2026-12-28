@@ -21,14 +21,28 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags};
 use rustix::pipe::{self, PipeFlags};
 use wayland_client::backend::{Backend, WaylandError};
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
+use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     self, WpCursorShapeDeviceV1,
 };
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::{
     self, WpCursorShapeManagerV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_hold_v1::{
+    self, ZwpPointerGestureHoldV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::{
+    self, ZwpPointerGesturePinchV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::{
+    self, ZwpPointerGestureSwipeV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::{
+    self, ZwpPointerGesturesV1,
 };
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_manager_v2::{self, ZwpTabletManagerV2};
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_dial_v2::{
@@ -48,14 +62,25 @@ use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_seat_v2::{self, ZwpTa
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::{self, ZwpTabletV2};
 
+use crate::input::{InputDeviceClass, StylusButtonId};
 use crate::wayland_tablet::{
     WaylandBusType, WaylandCursorShape, WaylandPenEvent, WaylandPointerKind, WaylandTabletState,
     WaylandToolType,
 };
 use crate::{ConnectedPenDevice, Sample};
 
+fn map_sysfs_default_pointer_kind(cls: InputDeviceClass) -> WaylandPointerKind {
+    match cls {
+        InputDeviceClass::Mouse => WaylandPointerKind::Mouse,
+        InputDeviceClass::Touchpad => WaylandPointerKind::Touchpad,
+        InputDeviceClass::Trackpoint => WaylandPointerKind::Trackpoint,
+        InputDeviceClass::Touch => WaylandPointerKind::Touch,
+        InputDeviceClass::Stylus | InputDeviceClass::Unknown => WaylandPointerKind::Unknown,
+    }
+}
+
 const MAX_SEATS: usize = 16;
-const WATCHER_IDLE_WAIT: Duration = Duration::from_millis(250);
+const WATCHER_IDLE_WAIT: Duration = Duration::from_millis(50);
 
 /// Callback invoked when Wayland events arrive and the UI loop should wake up.
 pub type RepaintWaker = Arc<dyn Fn() + Send + Sync>;
@@ -65,6 +90,14 @@ struct DispatcherState {
     tablet: WaylandTabletState,
     registry: Option<WlRegistry>,
     seats: HashMap<u32, WlSeat>,
+    pointers: HashMap<u32, WlPointer>,
+    pointer_on_target_surface: HashSet<u32>,
+    touches: HashMap<u32, WlTouch>,
+    pointer_gestures: Option<ZwpPointerGesturesV1>,
+    gesture_pointers_bound: HashSet<u32>,
+    swipe_gestures: Vec<ZwpPointerGestureSwipeV1>,
+    pinch_gestures: Vec<ZwpPointerGesturePinchV1>,
+    hold_gestures: Vec<ZwpPointerGestureHoldV1>,
     tablet_seat_for_seat: HashSet<u32>,
     tablet_manager: Option<ZwpTabletManagerV2>,
     tablet_seats: Vec<ZwpTabletSeatV2>,
@@ -84,11 +117,23 @@ struct DispatcherState {
 
 impl DispatcherState {
     fn new(target_surface_addr: usize) -> Self {
+        let mut tablet = WaylandTabletState::new();
+        tablet.set_default_non_pen_pointer_kind(map_sysfs_default_pointer_kind(
+            crate::linux::default_non_pen_pointer_kind(),
+        ));
         Self {
             target_surface_addr,
-            tablet: WaylandTabletState::new(),
+            tablet,
             registry: None,
             seats: HashMap::new(),
+            pointers: HashMap::new(),
+            pointer_on_target_surface: HashSet::new(),
+            touches: HashMap::new(),
+            pointer_gestures: None,
+            gesture_pointers_bound: HashSet::new(),
+            swipe_gestures: Vec::new(),
+            pinch_gestures: Vec::new(),
+            hold_gestures: Vec::new(),
             tablet_seat_for_seat: HashSet::new(),
             tablet_manager: None,
             tablet_seats: Vec::new(),
@@ -120,6 +165,29 @@ impl DispatcherState {
                 let tablet_seat = manager.get_tablet_seat(seat, qh, ());
                 self.tablet_seats.push(tablet_seat);
                 self.tablet_seat_for_seat.insert(seat_id);
+            }
+        }
+    }
+
+    fn bind_missing_pointer_gestures(&mut self, qh: &QueueHandle<Self>) {
+        let Some(gestures) = self.pointer_gestures.as_ref() else {
+            return;
+        };
+        let ptr_ids: Vec<u32> = self.pointers.keys().copied().collect();
+        for seat_id in ptr_ids {
+            if self.gesture_pointers_bound.contains(&seat_id) {
+                continue;
+            }
+            if let Some(ptr) = self.pointers.get(&seat_id) {
+                self.swipe_gestures
+                    .push(gestures.get_swipe_gesture(ptr, qh, ()));
+                self.pinch_gestures
+                    .push(gestures.get_pinch_gesture(ptr, qh, ()));
+                if gestures.version() >= 3 {
+                    self.hold_gestures
+                        .push(gestures.get_hold_gesture(ptr, qh, ()));
+                }
+                self.gesture_pointers_bound.insert(seat_id);
             }
         }
     }
@@ -208,6 +276,30 @@ impl DispatcherState {
         if let Some(manager) = self.cursor_shape_manager.take() {
             manager.destroy();
         }
+        for g in self.hold_gestures.drain(..) {
+            g.destroy();
+        }
+        for g in self.pinch_gestures.drain(..) {
+            g.destroy();
+        }
+        for g in self.swipe_gestures.drain(..) {
+            g.destroy();
+        }
+        self.gesture_pointers_bound.clear();
+        if let Some(pg) = self.pointer_gestures.take() {
+            pg.release();
+        }
+        for (_, ptr) in self.pointers.drain() {
+            if ptr.version() >= 3 {
+                ptr.release();
+            }
+        }
+        self.pointer_on_target_surface.clear();
+        for (_, touch) in self.touches.drain() {
+            if touch.version() >= 3 {
+                touch.release();
+            }
+        }
         for (_, seat) in self.seats.drain() {
             if seat.version() >= 5 {
                 seat.release();
@@ -294,6 +386,12 @@ impl Dispatch<WlRegistry, ()> for DispatcherState {
                     state.cursor_shape_manager = Some(manager);
                     state.bind_missing_cursor_shape_devices(qh);
                 }
+                "zwp_pointer_gestures_v1" if state.pointer_gestures.is_none() => {
+                    let gestures: ZwpPointerGesturesV1 =
+                        registry.bind(name, version.min(3), qh, ());
+                    state.pointer_gestures = Some(gestures);
+                    state.bind_missing_pointer_gestures(qh);
+                }
                 _ => {}
             }
         }
@@ -302,13 +400,163 @@ impl Dispatch<WlRegistry, ()> for DispatcherState {
 
 impl Dispatch<WlSeat, ()> for DispatcherState {
     fn event(
-        _: &mut Self,
-        _: &WlSeat,
-        _: wl_seat::Event,
+        state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        (): &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            let seat_id = seat.id().protocol_id();
+            if caps.contains(wl_seat::Capability::Pointer) && !state.pointers.contains_key(&seat_id)
+            {
+                let ptr = seat.get_pointer(qh, ());
+                state.pointers.insert(seat_id, ptr);
+                state.bind_missing_pointer_gestures(qh);
+            }
+            if caps.contains(wl_seat::Capability::Touch) && !state.touches.contains_key(&seat_id) {
+                let touch = seat.get_touch(qh, ());
+                state.touches.insert(seat_id, touch);
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for DispatcherState {
+    fn event(
+        state: &mut Self,
+        ptr: &WlPointer,
+        event: wl_pointer::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let ptr_id = ptr.id().protocol_id();
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => {
+                if surface.id().as_ptr() as usize == state.target_surface_addr {
+                    state.pointer_on_target_surface.insert(ptr_id);
+                    state.tablet.on_pointer_motion_or_button();
+                } else {
+                    state.pointer_on_target_surface.remove(&ptr_id);
+                }
+            }
+            wl_pointer::Event::Leave { .. } => {
+                state.pointer_on_target_surface.remove(&ptr_id);
+            }
+            wl_pointer::Event::Motion { .. } | wl_pointer::Event::Button { .. } => {
+                if state.pointer_on_target_surface.contains(&ptr_id) {
+                    state.tablet.on_pointer_motion_or_button();
+                }
+            }
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(src),
+            } => match src {
+                wl_pointer::AxisSource::Finger => {
+                    state
+                        .tablet
+                        .on_pointer_device_hint(WaylandPointerKind::Touchpad);
+                }
+                wl_pointer::AxisSource::Continuous => {
+                    state
+                        .tablet
+                        .on_pointer_device_hint(WaylandPointerKind::Trackpoint);
+                }
+                wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt => {
+                    state
+                        .tablet
+                        .on_pointer_device_hint(WaylandPointerKind::Mouse);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for DispatcherState {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_touch::Event::Down { surface, .. } = event
+            && surface.id().as_ptr() as usize == state.target_surface_addr
+        {
+            state
+                .tablet
+                .on_pointer_device_hint(WaylandPointerKind::Touch);
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGesturesV1, ()> for DispatcherState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpPointerGesturesV1,
+        _: zwp_pointer_gestures_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for DispatcherState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zwp_pointer_gesture_swipe_v1::Event::Begin { .. }) {
+            state
+                .tablet
+                .on_pointer_device_hint(WaylandPointerKind::Touchpad);
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for DispatcherState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zwp_pointer_gesture_pinch_v1::Event::Begin { .. }) {
+            state
+                .tablet
+                .on_pointer_device_hint(WaylandPointerKind::Touchpad);
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for DispatcherState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureHoldV1,
+        event: zwp_pointer_gesture_hold_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zwp_pointer_gesture_hold_v1::Event::Begin { .. }) {
+            state
+                .tablet
+                .on_pointer_device_hint(WaylandPointerKind::Touchpad);
+        }
     }
 }
 
@@ -382,6 +630,11 @@ impl Dispatch<ZwpTabletV2, ()> for DispatcherState {
             }
             zwp_tablet_v2::Event::Done => {
                 state.tablet.on_tablet_done(id);
+                state
+                    .tablet
+                    .set_default_non_pen_pointer_kind(map_sysfs_default_pointer_kind(
+                        crate::linux::default_non_pen_pointer_kind(),
+                    ));
                 state.pending_repaint = true;
             }
             zwp_tablet_v2::Event::Removed => {
@@ -688,7 +941,9 @@ fn run_watcher_thread(
         }
         if wl_revents.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) {
             match read_guard.read_without_dispatch() {
-                Ok(()) => {}
+                Ok(()) => {
+                    repaint_waker();
+                }
                 Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => {}
                 Err(err) => {
                     log::warn!("Wayland tablet watcher stopped on read error: {err}");
@@ -918,6 +1173,17 @@ impl Monitor {
     #[must_use]
     pub fn is_secondary_barrel_button_down(&self) -> bool {
         self.with_tablet(WaylandTabletState::is_secondary_barrel_button_down)
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn priority_button(&self) -> Option<StylusButtonId> {
+        self.with_tablet(WaylandTabletState::priority_button)
+            .flatten()
+    }
+
+    pub fn take_had_contact_in_frame(&self) -> bool {
+        self.with_tablet_mut(WaylandTabletState::take_had_contact_in_frame)
             .unwrap_or(false)
     }
 

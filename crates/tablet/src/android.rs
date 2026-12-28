@@ -766,6 +766,21 @@ pub fn is_secondary_barrel_button_down() -> bool {
         .is_some_and(|g| g.motion.secondary_barrel_down())
 }
 
+#[must_use]
+pub fn priority_button() -> Option<crate::input::StylusButtonId> {
+    state_lock()
+        .lock()
+        .ok()
+        .and_then(|g| g.motion.priority_button())
+}
+
+pub fn take_had_contact_in_frame() -> bool {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.take_had_contact_in_frame())
+        .unwrap_or(false)
+}
+
 pub fn take_barrel_press_count() -> u32 {
     state_lock()
         .lock()

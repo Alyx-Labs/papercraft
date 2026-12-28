@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use crate::input::{ButtonSignal, PressureNormalizer, StylusButtonId};
 use crate::{ConnectedPenDevice, PenDeviceKind, Sample};
 
 pub const TOOL_TYPE_UNKNOWN: i32 = 0;
@@ -26,6 +27,10 @@ pub const ACTION_BUTTON_PRESS: i32 = 11;
 pub const ACTION_BUTTON_RELEASE: i32 = 12;
 
 pub const MOTION_FLAG_CANCELED: i32 = 0x20;
+/// App-internal upper flag bits encoded by `MainActivity.kt` to preserve Android `InputDevice`
+/// touchpad/trackpoint source provenance across the existing JNI ABI without breaking signatures.
+pub const MOTION_FLAG_SOURCE_TOUCHPAD: i32 = 0x4000_0000;
+pub const MOTION_FLAG_SOURCE_TRACKPOINT: i32 = 0x2000_0000;
 pub const POST_LIFT_PROXIMITY_GRACE_MS: i64 = 150;
 pub const STALE_HOVER_PROXIMITY_MS: i64 = 500;
 pub const HOVER_PHANTOM_MAX_PRESSURE: f32 = 0.005;
@@ -38,9 +43,8 @@ pub const BUTTON_FORWARD: i32 = 16;
 pub const BUTTON_STYLUS_PRIMARY: i32 = 32;
 pub const BUTTON_STYLUS_SECONDARY: i32 = 64;
 
-const STYLUS_PRIMARY_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_SECONDARY | BUTTON_BACK;
-const STYLUS_SECONDARY_BUTTON_MASK: i32 =
-    BUTTON_STYLUS_SECONDARY | BUTTON_TERTIARY | BUTTON_FORWARD;
+const COMPAT_PRIMARY_BUTTON_MASK: i32 = BUTTON_SECONDARY | BUTTON_BACK;
+const COMPAT_SECONDARY_BUTTON_MASK: i32 = BUTTON_TERTIARY | BUTTON_FORWARD;
 const EXPLICIT_STYLUS_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_STYLUS_SECONDARY;
 
 pub const KEY_ACTION_DOWN: i32 = 0;
@@ -136,7 +140,7 @@ pub fn is_compact_phone_width_dp(smallest_width_dp: u32) -> bool {
     smallest_width_dp > 0 && smallest_width_dp < COMPACT_PHONE_MAX_SMALLEST_WIDTH_DP
 }
 
-/// Pointer tool category inferred from Android `MotionEvent.getToolType`.
+/// Pointer tool category inferred from Android `MotionEvent.getToolType` and `InputDevice` source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AndroidPointerKind {
     #[default]
@@ -144,6 +148,8 @@ pub enum AndroidPointerKind {
     Mouse,
     Pen,
     Touch,
+    Touchpad,
+    Trackpoint,
 }
 
 /// Classification of an Android touch contact transition captured before `GameActivity` dispatch.
@@ -496,6 +502,15 @@ pub fn classify_stylus_key_event(
     if direct.is_some() {
         return direct;
     }
+    // Unambiguous Linux evdev digitizer button scan codes (`BTN_STYLUS`, `BTN_STYLUS2`,
+    // `BTN_STYLUS3`, `BTN_TOOL_RUBBER`) never originate from standard keyboards, so check
+    // them unconditionally for Bluetooth/OEM styluses with custom key-layout mappings.
+    if matches!(
+        scan_code,
+        SCAN_BTN_STYLUS | SCAN_BTN_STYLUS2 | SCAN_BTN_STYLUS3 | SCAN_BTN_TOOL_RUBBER
+    ) {
+        return classify_stylus_scan_code(scan_code);
+    }
     if key_code == KEYCODE_UNKNOWN || from_stylus_source {
         let by_scan = classify_stylus_scan_code(scan_code);
         if by_scan.is_some() {
@@ -636,13 +651,40 @@ struct BarrelEdgeArgs {
 }
 
 #[must_use]
-pub fn classify_pointer_kind(tool_type: i32) -> AndroidPointerKind {
+pub fn classify_pointer_kind_with_flags(tool_type: i32, flags: i32) -> AndroidPointerKind {
     match tool_type {
         TOOL_TYPE_STYLUS | TOOL_TYPE_ERASER => AndroidPointerKind::Pen,
-        TOOL_TYPE_FINGER => AndroidPointerKind::Touch,
-        TOOL_TYPE_MOUSE => AndroidPointerKind::Mouse,
-        _ => AndroidPointerKind::Unknown,
+        TOOL_TYPE_FINGER => {
+            if (flags & MOTION_FLAG_SOURCE_TOUCHPAD) != 0 {
+                AndroidPointerKind::Touchpad
+            } else {
+                AndroidPointerKind::Touch
+            }
+        }
+        TOOL_TYPE_MOUSE => {
+            if (flags & MOTION_FLAG_SOURCE_TRACKPOINT) != 0 {
+                AndroidPointerKind::Trackpoint
+            } else if (flags & MOTION_FLAG_SOURCE_TOUCHPAD) != 0 {
+                AndroidPointerKind::Touchpad
+            } else {
+                AndroidPointerKind::Mouse
+            }
+        }
+        _ => {
+            if (flags & MOTION_FLAG_SOURCE_TRACKPOINT) != 0 {
+                AndroidPointerKind::Trackpoint
+            } else if (flags & MOTION_FLAG_SOURCE_TOUCHPAD) != 0 {
+                AndroidPointerKind::Touchpad
+            } else {
+                AndroidPointerKind::Unknown
+            }
+        }
     }
+}
+
+#[must_use]
+pub fn classify_pointer_kind(tool_type: i32) -> AndroidPointerKind {
+    classify_pointer_kind_with_flags(tool_type, 0)
 }
 
 /// Parses encoded `"Name|external"` / `"Name|integrated"` lines into bounded device descriptors.
@@ -722,6 +764,9 @@ pub struct AndroidMotionState {
     last_contact_pressure: f32,
     last_contact_tilt_x: f32,
     last_contact_tilt_y: f32,
+    pressure_norm: PressureNormalizer,
+    priority_button: Option<StylusButtonId>,
+    had_contact_in_frame: bool,
     pointer_kind: AndroidPointerKind,
     file_events: VecDeque<AndroidFileEvent>,
 }
@@ -838,9 +883,45 @@ impl AndroidMotionState {
         if self.pointer_kind == AndroidPointerKind::Pen {
             self.pointer_kind = AndroidPointerKind::Unknown;
         }
+        self.pressure_norm.on_proximity_exit();
+        self.refresh_priority_button(None);
         prev_barrel != self.barrel_down()
             || prev_secondary != self.secondary_barrel_down()
             || prev_eraser != (self.pen_end() == Some(true))
+    }
+
+    fn refresh_priority_button(&mut self, transition: Option<(StylusButtonId, bool)>) {
+        if self.pen_end() == Some(true) {
+            self.priority_button = Some(StylusButtonId::EraserEnd);
+            return;
+        }
+        if let Some((btn, true)) = transition {
+            match btn {
+                StylusButtonId::SecondaryBarrel if self.secondary_barrel_down() => {
+                    self.priority_button = Some(btn);
+                    return;
+                }
+                StylusButtonId::PrimaryBarrel if self.barrel_down() => {
+                    self.priority_button = Some(btn);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(prev) = self.priority_button {
+            match prev {
+                StylusButtonId::PrimaryBarrel if self.barrel_down() => return,
+                StylusButtonId::SecondaryBarrel if self.secondary_barrel_down() => return,
+                _ => {}
+            }
+        }
+        self.priority_button = if self.secondary_barrel_down() {
+            Some(StylusButtonId::SecondaryBarrel)
+        } else if self.barrel_down() {
+            Some(StylusButtonId::PrimaryBarrel)
+        } else {
+            None
+        };
     }
 
     fn maybe_expire_proximity(&mut self, event_time_ms: i64, multi_finger: bool) {
@@ -1027,27 +1108,63 @@ impl AndroidMotionState {
     ) -> (bool, bool) {
         let prev_primary = self.barrel_down();
         let prev_secondary = self.secondary_barrel_down();
-        let state_primary = (button_state & STYLUS_PRIMARY_BUTTON_MASK) != 0;
-        let state_secondary = (button_state & STYLUS_SECONDARY_BUTTON_MASK) != 0;
-        let act_primary = (action_button & STYLUS_PRIMARY_BUTTON_MASK) != 0;
-        let act_secondary = (action_button & STYLUS_SECONDARY_BUTTON_MASK) != 0;
+
+        let state_resolved = ButtonSignal {
+            explicit_primary: (button_state & BUTTON_STYLUS_PRIMARY) != 0,
+            explicit_secondary: (button_state & BUTTON_STYLUS_SECONDARY) != 0,
+            explicit_eraser: false,
+            compat_primary: (button_state & COMPAT_PRIMARY_BUTTON_MASK) != 0,
+            compat_secondary: (button_state & COMPAT_SECONDARY_BUTTON_MASK) != 0,
+            transition: None,
+        }
+        .resolve();
+        let act_resolved = ButtonSignal {
+            explicit_primary: (action_button & BUTTON_STYLUS_PRIMARY) != 0,
+            explicit_secondary: (action_button & BUTTON_STYLUS_SECONDARY) != 0,
+            explicit_eraser: false,
+            compat_primary: (action_button & COMPAT_PRIMARY_BUTTON_MASK) != 0,
+            compat_secondary: (action_button & COMPAT_SECONDARY_BUTTON_MASK) != 0,
+            transition: None,
+        }
+        .resolve();
 
         update_motion_button_latch(
             action,
-            state_primary,
-            act_primary,
+            state_resolved.primary,
+            act_resolved.primary,
             &mut self.motion_barrel_down,
             &mut self.action_button_barrel_down,
             &mut self.motion_stream_primary_seen,
         );
         update_motion_button_latch(
             action,
-            state_secondary,
-            act_secondary,
+            state_resolved.secondary,
+            act_resolved.secondary,
             &mut self.motion_secondary_barrel_down,
             &mut self.action_button_secondary_barrel_down,
             &mut self.motion_stream_secondary_seen,
         );
+
+        let transition = match action {
+            ACTION_BUTTON_PRESS if act_resolved.secondary => {
+                Some((StylusButtonId::SecondaryBarrel, true))
+            }
+            ACTION_BUTTON_PRESS if act_resolved.primary => {
+                Some((StylusButtonId::PrimaryBarrel, true))
+            }
+            ACTION_BUTTON_RELEASE if act_resolved.secondary => {
+                Some((StylusButtonId::SecondaryBarrel, false))
+            }
+            ACTION_BUTTON_RELEASE if act_resolved.primary => {
+                Some((StylusButtonId::PrimaryBarrel, false))
+            }
+            _ if !prev_secondary && self.secondary_barrel_down() => {
+                Some((StylusButtonId::SecondaryBarrel, true))
+            }
+            _ if !prev_primary && self.barrel_down() => Some((StylusButtonId::PrimaryBarrel, true)),
+            _ => None,
+        };
+        self.refresh_priority_button(transition);
 
         let event_ms = (event_time_ms >= 0).then_some(event_time_ms);
         let allow_tap = !matches!(
@@ -1133,9 +1250,18 @@ impl AndroidMotionState {
         let prev_eraser = self.pen_end() == Some(true);
         let pressed = ev.action == KEY_ACTION_DOWN && !ev.canceled;
         match target {
-            AndroidStylusKeyTarget::Primary => self.key_barrel_down = pressed,
-            AndroidStylusKeyTarget::Secondary => self.key_secondary_barrel_down = pressed,
-            AndroidStylusKeyTarget::TailEraser => self.key_pen_end_eraser = pressed,
+            AndroidStylusKeyTarget::Primary => {
+                self.key_barrel_down = pressed;
+                self.refresh_priority_button(Some((StylusButtonId::PrimaryBarrel, pressed)));
+            }
+            AndroidStylusKeyTarget::Secondary => {
+                self.key_secondary_barrel_down = pressed;
+                self.refresh_priority_button(Some((StylusButtonId::SecondaryBarrel, pressed)));
+            }
+            AndroidStylusKeyTarget::TailEraser => {
+                self.key_pen_end_eraser = pressed;
+                self.refresh_priority_button(Some((StylusButtonId::EraserEnd, pressed)));
+            }
             AndroidStylusKeyTarget::PrimaryTapGesture => {}
         }
         let press_start_ms = if ev.down_time_ms >= 0 {
@@ -1207,6 +1333,7 @@ impl AndroidMotionState {
         self.phantom_pen_pointer_id = None;
         self.pen_pointer_id = pointer_id;
         self.proximity = PenProximityState::Contact;
+        self.had_contact_in_frame = true;
         self.emit_pen_transition(
             pointer_id,
             AndroidTouchPhase::Start,
@@ -1237,7 +1364,9 @@ impl AndroidMotionState {
             self.proximity = PenProximityState::PostLift {
                 lifted_at_ms: raw.event_time_ms,
             };
+            self.pressure_norm.on_contact_end();
         }
+        self.had_contact_in_frame = true;
         self.emit_pen_transition(pointer_id, phase, AndroidTouchClass::Pen, raw);
     }
 
@@ -1382,7 +1511,7 @@ impl AndroidMotionState {
     /// Returns `true` when the caller should wake the UI loop (for example on hover updates or
     /// barrel-button transitions that `winit` does not natively report).
     pub fn push_raw_sample(&mut self, raw: RawAndroidSample) -> bool {
-        let kind = classify_pointer_kind(raw.tool_type);
+        let kind = classify_pointer_kind_with_flags(raw.tool_type, raw.flags);
         let pen_sample = is_stylus_sample(&raw);
         let is_hover = matches!(
             raw.action,
@@ -1425,9 +1554,13 @@ impl AndroidMotionState {
         let pressure = if is_hover || is_button_action || !in_contact {
             0.0
         } else {
-            raw.pressure
+            let is_initial = matches!(raw.action, ACTION_DOWN | ACTION_POINTER_DOWN);
+            self.pressure_norm.set_advertises_pressure(true);
+            let raw_opt = raw.pressure.is_finite().then_some(raw.pressure);
+            self.pressure_norm.normalize_contact(raw_opt, is_initial)
         };
         if in_contact {
+            self.had_contact_in_frame = true;
             self.last_contact_pressure = if pressure.is_finite() {
                 pressure.clamp(0.0, 1.0)
             } else {
@@ -1516,6 +1649,15 @@ impl AndroidMotionState {
         self.motion_secondary_barrel_down
             || self.action_button_secondary_barrel_down
             || self.key_secondary_barrel_down
+    }
+
+    #[must_use]
+    pub fn priority_button(&self) -> Option<StylusButtonId> {
+        self.priority_button
+    }
+
+    pub fn take_had_contact_in_frame(&mut self) -> bool {
+        std::mem::take(&mut self.had_contact_in_frame)
     }
 
     pub fn take_barrel_press_count(&mut self) -> u32 {
@@ -3625,5 +3767,76 @@ mod tests {
 
         let missing_path = dir.0.join("missing.bin");
         assert!(read_staged_import_file(&missing_path, "notes.pdf").is_err());
+    }
+
+    #[test]
+    fn secondary_stylus_button_suppresses_legacy_button_secondary_collision_and_classifies_touchpad()
+     {
+        let mut st = AndroidMotionState::default();
+
+        // Android OEM ROM reports BUTTON_STYLUS_SECONDARY | BUTTON_SECONDARY on Side Button 2.
+        st.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            pressure: 0.0,
+            pointer_id: 3,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_SECONDARY | BUTTON_SECONDARY,
+            action_button: BUTTON_STYLUS_SECONDARY,
+            event_time_ms: 100,
+            ..Default::default()
+        });
+        assert!(!st.barrel_down());
+        assert!(st.secondary_barrel_down());
+        assert_eq!(st.priority_button(), Some(StylusButtonId::SecondaryBarrel));
+        assert_eq!(st.take_barrel_press_count(), 0);
+        assert_eq!(st.take_secondary_barrel_press_count(), 1);
+
+        // Unconditional evdev scan code BTN_STYLUS2 works even if OEM keymap hides stylus source.
+        assert_eq!(
+            classify_stylus_key_event(KEYCODE_F1, SCAN_BTN_STYLUS2, false),
+            Some(AndroidStylusKeyTarget::Secondary)
+        );
+        assert_eq!(
+            classify_stylus_key_event(KEYCODE_F2, SCAN_BTN_STYLUS, false),
+            Some(AndroidStylusKeyTarget::Primary)
+        );
+
+        // Touchpad and trackpoint flag bits classify cleanly.
+        assert_eq!(
+            classify_pointer_kind_with_flags(TOOL_TYPE_FINGER, MOTION_FLAG_SOURCE_TOUCHPAD),
+            AndroidPointerKind::Touchpad
+        );
+        assert_eq!(
+            classify_pointer_kind_with_flags(TOOL_TYPE_MOUSE, MOTION_FLAG_SOURCE_TRACKPOINT),
+            AndroidPointerKind::Trackpoint
+        );
+    }
+
+    #[test]
+    fn zero_pressure_android_contact_engages_contingency_fallback_after_streak() {
+        let mut st = AndroidMotionState::default();
+        for i in 0..3 {
+            st.push_raw_sample(RawAndroidSample {
+                x_px: 50.0 + i as f32 * 4.0,
+                y_px: 80.0,
+                pressure: 0.0,
+                distance: 0.0,
+                pointer_id: 5,
+                action: if i == 0 { ACTION_DOWN } else { ACTION_MOVE },
+                tool_type: TOOL_TYPE_STYLUS,
+                event_time_ms: 100 + i * 16,
+                ..Default::default()
+            });
+        }
+        let samples = st.drain_samples();
+        assert_eq!(samples.len(), 3);
+        assert!(samples[0].pressure > 0.0);
+        assert_eq!(
+            samples[2].pressure,
+            crate::input::FALLBACK_CONTINGENCY_PRESSURE
+        );
+        assert!(st.take_had_contact_in_frame());
     }
 }

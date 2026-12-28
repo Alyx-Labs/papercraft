@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use papercraft_doc::{PenKind, StylusButtonAction, StylusButtonConfig};
 use papercraft_engine::{Session, ToolKind};
+use papercraft_tablet::input::{ButtonStepInput, ResolvedButtons, StylusButtonStateMachine};
+
+pub use papercraft_tablet::input::StylusButtonId;
 
 const FEED_QUEUE_CAP: usize = 2048;
 const MIN_CONTACT_PRESSURE: f32 = 0.02;
@@ -192,6 +195,17 @@ impl StylusFeed {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).latest = None;
     }
 
+    /// Synchronizes physical button flags on the cached latest sample to authoritative
+    /// platform button state, preventing stale contact samples from locking hold tools.
+    pub fn sync_latest_button_flags(&self, eraser: bool, barrel: bool, barrel_secondary: bool) {
+        let mut g = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ref mut s) = g.latest {
+            s.eraser = eraser;
+            s.barrel = barrel;
+            s.barrel_secondary = barrel_secondary;
+        }
+    }
+
     pub fn drain(&self) -> Vec<PenSample> {
         self.0
             .lock()
@@ -217,6 +231,8 @@ pub enum PointerDeviceKind {
     Mouse,
     Pen,
     Touch,
+    Touchpad,
+    Trackpoint,
 }
 
 /// Live stylus readout displayed in the Pen & Stylus Inspector.
@@ -239,6 +255,13 @@ pub struct StylusButtonInput {
     pub platform_end: Option<bool>,
     pub platform_barrel: bool,
     pub platform_secondary_barrel: bool,
+    pub has_platform_buttons: bool,
+    pub platform_priority_button: Option<StylusButtonId>,
+    pub platform_proximity_known: bool,
+    pub platform_in_proximity: bool,
+    pub platform_in_contact: bool,
+    pub contact_pos: Option<[f32; 2]>,
+    pub time_ms: Option<f64>,
     pub barrel_presses: u32,
     pub secondary_barrel_presses: u32,
     pub barrel_tap_gestures: u32,
@@ -257,6 +280,7 @@ pub struct StylusShortcutOutcome {
     pub execute_command: Option<&'static str>,
     pub cancel_modes: bool,
     pub clear_selection: bool,
+    pub cancel_newborn_stroke: bool,
     pub pan_override_changed: bool,
 }
 
@@ -284,12 +308,27 @@ fn hold_tool_for_action(action: StylusButtonAction) -> Option<ToolKind> {
     }
 }
 
+fn action_for_button(cfg: StylusButtonConfig, btn: StylusButtonId) -> StylusButtonAction {
+    match btn {
+        StylusButtonId::EraserEnd => cfg.eraser_end,
+        StylusButtonId::PrimaryBarrel => cfg.barrel_button,
+        StylusButtonId::SecondaryBarrel => cfg.secondary_barrel_button,
+    }
+}
+
 fn resolve_desired_hold_action(
     cfg: StylusButtonConfig,
     eraser_inverted: bool,
     barrel_held: bool,
     secondary_barrel_held: bool,
+    preferred_button: Option<StylusButtonId>,
 ) -> Option<StylusButtonAction> {
+    if let Some(preferred) = preferred_button {
+        let action = action_for_button(cfg, preferred);
+        if action.is_hold_action() {
+            return Some(action);
+        }
+    }
     let candidates = [
         (eraser_inverted, cfg.eraser_end),
         (barrel_held, cfg.barrel_button),
@@ -316,7 +355,14 @@ fn pick_discrete_tap_fallback_action(
     cfg: StylusButtonConfig,
     barrel_taps: u32,
     secondary_taps: u32,
+    preferred_button: Option<StylusButtonId>,
 ) -> Option<StylusButtonAction> {
+    if preferred_button == Some(StylusButtonId::SecondaryBarrel)
+        && secondary_taps > 0
+        && let Some(action) = hold_action_to_toggle_fallback(cfg.secondary_barrel_button)
+    {
+        return Some(action);
+    }
     if barrel_taps > 0
         && let Some(action) = hold_action_to_toggle_fallback(cfg.barrel_button)
     {
@@ -332,17 +378,28 @@ fn pick_instant_action(
     cfg: StylusButtonConfig,
     barrel_triggered: bool,
     secondary_triggered: bool,
+    preferred_button: Option<StylusButtonId>,
 ) -> Option<StylusButtonAction> {
-    if barrel_triggered
-        && !cfg.barrel_button.is_hold_action()
-        && cfg.barrel_button != StylusButtonAction::None
+    let is_instant = |a: StylusButtonAction| !a.is_hold_action() && a != StylusButtonAction::None;
+    if preferred_button == Some(StylusButtonId::SecondaryBarrel)
+        && secondary_triggered
+        && is_instant(cfg.secondary_barrel_button)
+    {
+        return Some(cfg.secondary_barrel_button);
+    }
+    if preferred_button == Some(StylusButtonId::PrimaryBarrel)
+        && barrel_triggered
+        && is_instant(cfg.barrel_button)
     {
         return Some(cfg.barrel_button);
     }
-    if secondary_triggered
-        && !cfg.secondary_barrel_button.is_hold_action()
-        && cfg.secondary_barrel_button != StylusButtonAction::None
-    {
+    if secondary_triggered && !barrel_triggered && is_instant(cfg.secondary_barrel_button) {
+        return Some(cfg.secondary_barrel_button);
+    }
+    if barrel_triggered && is_instant(cfg.barrel_button) {
+        return Some(cfg.barrel_button);
+    }
+    if secondary_triggered && is_instant(cfg.secondary_barrel_button) {
         return Some(cfg.secondary_barrel_button);
     }
     None
@@ -371,6 +428,8 @@ pub struct Stylus {
     suppress_middle_pan_active: bool,
     prev_barrel_down: bool,
     prev_secondary_barrel_down: bool,
+    button_sm: StylusButtonStateMachine,
+    platform_had_contact_in_frame: bool,
     os_pen_id: Option<u64>,
     last_pen_touch_id: Option<egui::TouchId>,
     last_pen_touch_device_id: Option<egui::TouchDeviceId>,
@@ -426,9 +485,39 @@ impl Stylus {
         hover_pen_id: Option<u64>,
         has_contact_hook: bool,
     ) {
+        self.set_platform_contact_state_with_frame(
+            pen_in_contact,
+            hover_pen_id,
+            has_contact_hook,
+            false,
+        );
+    }
+
+    pub fn set_platform_contact_state_with_frame(
+        &mut self,
+        pen_in_contact: bool,
+        hover_pen_id: Option<u64>,
+        has_contact_hook: bool,
+        had_contact_in_frame: bool,
+    ) {
         self.pen_in_contact = pen_in_contact;
         self.hover_pen_id = hover_pen_id;
         self.platform_pen_contact_available = has_contact_hook;
+        self.platform_had_contact_in_frame = had_contact_in_frame;
+    }
+
+    /// Resets transient button and contingency latches when the window loses focus so
+    /// held tools never stick across window switches (`release_hold_tool` runs on the
+    /// same frame's `evaluate_button_shortcuts` pass to restore the saved tool).
+    pub fn on_window_focus_lost(&mut self) {
+        self.button_sm.reset();
+        self.feed.sync_latest_button_flags(false, false, false);
+        self.platform_eraser_end_active = false;
+        self.platform_barrel_active = false;
+        self.platform_secondary_barrel_active = false;
+        self.platform_had_contact_in_frame = false;
+        self.prev_barrel_down = false;
+        self.prev_secondary_barrel_down = false;
     }
 
     pub fn push_touch_transitions(
@@ -526,6 +615,9 @@ impl Stylus {
         (self.platform_pen_contact_available || self.platform_pen_identity_available)
             && self.is_pen_in_proximity()
             && !self.is_pen_in_contact()
+            && !self.platform_had_contact_in_frame
+            && !self.direct_pen_contact_in_frame
+            && self.active_pen_touch_ids.is_empty()
     }
 
     #[must_use]
@@ -575,7 +667,12 @@ impl Stylus {
             || self.active_pen_touch_ids.contains(&id)
             || (!self.platform_pen_identity_available
                 && self.os_pen_id.is_none()
-                && self.active_pointer_kind != PointerDeviceKind::Touch
+                && !matches!(
+                    self.active_pointer_kind,
+                    PointerDeviceKind::Touch
+                        | PointerDeviceKind::Touchpad
+                        | PointerDeviceKind::Trackpoint
+                )
                 && force.is_some_and(|f| f.is_finite() && f > 0.0))
     }
 
@@ -595,7 +692,10 @@ impl Stylus {
 
     #[must_use]
     pub fn is_touch_pointer_blocked_for_drawing(&self) -> bool {
-        self.active_pointer_kind == PointerDeviceKind::Touch
+        matches!(
+            self.active_pointer_kind,
+            PointerDeviceKind::Touch | PointerDeviceKind::Touchpad | PointerDeviceKind::Trackpoint
+        )
     }
 
     #[must_use]
@@ -670,7 +770,12 @@ impl Stylus {
                 let down = start || self.contacts.contains(&id);
                 let pen_eligible = self.is_pen_touch(id, force)
                     || (!self.platform_pen_identity_available
-                        && self.active_pointer_kind != PointerDeviceKind::Touch
+                        && !matches!(
+                            self.active_pointer_kind,
+                            PointerDeviceKind::Touch
+                                | PointerDeviceKind::Touchpad
+                                | PointerDeviceKind::Trackpoint
+                        )
                         && !self.is_non_pen_touch(id));
                 if clean_force.is_some() && pen_eligible {
                     self.touch_pen = true;
@@ -1049,11 +1154,19 @@ impl Stylus {
     ) -> StylusShortcutOutcome {
         let mut outcome = StylusShortcutOutcome::default();
         let sample = self.feed.get();
-        let eraser_inverted =
-            sample.is_some_and(|s| s.eraser) || input.platform_end.unwrap_or(false);
-        let barrel_held = sample.is_some_and(|s| s.barrel) || input.platform_barrel;
-        let secondary_barrel_held =
-            sample.is_some_and(|s| s.barrel_secondary) || input.platform_secondary_barrel;
+        let (eraser_inverted, barrel_held, secondary_barrel_held) = if input.has_platform_buttons {
+            let e = input.platform_end.unwrap_or(false);
+            let b = input.platform_barrel;
+            let s = input.platform_secondary_barrel;
+            self.feed.sync_latest_button_flags(e, b, s);
+            (e, b, s)
+        } else {
+            (
+                sample.is_some_and(|s| s.eraser) || input.platform_end.unwrap_or(false),
+                sample.is_some_and(|s| s.barrel) || input.platform_barrel,
+                sample.is_some_and(|s| s.barrel_secondary) || input.platform_secondary_barrel,
+            )
+        };
 
         self.platform_eraser_end_active = input.platform_end.unwrap_or(false);
         self.platform_barrel_active = input.platform_barrel;
@@ -1073,8 +1186,48 @@ impl Stylus {
             self.hardware_seen_in_session = true;
         }
 
-        let barrel_triggered = input.barrel_presses > 0 || (!self.prev_barrel_down && barrel_held);
+        let gesture_in_progress = session.live_stroke.is_some()
+            || session.live_eraser.is_some()
+            || input.selection_drag_active;
+
+        let in_proximity = if input.platform_proximity_known {
+            input.platform_in_proximity || eraser_inverted || barrel_held || secondary_barrel_held
+        } else {
+            eraser_inverted || barrel_held || secondary_barrel_held || gesture_in_progress
+        };
+        let in_contact = if input.platform_proximity_known {
+            input.platform_in_contact || gesture_in_progress
+        } else {
+            gesture_in_progress
+        };
+        let transition = input.platform_priority_button.and_then(|btn| {
+            let is_down = match btn {
+                StylusButtonId::PrimaryBarrel => barrel_held,
+                StylusButtonId::SecondaryBarrel => secondary_barrel_held,
+                StylusButtonId::EraserEnd => eraser_inverted,
+            };
+            is_down.then_some((btn, true))
+        });
+
+        let sm_out = self.button_sm.step(ButtonStepInput {
+            buttons: ResolvedButtons {
+                primary: barrel_held,
+                secondary: secondary_barrel_held,
+                eraser: eraser_inverted,
+                transition,
+            },
+            in_proximity,
+            in_contact,
+            gesture_in_progress,
+            pos: input.contact_pos,
+            time_ms: input.time_ms,
+        });
+
+        let barrel_triggered = input.barrel_presses > 0
+            || sm_out.primary_rising_edge
+            || (!self.prev_barrel_down && barrel_held);
         let secondary_triggered = input.secondary_barrel_presses > 0
+            || sm_out.secondary_rising_edge
             || (!self.prev_secondary_barrel_down && secondary_barrel_held);
         self.prev_barrel_down = barrel_held;
         self.prev_secondary_barrel_down = secondary_barrel_held;
@@ -1083,8 +1236,19 @@ impl Stylus {
         self.suppress_middle_pan_active = secondary_barrel_held
             && cfg.secondary_barrel_button != StylusButtonAction::PanCanvasHold;
 
+        let preferred_button = sm_out
+            .active_hold_button
+            .or(sm_out.priority_button)
+            .or(input.platform_priority_button);
+
         let desired_hold = if input.allow_shortcuts {
-            resolve_desired_hold_action(cfg, eraser_inverted, barrel_held, secondary_barrel_held)
+            resolve_desired_hold_action(
+                cfg,
+                eraser_inverted,
+                barrel_held,
+                secondary_barrel_held,
+                preferred_button,
+            )
         } else {
             None
         };
@@ -1094,27 +1258,37 @@ impl Stylus {
             outcome.pan_override_changed = true;
         }
 
-        let gesture_in_progress = session.live_stroke.is_some()
-            || session.live_eraser.is_some()
-            || input.selection_drag_active;
-        if gesture_in_progress {
+        let rescue_stroke = gesture_in_progress
+            && sm_out.rescue_newborn_stroke
+            && session.live_stroke.is_some()
+            && !input.selection_drag_active
+            && desired_hold.is_some();
+
+        if gesture_in_progress && !rescue_stroke {
             return outcome;
+        }
+
+        if rescue_stroke {
+            outcome.cancel_newborn_stroke = true;
         }
 
         let desired_tool = desired_hold.and_then(hold_tool_for_action);
         self.apply_hold_tool(session, current_freeform_lasso, desired_tool, &mut outcome);
 
-        if self.active_hold_tool.is_none()
+        if !rescue_stroke
+            && self.active_hold_tool.is_none()
             && !self.pan_override_active
             && input.allow_instant_actions
-            && let Some(action) = pick_instant_action(cfg, barrel_triggered, secondary_triggered)
-                .or_else(|| {
-                    pick_discrete_tap_fallback_action(
-                        cfg,
-                        input.barrel_tap_gestures,
-                        input.secondary_barrel_tap_gestures,
-                    )
-                })
+            && let Some(action) =
+                pick_instant_action(cfg, barrel_triggered, secondary_triggered, preferred_button)
+                    .or_else(|| {
+                        pick_discrete_tap_fallback_action(
+                            cfg,
+                            input.barrel_tap_gestures,
+                            input.secondary_barrel_tap_gestures,
+                            preferred_button,
+                        )
+                    })
         {
             let effective_tool = outcome.switch_tool.unwrap_or(session.active_tool);
             let effective_last_pen = outcome
@@ -6401,5 +6575,236 @@ mod tests {
         stylus.update(&raw.events, 500.0);
         let sample = stylus.sample().expect("direct pen tap must retain sample");
         assert!((sample.pressure - 0.42).abs() < 1e-4);
+    }
+
+    #[test]
+    fn authoritative_platform_buttons_never_stick_from_stale_feed_sample() {
+        let mut stylus = Stylus::default();
+        let mut session = Session::default();
+        session.set_active_tool(ToolKind::Pen(PenKind::FountainPen));
+        session.prefs.stylus_buttons.barrel_button = StylusButtonAction::EraserHold;
+
+        // Seed feed with a contact sample carrying barrel=true (typical Wayland/Windows stream).
+        stylus.feed.push(Some(PenSample {
+            pressure: 0.6,
+            barrel: true,
+            ..Default::default()
+        }));
+
+        let down = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_barrel: true,
+                has_platform_buttons: true,
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                platform_in_contact: false,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(down.switch_tool, Some(ToolKind::Eraser));
+        let mut lasso = false;
+        apply_outcome_to_session(&mut session, &mut lasso, down);
+
+        // Pen lifts & leaves proximity without emitting a 0-pressure sample into feed.
+        // Authoritative platform hooks report platform_barrel=false -> hold tool MUST release!
+        let up = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_barrel: false,
+                has_platform_buttons: true,
+                platform_proximity_known: true,
+                platform_in_proximity: false,
+                platform_in_contact: false,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(up.switch_tool, Some(ToolKind::Pen(PenKind::FountainPen)));
+        assert!(!stylus.telemetry.barrel_held);
+        assert!(!stylus.feed.get().is_some_and(|s| s.barrel));
+    }
+
+    #[test]
+    fn secondary_barrel_priority_never_collides_into_primary_barrel() {
+        let mut stylus = Stylus::default();
+        let mut session = Session::default();
+        session.set_active_tool(ToolKind::Pen(PenKind::BallPen));
+        session.prefs.stylus_buttons = StylusButtonConfig {
+            barrel_button: StylusButtonAction::EraserHold,
+            secondary_barrel_button: StylusButtonAction::PanCanvasHold,
+            eraser_end: StylusButtonAction::EraserHold,
+        };
+
+        // Even if a buggy driver also holds primary, SecondaryBarrel priority wins cleanly.
+        let out = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_barrel: true,
+                platform_secondary_barrel: true,
+                has_platform_buttons: true,
+                platform_priority_button: Some(StylusButtonId::SecondaryBarrel),
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert!(stylus.pan_held());
+        assert_eq!(out.switch_tool, None);
+
+        // When SecondaryBarrel is disabled (None) and pressed alone, it must NOT fall back to Primary.
+        session.prefs.stylus_buttons.secondary_barrel_button = StylusButtonAction::None;
+        let out_none = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_barrel: false,
+                platform_secondary_barrel: true,
+                has_platform_buttons: true,
+                platform_priority_button: Some(StylusButtonId::SecondaryBarrel),
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert!(!stylus.pan_held());
+        assert_eq!(out_none.switch_tool, None);
+    }
+
+    #[test]
+    fn contact_only_contingency_rescues_newborn_stroke_and_restores_on_lift() {
+        let mut stylus = Stylus::default();
+        let mut session = Session::default();
+        session.set_active_tool(ToolKind::Pen(PenKind::FountainPen));
+        session.prefs.stylus_buttons.secondary_barrel_button = StylusButtonAction::EraserHold;
+
+        // Frame 1: Tip touches down and begins a newborn stroke before the contact-only button arrives.
+        session.begin_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+            100.0, 100.0, 0.5,
+        ));
+        let f1 = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                has_platform_buttons: true,
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                platform_in_contact: true,
+                contact_pos: Some([100.0, 100.0]),
+                time_ms: Some(1000.0),
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert!(!f1.cancel_newborn_stroke);
+        assert_eq!(f1.switch_tool, None);
+
+        // Frame 2 (16ms later, 2px travel): contact-only Secondary Barrel arrives -> rescues newborn stroke!
+        let f2 = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_secondary_barrel: true,
+                has_platform_buttons: true,
+                platform_priority_button: Some(StylusButtonId::SecondaryBarrel),
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                platform_in_contact: true,
+                contact_pos: Some([102.0, 100.0]),
+                time_ms: Some(1016.0),
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert!(f2.cancel_newborn_stroke);
+        assert_eq!(f2.switch_tool, Some(ToolKind::Eraser));
+        session.cancel_live_stroke();
+        let mut lasso = false;
+        apply_outcome_to_session(&mut session, &mut lasso, f2);
+
+        // Frame 3: Mid-erase button release while still erasing defers restore until tip lifts.
+        session.begin_live_eraser(papercraft_geom::Point::new(120.0, 100.0));
+        let f3 = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_secondary_barrel: false,
+                has_platform_buttons: true,
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                platform_in_contact: true,
+                contact_pos: Some([140.0, 100.0]),
+                time_ms: Some(1120.0),
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(f3.switch_tool, None);
+        session.cancel_live_eraser();
+
+        // Frame 4: Tip lifts -> immediately restores FountainPen with zero stuck state.
+        let f4 = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_secondary_barrel: false,
+                has_platform_buttons: true,
+                platform_proximity_known: true,
+                platform_in_proximity: true,
+                platform_in_contact: false,
+                contact_pos: Some([140.0, 100.0]),
+                time_ms: Some(1150.0),
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(f4.switch_tool, Some(ToolKind::Pen(PenKind::FountainPen)));
+    }
+
+    #[test]
+    fn fast_same_frame_pen_tap_and_touchpad_trackpoint_isolation_behave_cleanly() {
+        let mut stylus = Stylus {
+            pen_in_proximity: true,
+            ..Default::default()
+        };
+        stylus.set_platform_contact_state_with_frame(false, None, true, true);
+        // Fast tap that went down+up within this frame must NOT be rejected as hover phantom.
+        assert!(!stylus.is_pen_hovering_without_contact());
+
+        // Subsequent pure hover frame restores hover detection.
+        stylus.set_platform_contact_state_with_frame(false, None, true, false);
+        assert!(stylus.is_pen_hovering_without_contact());
+
+        // Touch, Touchpad, and Trackpoint are blocked from stylus-only canvas drawing; Mouse/Pen stay allowed.
+        for blocked in [
+            PointerDeviceKind::Touch,
+            PointerDeviceKind::Touchpad,
+            PointerDeviceKind::Trackpoint,
+        ] {
+            stylus.set_pointer_device_kind(blocked);
+            assert!(stylus.is_touch_pointer_blocked_for_drawing());
+        }
+        for allowed in [
+            PointerDeviceKind::Mouse,
+            PointerDeviceKind::Pen,
+            PointerDeviceKind::Unknown,
+        ] {
+            stylus.set_pointer_device_kind(allowed);
+            assert!(!stylus.is_touch_pointer_blocked_for_drawing());
+        }
     }
 }

@@ -233,6 +233,8 @@ class MainActivity : GameActivity() {
         private const val SCAN_BTN_STYLUS2 = 332
         private const val SCAN_OEM_STYLUS_DOUBLE_TAP = 718
         private const val TOOL_TYPE_PALM = 5
+        private const val MOTION_FLAG_SOURCE_TOUCHPAD = 0x40000000
+        private const val MOTION_FLAG_SOURCE_TRACKPOINT = 0x20000000
         private const val EXPLICIT_STYLUS_BUTTON_MASK =
             MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY
         private val STYLUS_BUTTON_KEY_CODES = intArrayOf(
@@ -1836,6 +1838,10 @@ class MainActivity : GameActivity() {
         val dev = ev.device
         val unconditional = keyCode in KEYCODE_STYLUS_BUTTON_PRIMARY..KEYCODE_STYLUS_BUTTON_TAIL ||
             keyCode == KEYCODE_OEM_STYLUS_DOUBLE_TAP ||
+            scanCode == SCAN_BTN_STYLUS ||
+            scanCode == SCAN_BTN_STYLUS2 ||
+            scanCode == SCAN_BTN_STYLUS3 ||
+            scanCode == SCAN_BTN_TOOL_RUBBER ||
             (keyCode == KeyEvent.KEYCODE_UNKNOWN && isStylusScanCode(scanCode))
         if (!unconditional) {
             val fromStylus = isStylusKeySource(ev)
@@ -1989,9 +1995,19 @@ class MainActivity : GameActivity() {
             actionButton,
         )
         val pointerId = ev.getPointerId(pointerIdx)
-        val flags = ev.flags
-        val pointerCount = ev.pointerCount
+        var flags = ev.flags
         val isStylus = isStylusToolType(toolType)
+        if (!isStylus) {
+            val evSrc = ev.source
+            val isTouchpad = (evSrc and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+            val isTrackball = (evSrc and InputDevice.SOURCE_TRACKBALL) == InputDevice.SOURCE_TRACKBALL
+            if (isTouchpad) {
+                flags = flags or MOTION_FLAG_SOURCE_TOUCHPAD
+            } else if (isTrackball) {
+                flags = flags or MOTION_FLAG_SOURCE_TRACKPOINT
+            }
+        }
+        val pointerCount = ev.pointerCount
         val isEraserTool = toolType == MotionEvent.TOOL_TYPE_ERASER
 
         if (isStylus && actionMasked == MotionEvent.ACTION_MOVE) {

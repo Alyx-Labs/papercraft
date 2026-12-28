@@ -6,13 +6,14 @@
 
 use std::collections::VecDeque;
 
+use crate::input::{ButtonSignal, PressureNormalizer, StylusButtonId};
 use crate::{ConnectedPenDevice, PenDeviceKind, Sample};
 
 pub const MAX_QUEUED_SAMPLES: usize = 2048;
 pub const MAX_QUEUED_EVENTS: usize = 2048;
 pub const MAX_TRACKED_TABLETS: usize = 32;
 pub const MAX_TRACKED_TOOLS: usize = 32;
-pub const MIN_CONTACT_PRESSURE: f32 = 0.02;
+pub const MIN_CONTACT_PRESSURE: f32 = crate::input::MIN_NATIVE_CONTACT_PRESSURE;
 
 const MAX_DEVICE_NAME_CHARS: usize = 96;
 const PRESSURE_MAX_RAW: f32 = 65535.0;
@@ -114,6 +115,8 @@ pub enum WaylandPointerKind {
     Mouse,
     Pen,
     Touch,
+    Touchpad,
+    Trackpoint,
 }
 
 /// Logical surface-local stylus event emitted on `zwp_tablet_tool_v2::frame`.
@@ -176,7 +179,7 @@ struct PendingToolFrame {
 struct TrackedTool {
     id: u32,
     tool_type: WaylandToolType,
-    has_pressure_cap: bool,
+    pressure_norm: PressureNormalizer,
     in_proximity: bool,
     surface_matches: bool,
     proximity_serial: Option<u32>,
@@ -185,16 +188,21 @@ struct TrackedTool {
     has_pos: bool,
     x: f32,
     y: f32,
-    pressure: f32,
-    saw_nonzero_pressure: bool,
+    raw_pressure: Option<f32>,
     tilt_x: f32,
     tilt_y: f32,
     rotation: f32,
+    explicit_primary_mask: u8,
+    explicit_secondary_mask: u8,
+    compat_primary_mask: u8,
+    compat_secondary_mask: u8,
+    eraser_button: bool,
+    last_transition: Option<(StylusButtonId, bool)>,
     barrel: bool,
     barrel_secondary: bool,
     prev_barrel: bool,
     prev_barrel_secondary: bool,
-    eraser_button: bool,
+    priority_button: Option<StylusButtonId>,
     pending: PendingToolFrame,
 }
 
@@ -203,7 +211,7 @@ impl TrackedTool {
         Self {
             id,
             tool_type: WaylandToolType::Pen,
-            has_pressure_cap: false,
+            pressure_norm: PressureNormalizer::new(false),
             in_proximity: false,
             surface_matches: false,
             proximity_serial: None,
@@ -212,16 +220,21 @@ impl TrackedTool {
             has_pos: false,
             x: 0.0,
             y: 0.0,
-            pressure: 0.0,
-            saw_nonzero_pressure: false,
+            raw_pressure: None,
             tilt_x: 0.0,
             tilt_y: 0.0,
             rotation: 0.0,
+            explicit_primary_mask: 0,
+            explicit_secondary_mask: 0,
+            compat_primary_mask: 0,
+            compat_secondary_mask: 0,
+            eraser_button: false,
+            last_transition: None,
             barrel: false,
             barrel_secondary: false,
             prev_barrel: false,
             prev_barrel_secondary: false,
-            eraser_button: false,
+            priority_button: None,
             pending: PendingToolFrame::default(),
         }
     }
@@ -230,19 +243,57 @@ impl TrackedTool {
         self.tool_type.is_eraser() || self.eraser_button
     }
 
-    fn contact_pressure(&self) -> f32 {
-        if self.has_pressure_cap || self.saw_nonzero_pressure {
-            self.pressure.clamp(0.0, 1.0).max(MIN_CONTACT_PRESSURE)
+    fn recompute_buttons(&mut self) {
+        let resolved = ButtonSignal {
+            explicit_primary: self.explicit_primary_mask != 0,
+            explicit_secondary: self.explicit_secondary_mask != 0,
+            explicit_eraser: self.effective_eraser(),
+            compat_primary: self.compat_primary_mask != 0,
+            compat_secondary: self.compat_secondary_mask != 0,
+            transition: self.last_transition,
+        }
+        .resolve();
+        self.barrel = resolved.primary;
+        self.barrel_secondary = resolved.secondary;
+        self.priority_button = if resolved.eraser {
+            Some(StylusButtonId::EraserEnd)
+        } else if let Some((btn, true)) = resolved.transition {
+            match btn {
+                StylusButtonId::SecondaryBarrel if resolved.secondary => Some(btn),
+                StylusButtonId::PrimaryBarrel if resolved.primary => Some(btn),
+                StylusButtonId::EraserEnd if resolved.eraser => Some(btn),
+                _ => self.fallback_priority(resolved.primary, resolved.secondary),
+            }
         } else {
-            1.0
+            self.fallback_priority(resolved.primary, resolved.secondary)
+        };
+    }
+
+    fn fallback_priority(&self, primary: bool, secondary: bool) -> Option<StylusButtonId> {
+        if let Some(prev) = self.priority_button {
+            match prev {
+                StylusButtonId::PrimaryBarrel if primary => return Some(prev),
+                StylusButtonId::SecondaryBarrel if secondary => return Some(prev),
+                _ => {}
+            }
+        }
+        if secondary {
+            Some(StylusButtonId::SecondaryBarrel)
+        } else if primary {
+            Some(StylusButtonId::PrimaryBarrel)
+        } else {
+            None
         }
     }
 
-    fn build_sample(&self, time_ms: f64) -> Sample {
+    fn build_sample(&mut self, time_ms: f64, is_initial_down: bool) -> Sample {
+        let pressure = self
+            .pressure_norm
+            .normalize_contact(self.raw_pressure, is_initial_down);
         Sample {
             x_px: None,
             y_px: None,
-            pressure: self.contact_pressure(),
+            pressure,
             tilt_x: self.tilt_x,
             tilt_y: self.tilt_y,
             rotation: self.rotation,
@@ -260,12 +311,19 @@ impl TrackedTool {
         self.proximity_serial = None;
         self.in_contact = false;
         self.contact_emitted = false;
+        self.explicit_primary_mask = 0;
+        self.explicit_secondary_mask = 0;
+        self.compat_primary_mask = 0;
+        self.compat_secondary_mask = 0;
+        self.eraser_button = false;
+        self.last_transition = None;
         self.barrel = false;
         self.barrel_secondary = false;
         self.prev_barrel = false;
         self.prev_barrel_secondary = false;
-        self.eraser_button = false;
-        self.pressure = 0.0;
+        self.priority_button = None;
+        self.raw_pressure = None;
+        self.pressure_norm.on_proximity_exit();
         self.pending = PendingToolFrame::default();
     }
 }
@@ -335,7 +393,10 @@ pub struct WaylandTabletState {
     events: VecDeque<WaylandPenEvent>,
     barrel_press_count: u32,
     secondary_barrel_press_count: u32,
+    had_contact_in_frame: bool,
     devices_dirty: bool,
+    non_pen_pointer_kind: WaylandPointerKind,
+    default_non_pen_pointer_kind: WaylandPointerKind,
     last_raw_time_ms: Option<u32>,
     monotonic_time_ms: f64,
 }
@@ -423,7 +484,7 @@ impl WaylandTabletState {
 
     pub fn on_tool_has_pressure_capability(&mut self, id: u32) {
         if let Some(tool) = self.tools.iter_mut().find(|t| t.id == id) {
-            tool.has_pressure_cap = true;
+            tool.pressure_norm.set_advertises_pressure(true);
         }
     }
 
@@ -515,10 +576,7 @@ impl WaylandTabletState {
             && tool.tool_type.is_stylus()
         {
             let norm = (raw_pressure.min(65535) as f32 / PRESSURE_MAX_RAW).clamp(0.0, 1.0);
-            tool.pressure = norm;
-            if norm > 0.0 {
-                tool.saw_nonzero_pressure = true;
-            }
+            tool.raw_pressure = Some(norm);
             tool.pending.axis_changed = true;
         }
     }
@@ -559,17 +617,70 @@ impl WaylandTabletState {
         if !tool.tool_type.is_stylus() {
             return;
         }
+        let apply_bit = |mask: &mut u8, bit: u8| {
+            if pressed {
+                *mask |= bit;
+            } else {
+                *mask &= !bit;
+            }
+        };
         match button {
-            BTN_STYLUS | BTN_RIGHT | BTN_SIDE => {
-                tool.barrel = pressed;
+            BTN_STYLUS => {
+                apply_bit(&mut tool.explicit_primary_mask, 1);
+                tool.last_transition = Some((StylusButtonId::PrimaryBarrel, pressed));
+                tool.recompute_buttons();
                 tool.pending.button_changed = true;
             }
-            BTN_STYLUS2 | BTN_STYLUS3 | BTN_MIDDLE | BTN_EXTRA => {
-                tool.barrel_secondary = pressed;
+            BTN_RIGHT => {
+                apply_bit(&mut tool.compat_primary_mask, 1);
+                if !pressed {
+                    tool.explicit_primary_mask = 0;
+                }
+                tool.last_transition = Some((StylusButtonId::PrimaryBarrel, pressed));
+                tool.recompute_buttons();
+                tool.pending.button_changed = true;
+            }
+            BTN_SIDE => {
+                apply_bit(&mut tool.compat_primary_mask, 2);
+                tool.last_transition = Some((StylusButtonId::PrimaryBarrel, pressed));
+                tool.recompute_buttons();
+                tool.pending.button_changed = true;
+            }
+            BTN_STYLUS2 => {
+                apply_bit(&mut tool.explicit_secondary_mask, 1);
+                tool.last_transition = Some((StylusButtonId::SecondaryBarrel, pressed));
+                tool.recompute_buttons();
+                tool.pending.button_changed = true;
+            }
+            BTN_STYLUS3 => {
+                apply_bit(&mut tool.explicit_secondary_mask, 2);
+                if !pressed {
+                    tool.explicit_secondary_mask = 0;
+                    tool.compat_secondary_mask = 0;
+                }
+                tool.last_transition = Some((StylusButtonId::SecondaryBarrel, pressed));
+                tool.recompute_buttons();
+                tool.pending.button_changed = true;
+            }
+            BTN_MIDDLE => {
+                apply_bit(&mut tool.compat_secondary_mask, 1);
+                if !pressed {
+                    tool.explicit_secondary_mask = 0;
+                }
+                tool.last_transition = Some((StylusButtonId::SecondaryBarrel, pressed));
+                tool.recompute_buttons();
+                tool.pending.button_changed = true;
+            }
+            BTN_EXTRA => {
+                apply_bit(&mut tool.compat_secondary_mask, 2);
+                tool.last_transition = Some((StylusButtonId::SecondaryBarrel, pressed));
+                tool.recompute_buttons();
                 tool.pending.button_changed = true;
             }
             BTN_TOOL_RUBBER => {
                 tool.eraser_button = pressed;
+                tool.last_transition = Some((StylusButtonId::EraserEnd, pressed));
+                tool.recompute_buttons();
                 tool.pending.button_changed = true;
             }
             _ => {}
@@ -675,12 +786,34 @@ impl WaylandTabletState {
             .is_some_and(|t| t.in_contact || t.contact_emitted)
     }
 
+    pub fn set_default_non_pen_pointer_kind(&mut self, kind: WaylandPointerKind) {
+        if kind != WaylandPointerKind::Pen {
+            self.default_non_pen_pointer_kind = kind;
+        }
+    }
+
+    pub fn on_pointer_device_hint(&mut self, kind: WaylandPointerKind) {
+        if kind != WaylandPointerKind::Pen {
+            self.non_pen_pointer_kind = kind;
+        }
+    }
+
+    pub fn on_pointer_motion_or_button(&mut self) {
+        if matches!(
+            self.non_pen_pointer_kind,
+            WaylandPointerKind::Unknown | WaylandPointerKind::Touch
+        ) && self.default_non_pen_pointer_kind != WaylandPointerKind::Unknown
+        {
+            self.non_pen_pointer_kind = self.default_non_pen_pointer_kind;
+        }
+    }
+
     #[must_use]
     pub fn pointer_device_kind(&self) -> WaylandPointerKind {
         if self.pen_in_proximity() {
             WaylandPointerKind::Pen
         } else {
-            WaylandPointerKind::Unknown
+            self.non_pen_pointer_kind
         }
     }
 
@@ -697,6 +830,15 @@ impl WaylandTabletState {
     #[must_use]
     pub fn is_secondary_barrel_button_down(&self) -> bool {
         self.active_tool().is_some_and(|t| t.barrel_secondary)
+    }
+
+    #[must_use]
+    pub fn priority_button(&self) -> Option<StylusButtonId> {
+        self.active_tool().and_then(|t| t.priority_button)
+    }
+
+    pub fn take_had_contact_in_frame(&mut self) -> bool {
+        std::mem::take(&mut self.had_contact_in_frame)
     }
 
     pub fn take_barrel_press_count(&mut self) -> u32 {
@@ -788,8 +930,9 @@ impl WaylandTabletState {
                 let tool = &mut self.tools[idx];
                 tool.in_contact = true;
                 tool.contact_emitted = true;
-                (tool.x, tool.y, tool.build_sample(time_ms))
+                (tool.x, tool.y, tool.build_sample(time_ms, true))
             };
+            self.had_contact_in_frame = true;
             self.push_event(WaylandPenEvent::Down { x, y });
             self.push_sample(sample);
             emitted = true;
@@ -800,10 +943,12 @@ impl WaylandTabletState {
                 let pos = (tool.contact_emitted && tool.has_pos).then_some((tool.x, tool.y));
                 tool.in_contact = false;
                 tool.contact_emitted = false;
-                tool.pressure = 0.0;
+                tool.raw_pressure = None;
+                tool.pressure_norm.on_contact_end();
                 pos
             };
             if let Some((x, y)) = up_pos {
+                self.had_contact_in_frame = true;
                 self.push_event(WaylandPenEvent::Up { x, y });
                 emitted = true;
             }
@@ -817,7 +962,7 @@ impl WaylandTabletState {
                             x: tool.x,
                             y: tool.y,
                         }),
-                        Some(tool.build_sample(time_ms)),
+                        Some(tool.build_sample(time_ms, true)),
                     )
                 } else if pending.motion && tool.has_pos {
                     (
@@ -825,15 +970,16 @@ impl WaylandTabletState {
                             x: tool.x,
                             y: tool.y,
                         }),
-                        Some(tool.build_sample(time_ms)),
+                        Some(tool.build_sample(time_ms, false)),
                     )
                 } else if pending.axis_changed {
-                    (None, Some(tool.build_sample(time_ms)))
+                    (None, Some(tool.build_sample(time_ms, false)))
                 } else {
                     (None, None)
                 }
             };
             if let Some(ev) = ev {
+                self.had_contact_in_frame = true;
                 self.push_event(ev);
                 emitted = true;
             }
@@ -1203,5 +1349,78 @@ mod tests {
         }
         assert_eq!(st.drain_samples().len(), MAX_QUEUED_SAMPLES);
         assert_eq!(st.drain_events().len(), MAX_QUEUED_EVENTS);
+    }
+
+    #[test]
+    fn secondary_stylus_button_suppresses_mirrored_btn_right_and_zero_pressure_uses_contingency() {
+        let mut st = WaylandTabletState::new();
+        st.on_tool_added(3);
+        st.on_tool_type(3, WaylandToolType::Pen);
+        st.on_tool_has_pressure_capability(3);
+        st.on_tool_proximity_in(3, 1, true);
+        st.on_tool_motion(3, 60.0, 70.0);
+
+        // Compositor/driver sends BTN_STYLUS2 together with mirrored compat BTN_RIGHT.
+        st.on_tool_button(3, BTN_RIGHT, true);
+        st.on_tool_button(3, BTN_STYLUS2, true);
+        st.on_tool_frame(3, 100);
+        assert!(!st.is_barrel_button_down());
+        assert!(st.is_secondary_barrel_button_down());
+        assert_eq!(st.priority_button(), Some(StylusButtonId::SecondaryBarrel));
+        assert_eq!(st.take_barrel_press_count(), 0);
+        assert_eq!(st.take_secondary_barrel_press_count(), 1);
+
+        // Persistent 0 pressure across contact frames activates contingency fallback (1.0).
+        st.on_tool_down(3);
+        st.on_tool_pressure(3, 0);
+        st.on_tool_frame(3, 110);
+        st.on_tool_motion(3, 65.0, 70.0);
+        st.on_tool_pressure(3, 0);
+        st.on_tool_frame(3, 120);
+        st.on_tool_motion(3, 70.0, 70.0);
+        st.on_tool_pressure(3, 0);
+        st.on_tool_frame(3, 130);
+        let samples = st.drain_samples();
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[0].pressure, MIN_CONTACT_PRESSURE);
+        assert_eq!(
+            samples[2].pressure,
+            crate::input::FALLBACK_CONTINGENCY_PRESSURE
+        );
+        assert!(st.take_had_contact_in_frame());
+    }
+
+    #[test]
+    fn wayland_pointer_isolation_tracks_touchpad_trackpoint_touch_mouse_and_pen() {
+        let mut st = WaylandTabletState::new();
+        st.set_default_non_pen_pointer_kind(WaylandPointerKind::Touchpad);
+
+        // Laptop without external mouse defaults wl_pointer clicks/motion to Touchpad.
+        st.on_pointer_motion_or_button();
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Touchpad);
+
+        // TrackPoint continuous scroll isolates as Trackpoint.
+        st.on_pointer_device_hint(WaylandPointerKind::Trackpoint);
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Trackpoint);
+
+        // Touchscreen tap isolates as Touch; moving pointer afterwards returns to default Touchpad.
+        st.on_pointer_device_hint(WaylandPointerKind::Touch);
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Touch);
+        st.on_pointer_motion_or_button();
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Touchpad);
+
+        // External mouse wheel switches cleanly to Mouse and sticks across pointer motion.
+        st.on_pointer_device_hint(WaylandPointerKind::Mouse);
+        st.on_pointer_motion_or_button();
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Mouse);
+
+        // Stylus proximity always supersedes non-pen pointer classification until proximity exit.
+        st.on_tool_added(7);
+        st.on_tool_type(7, WaylandToolType::Pen);
+        st.on_tool_proximity_in(7, 1, true);
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Pen);
+        st.on_tool_proximity_out(7);
+        st.on_tool_frame(7, 50);
+        assert_eq!(st.pointer_device_kind(), WaylandPointerKind::Mouse);
     }
 }

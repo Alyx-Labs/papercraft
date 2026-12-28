@@ -16,6 +16,8 @@
 pub mod android_ime;
 pub mod android_motion;
 pub mod appkit;
+pub mod input;
+pub mod ios_uikit;
 pub mod linux;
 pub mod wayland_tablet;
 pub mod win_ink;
@@ -30,6 +32,8 @@ pub mod macos;
 pub mod wayland;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 /// Image payload extracted from the platform clipboard.
 #[derive(Clone, Debug, PartialEq, Eq)]

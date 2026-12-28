@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use papercraft_tablet::input::{ButtonSignal, PressureNormalizer, StylusButtonId};
 use papercraft_ui_egui::stylus::{
     PenContactEvent, PenContactKind, PenSample, PlatformStylusPointEvent, PlatformTouchClass,
     PlatformTouchTransition, PlatformTouchTransitionKind, PointerDeviceKind,
@@ -14,7 +15,6 @@ const MAX_QUEUED_TRANSITIONS: usize = 256;
 const MAX_QUEUED_POINT_EVENTS: usize = 256;
 const MAX_TRACKED_TOUCH_POINTERS: usize = 32;
 const MAX_TRACKED_NON_PEN_TOUCHES: usize = 32;
-const MIN_WEB_CONTACT_PRESSURE: f32 = 0.02;
 const CONTEXTMENU_SUPPRESS_GRACE_MS: f64 = 750.0;
 const STALE_PEN_HOVER_TIMEOUT_MS: f64 = 1500.0;
 const PEN_LEAVE_HOVER_GRACE_MS: f64 = 120.0;
@@ -107,8 +107,11 @@ pub(crate) struct WebStylusCore {
     pen_end_eraser: Option<bool>,
     barrel_down: bool,
     secondary_barrel_down: bool,
+    priority_button: Option<StylusButtonId>,
     barrel_press_count: u32,
     secondary_barrel_press_count: u32,
+    had_contact_in_frame: bool,
+    pressure_norm: PressureNormalizer,
     tracked_contact_pointer_id: Option<i32>,
     last_pen_barrel_time_ms: Option<f64>,
 }
@@ -149,8 +152,11 @@ impl WebStylusCore {
             pen_end_eraser: None,
             barrel_down: false,
             secondary_barrel_down: false,
+            priority_button: None,
             barrel_press_count: 0,
             secondary_barrel_press_count: 0,
+            had_contact_in_frame: false,
+            pressure_norm: PressureNormalizer::new(true),
             tracked_contact_pointer_id: None,
             last_pen_barrel_time_ms: None,
         }
@@ -244,6 +250,15 @@ impl WebStylusCore {
     #[must_use]
     pub fn secondary_barrel_down(&self) -> bool {
         self.secondary_barrel_down
+    }
+
+    #[must_use]
+    pub fn priority_button(&self) -> Option<StylusButtonId> {
+        self.priority_button
+    }
+
+    pub fn take_had_contact_in_frame(&mut self) -> bool {
+        std::mem::take(&mut self.had_contact_in_frame)
     }
 
     pub fn take_barrel_press_count(&mut self) -> u32 {
@@ -365,7 +380,9 @@ impl WebStylusCore {
             self.pen_hover_left_ms = now_ms.is_finite().then_some(now_ms);
             self.barrel_down = false;
             self.secondary_barrel_down = false;
+            self.priority_button = None;
             self.pen_end_eraser = Some(false);
+            self.pressure_norm.on_proximity_exit();
             push_bounded_sample(
                 &mut self.samples,
                 PenSample {
@@ -407,7 +424,7 @@ impl WebStylusCore {
             return needs_repaint;
         }
 
-        let (barrel, secondary, eraser) =
+        let (barrel, secondary, eraser, transition) =
             decode_pen_flags(ev.phase, ev.sample.button, ev.sample.buttons);
         let prev_active = self.pen_active;
         let prev_barrel = self.barrel_down;
@@ -437,18 +454,26 @@ impl WebStylusCore {
             WebPointerPhase::Down => {
                 self.pen_down = in_contact;
                 self.pen_post_lift = false;
+                if in_contact {
+                    self.had_contact_in_frame = true;
+                }
                 self.clear_trailing_hover_moves();
             }
             WebPointerPhase::Up => {
+                if self.pen_down {
+                    self.had_contact_in_frame = true;
+                }
                 self.pen_down = false;
                 self.pen_post_lift = true;
                 self.active_pen_touch_id = None;
+                self.pressure_norm.on_contact_end();
                 self.clear_trailing_hover_moves();
             }
             WebPointerPhase::Move => {
                 self.pen_down = in_contact;
                 self.pen_post_lift = false;
                 if in_contact {
+                    self.had_contact_in_frame = true;
                     self.clear_trailing_hover_moves();
                 } else {
                     hover_queued = self.push_hover_move(ev.client_x, ev.client_y);
@@ -474,6 +499,7 @@ impl WebStylusCore {
         self.barrel_down = barrel;
         self.secondary_barrel_down = secondary;
         self.pen_end_eraser = Some(eraser);
+        self.refresh_priority_button(eraser, barrel, secondary, transition);
 
         if barrel && !prev_barrel {
             self.barrel_press_count = self.barrel_press_count.saturating_add(1);
@@ -489,8 +515,8 @@ impl WebStylusCore {
             self.push_sample_from_input(&ev.sample, ev.phase, (barrel, secondary, eraser));
         } else {
             for sub in &ev.coalesced {
-                let sub_flags = decode_pen_flags(ev.phase, sub.button, sub.buttons);
-                self.push_sample_from_input(sub, ev.phase, sub_flags);
+                let (sb, ss, se, _) = decode_pen_flags(ev.phase, sub.button, sub.buttons);
+                self.push_sample_from_input(sub, ev.phase, (sb, ss, se));
             }
         }
 
@@ -557,10 +583,13 @@ impl WebStylusCore {
         if !had_contact && !had_buttons {
             return false;
         }
-        let buttons = ev.sample.buttons;
-        self.barrel_down = (buttons & 2) != 0;
-        self.secondary_barrel_down = (buttons & 4) != 0;
-        self.pen_end_eraser = Some((buttons & 32) != 0);
+        let (barrel, secondary, eraser, transition) =
+            decode_pen_flags(ev.phase, ev.sample.button, ev.sample.buttons);
+        self.barrel_down = barrel;
+        self.secondary_barrel_down = secondary;
+        self.pen_end_eraser = Some(eraser);
+        self.pressure_norm.on_contact_end();
+        self.refresh_priority_button(eraser, barrel, secondary, transition);
         if had_contact {
             self.tracked_contact_pointer_id = None;
             let pos = self.canvas_local_pos(ev.client_x, ev.client_y);
@@ -577,14 +606,54 @@ impl WebStylusCore {
             &mut self.samples,
             PenSample {
                 pressure: 0.0,
-                eraser: (buttons & 32) != 0,
-                barrel: (buttons & 2) != 0,
-                barrel_secondary: (buttons & 4) != 0,
+                eraser,
+                barrel,
+                barrel_secondary: secondary,
                 time_ms: ev.sample.time_ms.is_finite().then_some(ev.sample.time_ms),
                 ..Default::default()
             },
         );
         true
+    }
+
+    fn refresh_priority_button(
+        &mut self,
+        eraser: bool,
+        barrel: bool,
+        secondary: bool,
+        transition: Option<(StylusButtonId, bool)>,
+    ) {
+        if eraser {
+            self.priority_button = Some(StylusButtonId::EraserEnd);
+            return;
+        }
+        if let Some((btn, true)) = transition {
+            match btn {
+                StylusButtonId::SecondaryBarrel if secondary => {
+                    self.priority_button = Some(btn);
+                    return;
+                }
+                StylusButtonId::PrimaryBarrel if barrel => {
+                    self.priority_button = Some(btn);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(prev) = self.priority_button {
+            match prev {
+                StylusButtonId::PrimaryBarrel if barrel => return,
+                StylusButtonId::SecondaryBarrel if secondary => return,
+                _ => {}
+            }
+        }
+        self.priority_button = if secondary {
+            Some(StylusButtonId::SecondaryBarrel)
+        } else if barrel {
+            Some(StylusButtonId::PrimaryBarrel)
+        } else {
+            None
+        };
     }
 
     fn canvas_local_pos(&self, client_x: f64, client_y: f64) -> egui::Pos2 {
@@ -620,6 +689,8 @@ impl WebStylusCore {
         self.pen_end_eraser = None;
         self.barrel_down = false;
         self.secondary_barrel_down = false;
+        self.priority_button = None;
+        self.pressure_norm.on_proximity_exit();
         self.tracked_contact_pointer_id = None;
         self.clear_trailing_hover_moves();
         changed
@@ -1072,8 +1143,16 @@ impl WebStylusCore {
         flags: (bool, bool, bool),
     ) {
         let (barrel, secondary, eraser) = flags;
+        let in_contact = is_pen_contact_event(phase, input.button, input.buttons, input.pressure);
+        let pressure = if in_contact {
+            let clean = input.pressure.is_finite().then_some(input.pressure);
+            self.pressure_norm
+                .normalize_contact(clean, phase == WebPointerPhase::Down)
+        } else {
+            0.0
+        };
         let sample = PenSample {
-            pressure: sample_pressure(phase, input.button, input.buttons, input.pressure),
+            pressure,
             tilt_x: input.tilt_x,
             tilt_y: input.tilt_y,
             rotation: input.twist,
@@ -1092,7 +1171,7 @@ impl WebStylusCore {
         eraser: bool,
     ) -> bool {
         let pointer_id = ev.pointer_id;
-        let is_special_contact = matches!(button, 1 | 2 | 5) || eraser;
+        let is_special_contact = matches!(button, 1..=5) || eraser;
         match ev.phase {
             WebPointerPhase::Down if is_special_contact => {
                 self.tracked_contact_pointer_id = Some(pointer_id);
@@ -1154,19 +1233,60 @@ fn track_touch_pointer(ids: &mut Vec<i32>, pointer_id: i32, phase: WebPointerPha
     }
 }
 
-fn decode_pen_flags(phase: WebPointerPhase, button: i16, buttons: u16) -> (bool, bool, bool) {
+fn decode_pen_flags(
+    phase: WebPointerPhase,
+    button: i16,
+    buttons: u16,
+) -> (bool, bool, bool, Option<(StylusButtonId, bool)>) {
     let is_down = phase == WebPointerPhase::Down;
     let is_release = matches!(
         phase,
         WebPointerPhase::Up | WebPointerPhase::Cancel | WebPointerPhase::Leave
     );
-    let barrel =
-        ((buttons & 2) != 0 || (is_down && button == 2)) && !(is_release && (buttons & 2) == 0);
-    let secondary =
-        ((buttons & 4) != 0 || (is_down && button == 1)) && !(is_release && (buttons & 4) == 0);
-    let eraser =
-        ((buttons & 32) != 0 || (is_down && button == 5)) && !(is_release && (buttons & 32) == 0);
-    (barrel, secondary, eraser)
+    let transition = if is_down {
+        match button {
+            2 => Some((StylusButtonId::PrimaryBarrel, true)),
+            1 | 3 | 4 => Some((StylusButtonId::SecondaryBarrel, true)),
+            5 => Some((StylusButtonId::EraserEnd, true)),
+            _ => None,
+        }
+    } else if is_release {
+        match button {
+            2 => Some((StylusButtonId::PrimaryBarrel, false)),
+            1 | 3 | 4 => Some((StylusButtonId::SecondaryBarrel, false)),
+            5 => Some((StylusButtonId::EraserEnd, false)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    const SECONDARY_MASK: u16 = 4 | 8 | 16;
+    let sec_bit = (buttons & SECONDARY_MASK) != 0;
+    let pri_bit = (buttons & 2) != 0;
+    let era_bit = (buttons & 32) != 0;
+
+    let explicit_secondary =
+        (sec_bit || (is_down && matches!(button, 1 | 3 | 4))) && !(is_release && !sec_bit);
+    let explicit_primary = is_down && button == 2 && !explicit_secondary;
+    let compat_primary = (pri_bit || (is_down && button == 2)) && !(is_release && !pri_bit);
+    let explicit_eraser = (era_bit || (is_down && button == 5)) && !(is_release && !era_bit);
+
+    let resolved = ButtonSignal {
+        explicit_primary,
+        explicit_secondary,
+        explicit_eraser,
+        compat_primary,
+        compat_secondary: false,
+        transition,
+    }
+    .resolve();
+    (
+        resolved.primary,
+        resolved.secondary,
+        resolved.eraser,
+        resolved.transition,
+    )
 }
 
 fn is_pen_contact_event(phase: WebPointerPhase, button: i16, buttons: u16, pressure: f32) -> bool {
@@ -1183,19 +1303,6 @@ fn is_pen_contact_event(phase: WebPointerPhase, button: i16, buttons: u16, press
         | WebPointerPhase::Up
         | WebPointerPhase::Cancel
         | WebPointerPhase::Leave => false,
-    }
-}
-
-fn sample_pressure(phase: WebPointerPhase, button: i16, buttons: u16, raw_pressure: f32) -> f32 {
-    let clean = if raw_pressure.is_finite() {
-        raw_pressure.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    if is_pen_contact_event(phase, button, buttons, clean) {
-        clean.max(MIN_WEB_CONTACT_PRESSURE)
-    } else {
-        0.0
     }
 }
 
@@ -2088,5 +2195,53 @@ mod tests {
         ));
         assert!(third_release.needs_repaint);
         assert!(third_release.stop_propagation);
+    }
+
+    #[test]
+    fn web_secondary_barrel_xbuttons_and_zero_pressure_contingency_avoid_collisions() {
+        let mut core = WebStylusCore::new(true);
+        let make_pen = |phase, button, buttons, pressure, time_ms| WebPointerEventInput {
+            pointer_type: "pen",
+            pointer_id: 7,
+            is_primary: true,
+            phase,
+            client_x: 120.0,
+            client_y: 80.0,
+            inside_canvas: true,
+            modifiers: egui::Modifiers::NONE,
+            sample: WebPointerSampleInput {
+                button,
+                buttons,
+                pressure,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                twist: 0.0,
+                time_ms,
+            },
+            coalesced: Vec::new(),
+        };
+
+        // Browser emits X1/X2 button (button=3, buttons=8) with mirrored right-button bit (2).
+        core.handle_pointer_event(&make_pen(WebPointerPhase::Move, 3, 2 | 8, 0.0, 100.0));
+        assert!(!core.barrel_down());
+        assert!(core.secondary_barrel_down());
+        assert_eq!(
+            core.priority_button(),
+            Some(StylusButtonId::SecondaryBarrel)
+        );
+        assert_eq!(core.take_barrel_press_count(), 0);
+        assert_eq!(core.take_secondary_barrel_press_count(), 1);
+
+        // Persistent 0.0 contact pressure promotes cleanly to contingency fallback (1.0) without blocking.
+        core.handle_pointer_event(&make_pen(WebPointerPhase::Down, 0, 1, 0.0, 110.0));
+        core.handle_pointer_event(&make_pen(WebPointerPhase::Move, -1, 1, 0.0, 120.0));
+        core.handle_pointer_event(&make_pen(WebPointerPhase::Move, -1, 1, 0.0, 130.0));
+        assert!(core.take_had_contact_in_frame());
+        let samples = core.drain_samples();
+        let last = samples.last().copied().unwrap();
+        assert_eq!(
+            last.pressure,
+            papercraft_tablet::input::FALLBACK_CONTINGENCY_PRESSURE
+        );
     }
 }

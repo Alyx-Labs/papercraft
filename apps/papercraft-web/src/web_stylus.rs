@@ -222,6 +222,22 @@ impl WebStylusHandle {
             .secondary_barrel_down()
     }
 
+    pub fn priority_button(&self) -> Option<papercraft_tablet::input::StylusButtonId> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .core
+            .priority_button()
+    }
+
+    pub fn take_had_contact_in_frame(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .core
+            .take_had_contact_in_frame()
+    }
+
     pub fn take_barrel_press_count(&self) -> u32 {
         self.state
             .lock()

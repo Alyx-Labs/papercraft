@@ -1460,6 +1460,8 @@ pub type PointerDeviceKindFn = Box<dyn Fn() -> stylus::PointerDeviceKind>;
 pub type TouchTransitionsFn = Box<dyn FnMut() -> Vec<stylus::PlatformTouchTransition>>;
 pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
+pub type PriorityButtonFn = Box<dyn Fn() -> Option<stylus::StylusButtonId>>;
+pub type HadPenContactFn = Box<dyn FnMut() -> bool>;
 pub type ButtonPressCountFn = Box<dyn FnMut() -> u32>;
 pub type PenContactEventsFn = Box<dyn FnMut() -> Vec<stylus::PenContactEvent>>;
 pub type DirectPenEventsFn = Box<dyn FnMut() -> Vec<stylus::PlatformDirectPenEvent>>;
@@ -1587,6 +1589,8 @@ pub struct PlatformHooks {
     pub pen_end: Option<PenEndFn>,
     pub barrel_down: Option<BarrelDownFn>,
     pub secondary_barrel_down: Option<BarrelDownFn>,
+    pub priority_button: Option<PriorityButtonFn>,
+    pub had_pen_contact_in_frame: Option<HadPenContactFn>,
     pub barrel_press_count: Option<ButtonPressCountFn>,
     pub secondary_barrel_press_count: Option<ButtonPressCountFn>,
     pub barrel_tap_gesture_count: Option<ButtonPressCountFn>,
@@ -6571,7 +6575,7 @@ impl PaperCraftApp {
             .update_for_frame(self.frame_counter, &events, now_ms);
         self.poll_connected_stylus_devices(now_s);
         if !std::mem::take(&mut self.stylus_synced_in_raw_hook) {
-            self.apply_stylus_shortcuts(&ctx);
+            self.apply_stylus_shortcuts(&ctx, None);
         }
         let mut suppress_workspace_this_frame = self.evaluate_first_access_interaction_gate(&ctx);
         self.view.first_access_bg_widget_ids.clear();
@@ -6949,7 +6953,11 @@ impl PaperCraftApp {
         self.view.color_picker.close();
     }
 
-    fn apply_stylus_shortcuts(&mut self, ctx: &egui::Context) {
+    fn apply_stylus_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        raw_input: Option<&mut egui::RawInput>,
+    ) {
         let platform_end = self.hooks.pen_end.as_ref().and_then(|f| f());
         let platform_barrel = self.hooks.barrel_down.as_ref().is_some_and(|f| f());
         let platform_secondary_barrel = self
@@ -6957,6 +6965,32 @@ impl PaperCraftApp {
             .secondary_barrel_down
             .as_ref()
             .is_some_and(|f| f());
+        let has_platform_buttons = self.hooks.barrel_down.is_some()
+            || self.hooks.secondary_barrel_down.is_some()
+            || self.hooks.pen_end.is_some();
+        let platform_priority_button = self.hooks.priority_button.as_ref().and_then(|f| f());
+        let platform_proximity_known = self.hooks.pen_in_proximity.is_some();
+        let contact_pos = raw_input
+            .as_deref()
+            .and_then(|r| {
+                r.events.iter().rev().find_map(|ev| match *ev {
+                    egui::Event::PointerMoved(p)
+                    | egui::Event::PointerButton { pos: p, .. }
+                    | egui::Event::Touch { pos: p, .. }
+                        if p.x.is_finite() && p.y.is_finite() =>
+                    {
+                        Some([p.x, p.y])
+                    }
+                    _ => None,
+                })
+            })
+            .or_else(|| self.stylus.last_pen_pos().map(|p| [p.x, p.y]));
+        let time_ms = raw_input
+            .as_deref()
+            .and_then(|r| r.time)
+            .filter(|t| t.is_finite() && *t >= 0.0)
+            .map(|t| t * 1000.0)
+            .or_else(|| (self.stylus.clock_ms > 0.0).then_some(self.stylus.clock_ms));
         let barrel_presses = self.hooks.barrel_press_count.as_mut().map_or(0, |f| f());
         let secondary_barrel_presses = self
             .hooks
@@ -6987,6 +7021,13 @@ impl PaperCraftApp {
                 platform_end,
                 platform_barrel,
                 platform_secondary_barrel,
+                has_platform_buttons,
+                platform_priority_button,
+                platform_proximity_known,
+                platform_in_proximity: self.stylus.is_pen_in_proximity(),
+                platform_in_contact: self.stylus.is_pen_in_contact(),
+                contact_pos,
+                time_ms,
                 barrel_presses,
                 secondary_barrel_presses,
                 barrel_tap_gestures,
@@ -6998,6 +7039,10 @@ impl PaperCraftApp {
         );
 
         let mut changed = outcome.pan_override_changed;
+        if outcome.cancel_newborn_stroke {
+            canvas::cancel_active_stroke(self);
+            changed = true;
+        }
         if outcome.cancel_modes {
             self.cancel_active_editor_modes();
             changed = true;
@@ -7011,6 +7056,12 @@ impl PaperCraftApp {
                 .session
                 .execute("tool.select", &json!({ "tool": tool_command_name(tool) }));
             changed = true;
+        }
+        if outcome.cancel_newborn_stroke
+            && outcome.switch_tool.is_some()
+            && let Some(raw) = raw_input
+        {
+            reanchor_rescued_hold_stroke(raw, &self.stylus, contact_pos, ctx);
         }
         if let Some(pen_kind) = outcome.restore_last_pen_kind {
             self.session.last_pen_kind = pen_kind;
@@ -7308,9 +7359,11 @@ impl eframe::App for PaperCraftApp {
             .events
             .iter()
             .any(|ev| matches!(ev, egui::Event::WindowFocused(false)))
-            && let Some(on_blur) = self.hooks.on_window_focus_lost.as_mut()
         {
-            on_blur();
+            if let Some(on_blur) = self.hooks.on_window_focus_lost.as_mut() {
+                on_blur();
+            }
+            self.stylus.on_window_focus_lost();
         }
         let has_direct_pen_hook = self.hooks.direct_pen_events.is_some();
         let direct_pen_events = self
@@ -7332,6 +7385,11 @@ impl eframe::App for PaperCraftApp {
             .pen_in_contact
             .as_ref()
             .map_or(os_pen_id.is_some(), |f| f());
+        let had_pen_contact_in_frame = self
+            .hooks
+            .had_pen_contact_in_frame
+            .as_mut()
+            .is_some_and(|f| f());
         let direct_pen_active = has_direct_pen_hook
             && (pen_in_proximity
                 || pen_in_contact
@@ -7352,10 +7410,11 @@ impl eframe::App for PaperCraftApp {
             );
         }
         self.stylus.set_pointer_device_kind(pointer_kind);
-        self.stylus.set_platform_contact_state(
+        self.stylus.set_platform_contact_state_with_frame(
             pen_in_contact,
             hover_pen_id,
             self.hooks.pen_in_contact.is_some(),
+            had_pen_contact_in_frame,
         );
         if let Some(poll_transitions) = self.hooks.touch_transitions.as_mut() {
             let transitions = poll_transitions();
@@ -7380,7 +7439,7 @@ impl eframe::App for PaperCraftApp {
                 self.stylus.feed.push_batch(samples);
             }
         }
-        self.apply_stylus_shortcuts(ctx);
+        self.apply_stylus_shortcuts(ctx, Some(raw_input));
         self.stylus.remap_barrel_contact_events(raw_input);
         if let Some(poll_contacts) = self.hooks.pen_contact_events.as_mut() {
             let contacts = poll_contacts();
@@ -7446,6 +7505,93 @@ enum StorageRetryTarget {
     None,
     Web,
     Local,
+}
+
+fn reanchor_rescued_hold_stroke(
+    raw_input: &mut egui::RawInput,
+    stylus: &stylus::Stylus,
+    contact_pos: Option<[f32; 2]>,
+    ctx: &egui::Context,
+) {
+    if let Some((idx, device_id, id, pos, force)) =
+        raw_input.events.iter().enumerate().find_map(|(i, ev)| {
+            if let egui::Event::Touch {
+                device_id,
+                id,
+                phase: egui::TouchPhase::Move,
+                pos,
+                force,
+            } = *ev
+                && stylus.is_pen_touch(id, force)
+            {
+                Some((i, device_id, id, pos, force))
+            } else {
+                None
+            }
+        })
+    {
+        let already_started = raw_input.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Touch {
+                    id: existing_id,
+                    phase: egui::TouchPhase::Start,
+                    ..
+                } if *existing_id == id
+            )
+        });
+        if !already_started {
+            raw_input.events.insert(
+                idx,
+                egui::Event::Touch {
+                    device_id,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos,
+                    force,
+                },
+            );
+        }
+        return;
+    }
+
+    let already_pressed = raw_input.events.iter().any(|ev| {
+        matches!(
+            ev,
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            }
+        )
+    });
+    if already_pressed {
+        return;
+    }
+    let Some([x, y]) = contact_pos else {
+        return;
+    };
+    if !x.is_finite() || !y.is_finite() {
+        return;
+    }
+    let modifiers = raw_input
+        .events
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            egui::Event::ModifiersChanged(m) => Some(*m),
+            _ => None,
+        })
+        .unwrap_or_else(|| ctx.input(|i| i.modifiers));
+    raw_input.events.insert(
+        0,
+        egui::Event::PointerButton {
+            pos: egui::pos2(x, y),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers,
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

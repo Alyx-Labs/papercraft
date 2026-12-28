@@ -147,6 +147,8 @@ mod web {
                     let stylus_end = stylus.clone();
                     let stylus_barrel = stylus.clone();
                     let stylus_secondary_barrel = stylus.clone();
+                    let stylus_priority = stylus.clone();
+                    let stylus_had_contact = stylus.clone();
                     let stylus_barrel_presses = stylus.clone();
                     let stylus_secondary_presses = stylus.clone();
                     let stylus_contacts = stylus;
@@ -193,6 +195,10 @@ mod web {
                         barrel_down: Some(Box::new(move || stylus_barrel.barrel_down())),
                         secondary_barrel_down: Some(Box::new(move || {
                             stylus_secondary_barrel.secondary_barrel_down()
+                        })),
+                        priority_button: Some(Box::new(move || stylus_priority.priority_button())),
+                        had_pen_contact_in_frame: Some(Box::new(move || {
+                            stylus_had_contact.take_had_contact_in_frame()
                         })),
                         barrel_press_count: Some(Box::new(move || {
                             stylus_barrel_presses.take_barrel_press_count()

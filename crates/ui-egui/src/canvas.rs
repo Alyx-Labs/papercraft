@@ -3836,7 +3836,12 @@ fn scan_paired_touch_start<'a>(
 
 fn pointer_press_is_hover_phantom(app: &PaperCraftApp) -> bool {
     app.stylus.is_pen_hovering_without_contact()
-        && app.stylus.pointer_device_kind() != crate::stylus::PointerDeviceKind::Mouse
+        && !matches!(
+            app.stylus.pointer_device_kind(),
+            crate::stylus::PointerDeviceKind::Mouse
+                | crate::stylus::PointerDeviceKind::Touchpad
+                | crate::stylus::PointerDeviceKind::Trackpoint
+        )
         && !app.stylus.has_synthetic_contact()
 }
 

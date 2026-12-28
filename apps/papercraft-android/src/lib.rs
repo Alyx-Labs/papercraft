@@ -222,6 +222,8 @@ pub fn map_pointer_kind(kind: AndroidPointerKind) -> PointerDeviceKind {
         AndroidPointerKind::Mouse => PointerDeviceKind::Mouse,
         AndroidPointerKind::Pen => PointerDeviceKind::Pen,
         AndroidPointerKind::Touch => PointerDeviceKind::Touch,
+        AndroidPointerKind::Touchpad => PointerDeviceKind::Touchpad,
+        AndroidPointerKind::Trackpoint => PointerDeviceKind::Trackpoint,
     }
 }
 
@@ -398,6 +400,10 @@ mod android_entry {
             barrel_down: Some(Box::new(papercraft_tablet::android::is_barrel_button_down)),
             secondary_barrel_down: Some(Box::new(
                 papercraft_tablet::android::is_secondary_barrel_button_down,
+            )),
+            priority_button: Some(Box::new(papercraft_tablet::android::priority_button)),
+            had_pen_contact_in_frame: Some(Box::new(
+                papercraft_tablet::android::take_had_contact_in_frame,
             )),
             barrel_press_count: Some(Box::new(
                 papercraft_tablet::android::take_barrel_press_count,

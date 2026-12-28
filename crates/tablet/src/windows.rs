@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::Sample;
+use crate::input::{PressureNormalizer, StylusButtonId};
 use crate::win_ink::{
-    POINTER_TYPE_MOUSE, POINTER_TYPE_PEN, POINTER_TYPE_TOUCH, PenState, RawPenPacket,
-    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE, WM_POINTERUP,
-    WM_POINTERUPDATE, WinPointerKind, WinTouchTransition, classify_win_pointer_transition,
-    dib_to_bmp_bytes, is_pointer_promoted_mouse_extra_info, is_supported_image_extension,
-    should_clear_stale_pen_contact, should_clear_stale_pen_on_mouse, trim_png_trailing_bytes,
+    POINTER_TYPE_MOUSE, POINTER_TYPE_PEN, POINTER_TYPE_TOUCH, POINTER_TYPE_TOUCHPAD, PenState,
+    RawPenPacket, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE,
+    WM_POINTERUP, WM_POINTERUPDATE, WinPointerKind, WinTouchTransition,
+    classify_win_pointer_transition, dib_to_bmp_bytes, is_pointer_promoted_mouse_extra_info,
+    is_supported_image_extension, should_clear_stale_pen_contact, should_clear_stale_pen_on_mouse,
+    trim_png_trailing_bytes,
 };
 use crate::win_print;
 
@@ -80,8 +82,10 @@ static CRASH_LOG_PATH_U16: [AtomicU16; MAX_CRASH_LOG_PATH_U16] =
 
 static BARREL_DOWN: AtomicBool = AtomicBool::new(false);
 static SECONDARY_BARREL_DOWN: AtomicBool = AtomicBool::new(false);
+static PRIORITY_BUTTON: AtomicU8 = AtomicU8::new(0);
 static BARREL_PRESS_COUNT: AtomicU32 = AtomicU32::new(0);
 static SECONDARY_BARREL_PRESS_COUNT: AtomicU32 = AtomicU32::new(0);
+static HAD_CONTACT_IN_FRAME: AtomicBool = AtomicBool::new(false);
 static DEVICES_DIRTY: AtomicBool = AtomicBool::new(true);
 static PASTE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static PEN_ID: AtomicU32 = AtomicU32::new(NO_PEN);
@@ -143,14 +147,34 @@ fn reconcile_live_pen_contact() {
 
 static SAMPLE_STATE: Mutex<SharedSamples> = Mutex::new(SharedSamples {
     latest: None,
+    pressure_norm: PressureNormalizer::new(true),
     queue: VecDeque::new(),
     transitions: VecDeque::new(),
 });
 
 struct SharedSamples {
     latest: Option<Sample>,
+    pressure_norm: PressureNormalizer,
     queue: VecDeque<Sample>,
     transitions: VecDeque<WinTouchTransition>,
+}
+
+fn encode_priority_button(btn: Option<StylusButtonId>) -> u8 {
+    match btn {
+        None => 0,
+        Some(StylusButtonId::PrimaryBarrel) => 1,
+        Some(StylusButtonId::SecondaryBarrel) => 2,
+        Some(StylusButtonId::EraserEnd) => 3,
+    }
+}
+
+fn decode_priority_button(v: u8) -> Option<StylusButtonId> {
+    match v {
+        1 => Some(StylusButtonId::PrimaryBarrel),
+        2 => Some(StylusButtonId::SecondaryBarrel),
+        3 => Some(StylusButtonId::EraserEnd),
+        _ => None,
+    }
 }
 
 fn encode_pointer_kind(kind: WinPointerKind) -> u8 {
@@ -159,6 +183,7 @@ fn encode_pointer_kind(kind: WinPointerKind) -> u8 {
         WinPointerKind::Mouse => 1,
         WinPointerKind::Pen => 2,
         WinPointerKind::Touch => 3,
+        WinPointerKind::Touchpad => 4,
     }
 }
 
@@ -167,6 +192,7 @@ fn decode_pointer_kind(v: u8) -> WinPointerKind {
         1 => WinPointerKind::Mouse,
         2 => WinPointerKind::Pen,
         3 => WinPointerKind::Touch,
+        4 => WinPointerKind::Touchpad,
         _ => WinPointerKind::Unknown,
     }
 }
@@ -2893,6 +2919,7 @@ fn to_raw_packet(info: &POINTER_PEN_INFO) -> RawPenPacket {
         pixel_x: info.pointer_info.pt_pixel_location.x,
         pixel_y: info.pointer_info.pt_pixel_location.y,
         dw_time: info.pointer_info.dw_time,
+        button_change_type: info.pointer_info.button_change_type,
     }
 }
 
@@ -2928,6 +2955,7 @@ fn read_pen_history(pointer_id: u32) -> Vec<RawPenPacket> {
 fn clear_active_pen() {
     BARREL_DOWN.store(false, Ordering::Relaxed);
     SECONDARY_BARREL_DOWN.store(false, Ordering::Relaxed);
+    PRIORITY_BUTTON.store(0, Ordering::Relaxed);
     PEN_ID.store(NO_PEN, Ordering::Relaxed);
     PEN_IN_CONTACT.store(false, Ordering::Relaxed);
     if decode_pointer_kind(POINTER_KIND.load(Ordering::Relaxed)) == WinPointerKind::Pen {
@@ -2940,6 +2968,7 @@ fn clear_active_pen() {
     HAS_PEN_TIME.store(false, Ordering::Relaxed);
     let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
     guard.latest = None;
+    guard.pressure_norm.on_proximity_exit();
 }
 
 fn is_vk_down(vk: i32) -> bool {
@@ -3037,11 +3066,18 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
     }
 
     if effective_type != POINTER_TYPE_PEN {
-        if effective_type == POINTER_TYPE_MOUSE && active_pen_id == NO_PEN {
-            POINTER_KIND.store(
-                encode_pointer_kind(WinPointerKind::Mouse),
-                Ordering::Relaxed,
-            );
+        if active_pen_id == NO_PEN {
+            if effective_type == POINTER_TYPE_TOUCHPAD {
+                POINTER_KIND.store(
+                    encode_pointer_kind(WinPointerKind::Touchpad),
+                    Ordering::Relaxed,
+                );
+            } else if effective_type == POINTER_TYPE_MOUSE {
+                POINTER_KIND.store(
+                    encode_pointer_kind(WinPointerKind::Mouse),
+                    Ordering::Relaxed,
+                );
+            }
         }
         return;
     }
@@ -3051,11 +3087,13 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
         PenState {
             barrel: BARREL_DOWN.load(Ordering::Relaxed),
             barrel_secondary: SECONDARY_BARREL_DOWN.load(Ordering::Relaxed),
+            priority_button: decode_priority_button(PRIORITY_BUTTON.load(Ordering::Relaxed)),
             end: decode_end(PEN_END.load(Ordering::Relaxed)),
             pen_id: Some(PEN_ID.load(Ordering::Relaxed)).filter(|&id| id != NO_PEN),
             in_contact: PEN_IN_CONTACT.load(Ordering::Relaxed),
             contact_end: decode_end(CONTACT_END.load(Ordering::Relaxed)),
             latest: guard.latest,
+            pressure_norm: guard.pressure_norm,
         }
     };
     let mut last_packet_flags = 0_u32;
@@ -3076,8 +3114,16 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
     if !prev.barrel_secondary && next.barrel_secondary {
         SECONDARY_BARREL_PRESS_COUNT.fetch_add(1, Ordering::Relaxed);
     }
+    if next.in_contact || message == WM_POINTERDOWN || (prev.in_contact && message == WM_POINTERUP)
+    {
+        HAD_CONTACT_IN_FRAME.store(true, Ordering::Relaxed);
+    }
     BARREL_DOWN.store(next.barrel, Ordering::Relaxed);
     SECONDARY_BARREL_DOWN.store(next.barrel_secondary, Ordering::Relaxed);
+    PRIORITY_BUTTON.store(
+        encode_priority_button(next.priority_button),
+        Ordering::Relaxed,
+    );
     PEN_END.store(encode_end(next.end), Ordering::Relaxed);
     PEN_ID.store(next.pen_id.unwrap_or(NO_PEN), Ordering::Relaxed);
     PEN_IN_CONTACT.store(next.in_contact, Ordering::Relaxed);
@@ -3112,6 +3158,7 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
     {
         let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
         guard.latest = next.latest;
+        guard.pressure_norm = next.pressure_norm;
         if let Some(tr) = pen_transition {
             push_transition_bounded(&mut guard, tr);
         }
@@ -3262,6 +3309,15 @@ pub fn is_barrel_button_down() -> bool {
 
 pub fn is_secondary_barrel_button_down() -> bool {
     SECONDARY_BARREL_DOWN.load(Ordering::Relaxed)
+}
+
+#[must_use]
+pub fn priority_button() -> Option<StylusButtonId> {
+    decode_priority_button(PRIORITY_BUTTON.load(Ordering::Relaxed))
+}
+
+pub fn take_had_contact_in_frame() -> bool {
+    HAD_CONTACT_IN_FRAME.swap(false, Ordering::Relaxed)
 }
 
 /// Returns and clears the count of primary barrel button presses observed since the last poll.

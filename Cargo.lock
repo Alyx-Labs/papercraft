@@ -3305,6 +3305,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]
@@ -3326,6 +3327,7 @@ dependencies = [
  "papercraft-raster",
  "papercraft-sync",
  "papercraft-sync-protocol",
+ "papercraft-tablet",
  "papercraft-updater",
  "serde",
  "serde_json",
@@ -3357,6 +3359,7 @@ dependencies = [
  "papercraft-engine",
  "papercraft-sync",
  "papercraft-sync-protocol",
+ "papercraft-tablet",
  "papercraft-ui-egui",
  "serde",
  "serde_json",
