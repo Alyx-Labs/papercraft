@@ -1,0 +1,34 @@
+name: Main Status Check
+
+# Fast, low-cost sanity gate on every push to `main` so GitHub always displays
+# a live commit status dot (`statusCheckRollup`) without running heavy cross-OS,
+# WASM, Windows MSI, macOS, or Android builds outside PRs and `v*` release tags.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  status-check:
+    name: Version Sync, Metadata & Release Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release version synchronization
+        run: python3 -B .github/scripts/prepare_release.py --check
+      - name: Run release & signing script unit tests
+        run: python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
+      - name: Validate Android release metadata
+        run: |
+          if [ -d fastlane/metadata/android/en-US/images ]; then
+            python3 -B .github/scripts/android_release.py validate-metadata --strict
+          else
+            echo "Skipping Android store metadata validation (not present on this branch)."
+          fi

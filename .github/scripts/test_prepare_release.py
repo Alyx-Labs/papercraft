@@ -437,7 +437,7 @@ class PrepareReleaseTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[2]
         workflows_dir = repo_root / ".github" / "workflows"
         workflow_files = sorted(workflows_dir.glob("*.yml"))
-        self.assertEqual(len(workflow_files), 7)
+        self.assertEqual(len(workflow_files), 8)
 
         for wf_path in workflow_files:
             text = wf_path.read_text(encoding="utf-8")
@@ -464,6 +464,11 @@ class PrepareReleaseTests(unittest.TestCase):
                     msg=f"bad concurrency cancellation in {wf_path.name}",
                 )
                 self.assertNotIn("\n  push:", text, msg=f"unexpected push trigger in {wf_path.name}")
+
+            if wf_path.name == "main-check.yml":
+                self.assertIn("\n  push:\n    branches: [main]", text)
+                self.assertIn("cancel-in-progress: true", text)
+                self.assertIn("prepare_release.py --check", text)
 
 
 if __name__ == "__main__":
