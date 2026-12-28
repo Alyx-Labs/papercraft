@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::icons::{
     Icon, SquareButtonSpec, SwitchLayout, SwitchOption, compact_icon_button, paint_icon,
     section_card_header, segmented_switch, sized_borderless_icon_button, toggle_switch_row,
+    toggle_switch_row_enabled,
 };
 use crate::theme::Tokens;
 use crate::{PaperCraftApp, SettingsTab};
@@ -1352,19 +1353,66 @@ fn draw_appearance_controls(
     }
 
     ui.add_space(8.0);
-    let mut sync_theme = app.session.is_sync_theme_enabled();
-    let sync_theme_resp = toggle_switch_row(
+    draw_preference_sync_switch(
+        app,
         ui,
-        "settings_sync_theme_switch",
-        "Sync theme across devices",
-        "Share your Light/Dark mode, Infinite tint, and auto-adapt canvas colors across signed-in devices. Leave off to keep a different theme on this device.",
-        &mut sync_theme,
+        PreferenceSyncSwitchSpec {
+            id_salt: "settings_sync_theme_switch",
+            label: "Sync theme across devices",
+            enabled_tooltip: "Share your Light/Dark mode, Infinite tint, and auto-adapt canvas colors across signed-in devices. Leave off to keep a different theme on this device.",
+            disabled_tooltip: "Sign in to a synced server account in Profile to share your theme across devices.",
+            param_key: "sync_theme",
+            persisted_enabled: app.session.is_sync_theme_enabled(),
+        },
         t,
     );
-    if sync_theme_resp.changed() {
+}
+
+fn preference_sync_controls_enabled(app: &PaperCraftApp) -> bool {
+    app.session.is_viewing_cloud()
+}
+
+fn preference_sync_switch_state(sync_connected: bool, persisted_enabled: bool) -> (bool, bool) {
+    (sync_connected && persisted_enabled, sync_connected)
+}
+
+struct PreferenceSyncSwitchSpec<'a> {
+    id_salt: &'a str,
+    label: &'a str,
+    enabled_tooltip: &'a str,
+    disabled_tooltip: &'a str,
+    param_key: &'a str,
+    persisted_enabled: bool,
+}
+
+fn draw_preference_sync_switch(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    spec: PreferenceSyncSwitchSpec<'_>,
+    t: &Tokens,
+) {
+    let sync_connected = preference_sync_controls_enabled(app);
+    let (mut is_on, enabled) = preference_sync_switch_state(sync_connected, spec.persisted_enabled);
+    let tooltip = if enabled {
+        spec.enabled_tooltip
+    } else {
+        spec.disabled_tooltip
+    };
+    let resp = toggle_switch_row_enabled(
+        ui,
+        spec.id_salt,
+        spec.label,
+        tooltip,
+        &mut is_on,
+        enabled,
+        t,
+    );
+    if enabled && resp.changed() {
+        let mut payload = serde_json::Map::new();
+        payload.insert(spec.param_key.to_string(), json!(is_on));
         let _ = app.session.execute(
             "sync.setPreferenceSync",
-            &json!({ "sync_theme": sync_theme }),
+            &serde_json::Value::Object(payload),
         );
     }
 }
@@ -1442,21 +1490,19 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         }
 
         ui.add_space(10.0);
-        let mut sync_ui_scale = app.session.is_sync_ui_scale_enabled();
-        let sync_ui_scale_resp = toggle_switch_row(
+        draw_preference_sync_switch(
+            app,
             ui,
-            "settings_sync_ui_scale_switch",
-            "Sync app scale across devices",
-            "Share your interface zoom level across signed-in devices. Leave off to keep a different scale on this device, such as larger controls on phones.",
-            &mut sync_ui_scale,
+            PreferenceSyncSwitchSpec {
+                id_salt: "settings_sync_ui_scale_switch",
+                label: "Sync app scale across devices",
+                enabled_tooltip: "Share your interface zoom level across signed-in devices. Leave off to keep a different scale on this device, such as larger controls on phones.",
+                disabled_tooltip: "Sign in to a synced server account in Profile to share your app scale across devices.",
+                param_key: "sync_ui_scale",
+                persisted_enabled: app.session.is_sync_ui_scale_enabled(),
+            },
             t,
         );
-        if sync_ui_scale_resp.changed() {
-            let _ = app.session.execute(
-                "sync.setPreferenceSync",
-                &json!({ "sync_ui_scale": sync_ui_scale }),
-            );
-        }
     });
 
     if let Some(scale) = next_scale {
@@ -2101,21 +2147,19 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
         }
 
         ui.add_space(10.0);
-        let mut sync_toolbar = app.session.is_sync_toolbar_position_enabled();
-        let sync_toolbar_resp = toggle_switch_row(
+        draw_preference_sync_switch(
+            app,
             ui,
-            "settings_sync_toolbar_position_switch",
-            "Sync toolbar position across devices",
-            "Share your chosen toolbar edge (Top, Bottom, Left, Right) across signed-in devices. Leave off to keep a different layout on this device, such as Left on phones.",
-            &mut sync_toolbar,
+            PreferenceSyncSwitchSpec {
+                id_salt: "settings_sync_toolbar_position_switch",
+                label: "Sync toolbar position across devices",
+                enabled_tooltip: "Share your chosen toolbar edge (Top, Bottom, Left, Right) across signed-in devices. Leave off to keep a different layout on this device, such as Left on phones.",
+                disabled_tooltip: "Sign in to a synced server account in Profile to share your toolbar position across devices.",
+                param_key: "sync_toolbar_position",
+                persisted_enabled: app.session.is_sync_toolbar_position_enabled(),
+            },
             t,
         );
-        if sync_toolbar_resp.changed() {
-            let _ = app.session.execute(
-                "sync.setPreferenceSync",
-                &json!({ "sync_toolbar_position": sync_toolbar }),
-            );
-        }
 
         ui.add_space(8.0);
         let mut auto_hide_toolbar = app.session.prefs.toolbar_auto_hide;
@@ -4858,51 +4902,209 @@ mod tests {
         assert!(app.view.inspector_open);
     }
 
+    fn find_text_color(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<Color32> {
+        fn visit(shape: &egui::Shape, needle: &str) -> Option<Color32> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == needle => text
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|s| s.format.color)
+                    .filter(|c| *c != Color32::PLACEHOLDER)
+                    .or_else(|| {
+                        text.override_text_color
+                            .filter(|c| *c != Color32::PLACEHOLDER)
+                    }),
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| visit(&c.shape, needle))
+    }
+
+    fn sign_in_test_sync_account(app: &mut PaperCraftApp) {
+        let acct = papercraft_sync::ActiveAccountSession {
+            server_url: papercraft_sync_protocol::DEFAULT_SERVER_URL.to_string(),
+            user: papercraft_sync_protocol::UserProfile {
+                user_id: "u-inspector-sync".to_string(),
+                email: Some("alex@example.com".to_string()),
+                username: "alex_sync".to_string(),
+                display_name: "Alex Sync".to_string(),
+                created_at_ms: 1000,
+                must_change_password: false,
+            },
+            access_token: "acc".to_string(),
+            refresh_token: "ref".to_string(),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "Desk".to_string(),
+            last_auth_ms: 1000,
+            server_id: None,
+        };
+        let empty_pull = papercraft_sync_protocol::SyncPullResponse {
+            server_cursor: 0,
+            user: acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        app.session.enter_online_server_session(acct, empty_pull);
+    }
+
+    fn tall_appearance_input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 1450.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn click_tall_appearance(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        pos: egui::Pos2,
+        time_s: &mut f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut down = tall_appearance_input();
+        down.events.push(egui::Event::PointerMoved(pos));
+        down.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+        let mut up = tall_appearance_input();
+        up.events.push(egui::Event::PointerMoved(pos));
+        up.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s)
+    }
+
     #[test]
-    fn appearance_sync_switches_render_and_toggle_preference_sync_options() {
+    fn appearance_sync_switches_stay_off_and_disabled_without_sync_account() {
+        assert_eq!(preference_sync_switch_state(false, false), (false, false));
+        assert_eq!(preference_sync_switch_state(false, true), (false, false));
+        assert_eq!(preference_sync_switch_state(true, false), (false, true));
+        assert_eq!(preference_sync_switch_state(true, true), (true, true));
+
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         app.view.screen = crate::AppScreen::Editor;
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
         app.view.inspector_open = true;
         app.view.settings_tab = SettingsTab::Appearance;
+        assert!(!preference_sync_controls_enabled(&app));
         assert!(!app.session.is_sync_theme_enabled());
         assert!(!app.session.is_sync_toolbar_position_enabled());
         assert!(!app.session.is_sync_ui_scale_enabled());
 
+        let tokens = Tokens::for_theme(app.session.prefs.theme);
         let mut time_s = 1.0_f64;
-        let tall_input = || egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                Vec2::new(1280.0, 1450.0),
-            )),
-            ..Default::default()
-        };
-        let click_tall =
-            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: egui::Pos2, time_s: &mut f64| {
-                let mut down = tall_input();
-                down.events.push(egui::Event::PointerMoved(pos));
-                down.events.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
-                let mut up = tall_input();
-                up.events.push(egui::Event::PointerMoved(pos));
-                up.events.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s)
-            };
+        let _ = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            tall_appearance_input(),
+            &mut time_s,
+        );
+        let shapes = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            tall_appearance_input(),
+            &mut time_s,
+        );
 
-        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
-        let shapes =
-            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let labels = [
+            "Sync theme across devices",
+            "Sync toolbar position across devices",
+            "Sync app scale across devices",
+        ];
+        for label in labels {
+            let color = find_text_color(&shapes, label).expect("sync switch label color");
+            assert_eq!(
+                color, tokens.text_muted,
+                "{label} must render with disabled muted label color when no sync account is connected"
+            );
+            let rect = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, label)
+                .expect("sync switch label rect");
+            let _ = click_tall_appearance(&ctx, &mut app, rect.center(), &mut time_s);
+            let switch_click = egui::pos2(1280.0 - 36.0, rect.center().y);
+            let _ = click_tall_appearance(&ctx, &mut app, switch_click, &mut time_s);
+        }
+
+        assert!(!app.session.is_sync_theme_enabled());
+        assert!(!app.session.is_sync_toolbar_position_enabled());
+        assert!(!app.session.is_sync_ui_scale_enabled());
+
+        // Even if persisted preference-sync flags were previously enabled, a signed-out session
+        // keeps every switch visually OFF and non-interactive without mutating saved flags.
+        app.session
+            .set_preference_sync_options(Some(true), Some(true), Some(true));
+        let shapes_persisted = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            tall_appearance_input(),
+            &mut time_s,
+        );
+        for label in labels {
+            let color = find_text_color(&shapes_persisted, label).expect("sync switch label color");
+            assert_eq!(
+                color, tokens.text_muted,
+                "{label} must stay disabled when signed out even with persisted flags enabled"
+            );
+            let pos = find_text_center(&shapes_persisted, label).expect("sync switch label pos");
+            let _ = click_tall_appearance(&ctx, &mut app, pos, &mut time_s);
+        }
+        assert!(app.session.is_sync_theme_enabled());
+        assert!(app.session.is_sync_toolbar_position_enabled());
+        assert!(app.session.is_sync_ui_scale_enabled());
+    }
+
+    fn assert_preference_sync_flags(app: &PaperCraftApp, theme: bool, toolbar: bool, scale: bool) {
+        assert_eq!(
+            (
+                app.session.is_sync_theme_enabled(),
+                app.session.is_sync_toolbar_position_enabled(),
+                app.session.is_sync_ui_scale_enabled(),
+            ),
+            (theme, toolbar, scale)
+        );
+    }
+
+    #[test]
+    fn appearance_sync_switches_render_and_toggle_preference_sync_options() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        sign_in_test_sync_account(&mut app);
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Appearance;
+        assert!(preference_sync_controls_enabled(&app));
+        assert_preference_sync_flags(&app, false, false, false);
+
+        let tokens = Tokens::for_theme(app.session.prefs.theme);
+        let mut time_s = 1.0_f64;
+
+        let _ = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            tall_appearance_input(),
+            &mut time_s,
+        );
+        let shapes = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            tall_appearance_input(),
+            &mut time_s,
+        );
         let theme_sync_pos = find_text_center(&shapes, "Sync theme across devices")
             .expect("Sync theme switch inside Appearance card");
         let toolbar_heading_pos =
@@ -4913,52 +5115,45 @@ mod tests {
         let scale_sync_pos = find_text_center(&shapes, "Sync app scale across devices")
             .expect("Sync app scale switch inside App Scale card");
 
-        assert!(
-            theme_sync_pos.y < toolbar_heading_pos.y,
-            "Sync theme switch must sit inside Appearance card above Toolbar Position"
+        assert_eq!(
+            [
+                find_text_color(&shapes, "Sync theme across devices"),
+                find_text_color(&shapes, "Sync toolbar position across devices"),
+                find_text_color(&shapes, "Sync app scale across devices"),
+            ],
+            [Some(tokens.text); 3]
         );
         assert!(
-            toolbar_sync_pos.y > toolbar_heading_pos.y && toolbar_sync_pos.y < scale_heading_pos.y,
-            "Sync toolbar switch must sit inside Toolbar Position card above App Scale"
-        );
-        assert!(
-            scale_sync_pos.y > scale_heading_pos.y,
-            "Sync app scale switch must sit inside App Scale card"
+            theme_sync_pos.y < toolbar_heading_pos.y
+                && toolbar_sync_pos.y > toolbar_heading_pos.y
+                && toolbar_sync_pos.y < scale_heading_pos.y
+                && scale_sync_pos.y > scale_heading_pos.y,
+            "Sync switches must sit inside Appearance, Toolbar Position, and App Scale cards in order"
         );
 
-        let shapes_theme_on = click_tall(&ctx, &mut app, theme_sync_pos, &mut time_s);
-        assert!(app.session.is_sync_theme_enabled());
-        assert!(!app.session.is_sync_toolbar_position_enabled());
-        assert!(!app.session.is_sync_ui_scale_enabled());
+        let shapes_theme_on = click_tall_appearance(&ctx, &mut app, theme_sync_pos, &mut time_s);
+        assert_preference_sync_flags(&app, true, false, false);
 
         let toolbar_sync_pos2 =
             find_text_center(&shapes_theme_on, "Sync toolbar position across devices")
                 .expect("Sync toolbar switch still visible");
-        let shapes_both_on = click_tall(&ctx, &mut app, toolbar_sync_pos2, &mut time_s);
-        assert!(app.session.is_sync_theme_enabled());
-        assert!(app.session.is_sync_toolbar_position_enabled());
-        assert!(!app.session.is_sync_ui_scale_enabled());
+        let shapes_both_on = click_tall_appearance(&ctx, &mut app, toolbar_sync_pos2, &mut time_s);
+        assert_preference_sync_flags(&app, true, true, false);
 
         let scale_sync_pos2 = find_text_center(&shapes_both_on, "Sync app scale across devices")
             .expect("Sync app scale switch still visible");
-        let shapes_all_on = click_tall(&ctx, &mut app, scale_sync_pos2, &mut time_s);
-        assert!(app.session.is_sync_theme_enabled());
-        assert!(app.session.is_sync_toolbar_position_enabled());
-        assert!(app.session.is_sync_ui_scale_enabled());
+        let shapes_all_on = click_tall_appearance(&ctx, &mut app, scale_sync_pos2, &mut time_s);
+        assert_preference_sync_flags(&app, true, true, true);
 
         let theme_sync_pos2 = find_text_center(&shapes_all_on, "Sync theme across devices")
             .expect("Sync theme switch still visible");
-        let shapes_theme_off = click_tall(&ctx, &mut app, theme_sync_pos2, &mut time_s);
-        assert!(!app.session.is_sync_theme_enabled());
-        assert!(app.session.is_sync_toolbar_position_enabled());
-        assert!(app.session.is_sync_ui_scale_enabled());
+        let shapes_theme_off = click_tall_appearance(&ctx, &mut app, theme_sync_pos2, &mut time_s);
+        assert_preference_sync_flags(&app, false, true, true);
 
         let scale_sync_pos3 = find_text_center(&shapes_theme_off, "Sync app scale across devices")
             .expect("Sync app scale switch still visible");
-        let _ = click_tall(&ctx, &mut app, scale_sync_pos3, &mut time_s);
-        assert!(!app.session.is_sync_theme_enabled());
-        assert!(app.session.is_sync_toolbar_position_enabled());
-        assert!(!app.session.is_sync_ui_scale_enabled());
+        let _ = click_tall_appearance(&ctx, &mut app, scale_sync_pos3, &mut time_s);
+        assert_preference_sync_flags(&app, false, true, false);
     }
 
     #[test]
