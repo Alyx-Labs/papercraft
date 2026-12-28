@@ -1,4 +1,4 @@
-//! Responsive, plain-English control center UI for PaperCraft Server.
+//! Responsive, plain-English control center UI for Paper Craft Sync.
 
 mod overview;
 mod settings;
@@ -30,7 +30,7 @@ pub struct UiActions {
     pub install_update: bool,
 }
 
-/// Renders the entire PaperCraft Server control window and returns requested window actions.
+/// Renders the entire Paper Craft Sync control window and returns requested window actions.
 pub fn render_window(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) -> UiActions {
     let update_status = ctrl.updater.status().clone();
     render_window_with_update_status(ctrl, ui, t, &update_status)
@@ -201,7 +201,7 @@ fn render_header(ctrl: &mut ServerController, viewport_w: f32, ui: &mut egui::Ui
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(
-                egui::RichText::new("PaperCraft Server")
+                egui::RichText::new("Paper Craft Sync")
                     .size(15.0)
                     .strong()
                     .color(t.header_fg),
@@ -857,7 +857,7 @@ mod tests {
         );
         let text1 = collect_text(&out1.shapes);
         out1.drop_without_applying_deltas();
-        assert!(text1.contains("PaperCraft Server"));
+        assert!(text1.contains("Paper Craft Sync"));
         assert!(text1.contains("Stopped"));
         assert!(text1.contains("Start"));
         assert!(text1.contains("Connection Addresses"));

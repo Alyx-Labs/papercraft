@@ -237,7 +237,7 @@ fn render_startup_panel(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Toke
             ui,
             "srv_auto_start_switch",
             "Start server automatically when this app opens",
-            "Start accepting sync connections immediately when PaperCraft Server launches.",
+            "Start accepting sync connections immediately when Paper Craft Sync launches.",
             &mut ctrl.draft_settings.auto_start_server,
             t,
         );
@@ -295,7 +295,7 @@ fn render_desktop_shortcut_section(ctrl: &mut ServerController, ui: &mut egui::U
         ui,
         "srv_desktop_shortcut_switch",
         "Create Desktop shortcut automatically",
-        "Keep a Desktop shortcut pointing to PaperCraft Server and refresh it automatically after updates.",
+        "Keep a Desktop shortcut pointing to Paper Craft Sync and refresh it automatically after updates.",
         &mut shortcut_on,
         t,
     );
@@ -314,7 +314,7 @@ fn render_desktop_shortcut_section(ctrl: &mut ServerController, ui: &mut egui::U
         )
     } else {
         format!(
-            "{} Also refreshed automatically whenever PaperCraft Server updates. Keep the executable in the permanent folder where you want to use it.",
+            "{} Also refreshed automatically whenever Paper Craft Sync updates. Keep the executable in the permanent folder where you want to use it.",
             shortcut_architecture_hint_for(install_channel)
         )
     };
@@ -338,7 +338,7 @@ fn render_autostart_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
         ui,
         "srv_autostart_switch",
         "Launch automatically at system startup",
-        "Start PaperCraft Server automatically when you sign in to your computer.",
+        "Start Paper Craft Sync automatically when you sign in to your computer.",
         &mut autostart_on,
         t,
     );
@@ -349,7 +349,7 @@ fn render_autostart_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
     ui.add(
         egui::Label::new(
             egui::RichText::new(format!(
-                "{} Turn off to launch PaperCraft Server only manually.",
+                "{} Turn off to launch Paper Craft Sync only manually.",
                 papercraft_updater::autostart_architecture_hint()
             ))
             .size(12.0)
@@ -369,7 +369,7 @@ fn render_autostart_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
             ui,
             "srv_autostart_window_switch",
             "Open control window at system startup",
-            "Open the PaperCraft Server control window automatically when you sign in instead of keeping it hidden in the system tray.",
+            "Open the Paper Craft Sync control window automatically when you sign in instead of keeping it hidden in the system tray.",
             &mut ctrl.draft_settings.open_window_at_login,
             autostart_enabled,
             t,
@@ -378,7 +378,7 @@ fn render_autostart_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Leave off to keep PaperCraft Server hidden in the system tray when your computer starts. Open it anytime from the tray icon.",
+                    "Leave off to keep Paper Craft Sync hidden in the system tray when your computer starts. Open it anytime from the tray icon.",
                 )
                 .size(12.0)
                 .color(t.text_muted),
@@ -410,7 +410,7 @@ fn render_updates_panel(
             ui,
             Icon::MoveDown,
             "App Updates",
-            "Check GitHub Releases for newer PaperCraft Server builds.",
+            "Check GitHub Releases for newer Paper Craft Sync builds.",
             t,
         );
         ui.add_space(12.0);
@@ -459,7 +459,7 @@ fn render_updates_panel(
                     "Check for Updates"
                 };
                 if icon_button(ui, Icon::RotateCw, Some(btn_lbl), false, !busy, t)
-                    .on_hover_text("Check GitHub Releases for a newer PaperCraft Server version")
+                    .on_hover_text("Check GitHub Releases for a newer Paper Craft Sync version")
                     .clicked()
                 {
                     ctrl.check_for_updates();
@@ -477,7 +477,7 @@ fn render_updates_panel(
             ui,
             "srv_auto_check_updates_switch",
             "Check for updates automatically on startup",
-            "Quietly check GitHub Releases for new versions when PaperCraft Server starts.",
+            "Quietly check GitHub Releases for new versions when Paper Craft Sync starts.",
             &mut ctrl.draft_settings.auto_check_updates,
             t,
         );
@@ -485,7 +485,7 @@ fn render_updates_panel(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Checks GitHub Releases quietly when PaperCraft Server starts. Turn off for completely offline use.",
+                    "Checks GitHub Releases quietly when Paper Craft Sync starts. Turn off for completely offline use.",
                 )
                 .size(12.0)
                 .color(t.text_muted),
@@ -522,7 +522,7 @@ fn render_update_status_details(
         }
         UpdateStatus::UpToDate { latest_version } => {
             let msg = papercraft_updater::format_up_to_date_status(
-                Some("PaperCraft Server"),
+                Some("Paper Craft Sync"),
                 ctrl.updater.config().map(|cfg| &cfg.current_version),
                 latest_version,
             );

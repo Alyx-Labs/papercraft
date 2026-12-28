@@ -13,11 +13,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resources
             .set_language(0x0409)
             // TODO(branding): Replace ../papercraft/assets/branding/papercraft.ico with a dedicated
-            // PaperCraft Server .ico once server-specific logo artwork is finalized.
+            // Paper Craft Sync .ico once server-specific logo artwork is finalized.
             .set_icon("../papercraft/assets/branding/papercraft.ico")
-            .set("ProductName", "PaperCraft Server")
+            .set("ProductName", "Paper Craft Sync")
             // Displayed in Windows Task Manager (Processes & Startup apps Name column).
-            .set("FileDescription", "PaperCraft Server")
+            .set("FileDescription", "Paper Craft Sync")
             // Displayed in Windows Task Manager (Startup apps Publisher column) & Explorer Properties.
             .set("CompanyName", "Alyx Labs")
             // TODO(metadata): Set "LegalTrademark" if Alyx Labs registers a trademark, and update the

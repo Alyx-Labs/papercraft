@@ -10,7 +10,7 @@ pub const TOOLTIP_DELAY_S: f32 = 0.40;
 pub const TOOLTIP_GRACE_S: f32 = 0.16;
 pub const MAX_FRAME_DT_S: f32 = 0.10;
 
-/// Color tokens for the PaperCraft Server control window.
+/// Color tokens for the Paper Craft Sync control window.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub is_dark: bool,

@@ -56,15 +56,15 @@ impl AutostartOutcome {
 pub const fn autostart_architecture_hint() -> &'static str {
     #[cfg(target_os = "windows")]
     {
-        "Registers PaperCraft Server under your Windows user startup apps (Task Manager -> Startup apps) to start automatically when you sign in."
+        "Registers Paper Craft Sync under your Windows user startup apps (Task Manager -> Startup apps) to start automatically when you sign in."
     }
     #[cfg(target_os = "macos")]
     {
-        "Creates a per-user LaunchAgent in ~/Library/LaunchAgents so PaperCraft Server starts automatically when you sign in."
+        "Creates a per-user LaunchAgent in ~/Library/LaunchAgents so Paper Craft Sync starts automatically when you sign in."
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        "Creates a Freedesktop autostart entry in ~/.config/autostart so PaperCraft Server starts automatically when you sign in."
+        "Creates a Freedesktop autostart entry in ~/.config/autostart so Paper Craft Sync starts automatically when you sign in."
     }
 }
 
@@ -520,7 +520,7 @@ mod tests {
         assert!(icons_dir.join("papercraft-server.png").is_file());
 
         let text = fs::read_to_string(&desktop_file).unwrap();
-        assert!(text.contains("Name=PaperCraft Server\n"));
+        assert!(text.contains("Name=Paper Craft Sync\n"));
         assert!(text.contains("GenericName=Self-Hosted Sync Server\n"));
         assert!(text.contains("StartupNotify=false\n"));
         assert!(text.contains("StartupWMClass=papercraft-server\n"));

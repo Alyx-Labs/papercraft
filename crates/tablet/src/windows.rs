@@ -3973,12 +3973,12 @@ mod tests {
             }
         }
         let _cleanup = RegCleanup(subkey.clone());
-        let value_name = "PaperCraft Server";
+        let value_name = "Paper Craft Sync";
 
         assert_eq!(read_hkcu_reg_sz(&subkey, value_name).unwrap(), None);
 
         let cmd =
-            r#""C:\Program Files\Alyx Labs\PaperCraft Server\papercraft-server.exe" --autostart"#;
+            r#""C:\Program Files\Alyx Labs\Paper Craft Sync\papercraft-server.exe" --autostart"#;
         set_hkcu_reg_sz(&subkey, value_name, cmd).unwrap();
         assert_eq!(
             read_hkcu_reg_sz(&subkey, value_name).unwrap().as_deref(),

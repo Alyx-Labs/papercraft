@@ -15,7 +15,7 @@ See [NOTICE](NOTICE) for the top-level copyright and redistribution notice.
 
 ## Brand Assets & Trademarks (Not Open Source)
 
-The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **PaperCraft Server** names, wordmarks, official domains (`papercraft.ink`, `web.papercraft.ink`), bundle identifiers (`com.alyxlabs.*`), and visual brand assets below are **proprietary trademarks and brand assets of Alyx Labs**. They are **not** open source and are governed strictly by [apps/papercraft/assets/branding/LICENSE-brand.txt](apps/papercraft/assets/branding/LICENSE-brand.txt):
+The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **Paper Craft Sync** names, wordmarks, official domains (`papercraft.ink`, `web.papercraft.ink`), bundle identifiers (`com.alyxlabs.*`), and visual brand assets below are **proprietary trademarks and brand assets of Alyx Labs**. They are **not** open source and are governed strictly by [apps/papercraft/assets/branding/LICENSE-brand.txt](apps/papercraft/assets/branding/LICENSE-brand.txt):
 
 | Asset / Mark | Location | Terms |
 |---|---|---|

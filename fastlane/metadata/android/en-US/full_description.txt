@@ -6,7 +6,7 @@ Key features:
 - Flexible paper & custom templates: Switch between dark, pure white, and warm cream sheet tints with ruled, grid, dotted, Cornell, isometric, music staff, planner, and checklist rulings—or import images and PDFs as reusable templates.
 - Rich canvas & PDF annotation: Add rich text boxes, raster images, built-in stickers, and geometric shapes. Organize content with rectangular or freeform lasso selection and copy/paste across pages. Import PDFs on a protected background layer and export pages or notebooks as .pcraft, .pcraftpkg, .pdf, .png, or .svg.
 - Organized local-first library: Manage notebooks in nested folders with favorites, tags, search, page thumbnails, bookmarks, and Trash recovery.
-- Optional self-hosted sync: Run PaperCraft 100% offline with zero account required, or optionally connect to your own self-hosted PaperCraft Server over a local network or private encrypted VPN.
+- Optional self-hosted sync: Run PaperCraft 100% offline with zero account required, or optionally connect to your own self-hosted Paper Craft Sync over a local network or private encrypted VPN.
 
 Privacy & Open Source:
 - Zero ads, zero analytics, and zero third-party cloud lock-in.

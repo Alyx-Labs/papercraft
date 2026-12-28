@@ -150,16 +150,16 @@ mod tests {
         );
 
         assert_eq!(
-            format_up_to_date_status(Some("PaperCraft Server"), Some(&v021), &v021),
-            "PaperCraft Server is up to date (latest: v0.2.1)."
+            format_up_to_date_status(Some("Paper Craft Sync"), Some(&v021), &v021),
+            "Paper Craft Sync is up to date (latest: v0.2.1)."
         );
         assert_eq!(
-            format_up_to_date_status(Some("PaperCraft Server"), Some(&v022), &v021),
-            "PaperCraft Server is up to date — newer than latest published release (v0.2.1)."
+            format_up_to_date_status(Some("Paper Craft Sync"), Some(&v022), &v021),
+            "Paper Craft Sync is up to date — newer than latest published release (v0.2.1)."
         );
         assert_eq!(
-            format_up_to_date_status(Some("PaperCraft Server"), None, &v021),
-            "PaperCraft Server is up to date (latest: v0.2.1)."
+            format_up_to_date_status(Some("Paper Craft Sync"), None, &v021),
+            "Paper Craft Sync is up to date (latest: v0.2.1)."
         );
     }
 }

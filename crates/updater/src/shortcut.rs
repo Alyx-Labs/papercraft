@@ -260,6 +260,21 @@ pub fn sync_desktop_shortcut_in_dir(
         return Ok(ShortcutOutcome::AlreadyOnDesktop(shortcut_path));
     }
 
+    // Clean up the legacy "PaperCraft Server" shortcut after the "Paper Craft Sync" rename.
+    if app == AppId::PaperCraftServer {
+        let legacy_name = match target_os {
+            "windows" => "PaperCraft Server.lnk",
+            "macos" => "PaperCraft Server.app",
+            _ => "",
+        };
+        if !legacy_name.is_empty() {
+            let legacy_path = desktop_dir.join(legacy_name);
+            if legacy_path != shortcut_path {
+                let _ = remove_shortcut_at(&legacy_path, target_os);
+            }
+        }
+    }
+
     if !enabled {
         return remove_shortcut_at(&shortcut_path, target_os);
     }
@@ -492,7 +507,7 @@ fn create_windows_shortcut_at(
 
         let description = match app {
             AppId::PaperCraft => "PaperCraft notebook and handwriting studio",
-            AppId::PaperCraftServer => "PaperCraft self-hosted sync server control",
+            AppId::PaperCraftServer => "Paper Craft Sync self-hosted sync server control",
         };
         create_desktop_shortcut(WindowsShortcutSpec {
             shortcut_path,
@@ -771,7 +786,7 @@ mod tests {
         );
         assert_eq!(
             shortcut_path_in_dir(AppId::PaperCraftServer, win_exe, desktop, "windows"),
-            desktop.join("PaperCraft Server.lnk")
+            desktop.join("Paper Craft Sync.lnk")
         );
         assert_eq!(
             shortcut_path_in_dir(AppId::PaperCraft, appimage, desktop, "linux"),
@@ -925,7 +940,7 @@ XDG_DESKTOP_DIR="$HOME/Área de Trabalho"
             "windows",
         )
         .unwrap();
-        let lnk = desktop.join("PaperCraft Server.lnk");
+        let lnk = desktop.join("Paper Craft Sync.lnk");
         assert_eq!(created, ShortcutOutcome::CreatedOrUpdated(lnk.clone()));
         assert!(lnk.is_file());
 
@@ -940,6 +955,35 @@ XDG_DESKTOP_DIR="$HOME/Área de Trabalho"
         .unwrap();
         assert_eq!(removed, ShortcutOutcome::Removed(lnk.clone()));
         assert!(!lnk.exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn removes_legacy_server_shortcut_when_syncing_in_temp_dir() {
+        let tmp = temp_dir("win_lnk_legacy");
+        let desktop = tmp.0.join("Desktop");
+        let app_dir = tmp.0.join("Portable");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&app_dir).unwrap();
+        let exe = app_dir.join("papercraft-server.exe");
+        fs::write(&exe, b"stub").unwrap();
+        let legacy = desktop.join("PaperCraft Server.lnk");
+        fs::write(&legacy, b"legacy shortcut").unwrap();
+
+        let created = sync_desktop_shortcut_in_dir(
+            AppId::PaperCraftServer,
+            &exe,
+            &desktop,
+            None,
+            true,
+            "windows",
+        )
+        .unwrap();
+        assert_eq!(
+            created,
+            ShortcutOutcome::CreatedOrUpdated(desktop.join("Paper Craft Sync.lnk"))
+        );
+        assert!(!legacy.exists());
     }
 
     #[cfg(unix)]

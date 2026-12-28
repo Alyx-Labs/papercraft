@@ -46,12 +46,12 @@ fn build_macos_folder_picker_args(prompt: &str, initial_dir: Option<&Path>) -> V
 fn pick_folder_blocking(initial_dir: Option<&Path>) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        papercraft_tablet::windows::pick_folder("Choose PaperCraft Server Data Folder", initial_dir)
+        papercraft_tablet::windows::pick_folder("Choose Paper Craft Sync Data Folder", initial_dir)
     }
     #[cfg(target_os = "macos")]
     {
         let args = build_macos_folder_picker_args(
-            "Choose PaperCraft Server Data Folder",
+            "Choose Paper Craft Sync Data Folder",
             initial_dir.filter(|p| p.exists()),
         );
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -69,7 +69,7 @@ fn pick_folder_blocking(initial_dir: Option<&Path>) -> Option<PathBuf> {
                 "--file-selection",
                 "--directory",
                 "--title",
-                "Choose PaperCraft Server Data Folder",
+                "Choose Paper Craft Sync Data Folder",
                 "--filename",
                 &dir_arg,
             ],
@@ -81,7 +81,7 @@ fn pick_folder_blocking(initial_dir: Option<&Path>) -> Option<PathBuf> {
                     "--getexistingdirectory",
                     &dir_arg,
                     "--title",
-                    "Choose PaperCraft Server Data Folder",
+                    "Choose Paper Craft Sync Data Folder",
                 ],
             )
         })
@@ -216,13 +216,13 @@ mod tests {
     fn macos_folder_picker_uses_on_run_argv_without_interpolating_paths() {
         let evil_dir = Path::new("/tmp/bad\" & (do shell script \"id\") & \"\\");
         let args =
-            build_macos_folder_picker_args("Choose PaperCraft Server Data Folder", Some(evil_dir));
+            build_macos_folder_picker_args("Choose Paper Craft Sync Data Folder", Some(evil_dir));
         assert_eq!(args[0], "-e");
         assert!(args[1].contains("on run argv"));
         assert!(!args[1].contains("do shell script"));
         assert!(!args[1].contains("tmp/bad"));
         assert_eq!(args[2], "--");
-        assert_eq!(args[3], "Choose PaperCraft Server Data Folder");
+        assert_eq!(args[3], "Choose Paper Craft Sync Data Folder");
         assert_eq!(args[4], evil_dir.to_string_lossy());
 
         let none_args = build_macos_folder_picker_args("Choose Folder", None);

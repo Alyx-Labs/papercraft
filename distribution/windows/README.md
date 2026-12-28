@@ -5,12 +5,12 @@ PaperCraft publishes both native per-user **Windows Installer (`.msi`)** package
 | App | Installer | Portable |
 |---|---|---|
 | PaperCraft (Desktop) | `papercraft-windows-x86_64.msi` | `papercraft-windows-x86_64-portable.exe` |
-| PaperCraft Server (Tray) | `papercraft-server-windows-x86_64.msi` | `papercraft-server-windows-x86_64-portable.exe` |
+| Paper Craft Sync (Tray) | `papercraft-server-windows-x86_64.msi` | `papercraft-server-windows-x86_64-portable.exe` |
 
 ## What the `.msi` Installer Configures
 
 - **Per-user installation** under `%LOCALAPPDATA%\Programs\PaperCraft\` (and `PaperCraft Server\`) with zero UAC elevation prompt.
-- **User data isolation:** Installed builds store notebooks and preferences under `%LOCALAPPDATA%\PaperCraft\library\` (and `%LOCALAPPDATA%\PaperCraft Server\`), preserving user data across upgrades and uninstalls.
+- **User data isolation:** Installed builds store notebooks and preferences under `%LOCALAPPDATA%\PaperCraft\library\` (and `%LOCALAPPDATA%\PaperCraft Server\`, the legacy folder retained for Paper Craft Sync), preserving user data across upgrades and uninstalls.
 - **Start Menu & optional Desktop shortcuts** tagged with explicit `System.AppUserModel.ID` values (`AlyxLabs.PaperCraft` / `AlyxLabs.PaperCraftServer`).
 - **Apps & Features registration** and clean uninstall removing binaries, shortcuts, `App Paths`, and file-association registry keys.
 - **Per-user file associations** (`HKCU\Software\Classes` + `Capabilities` + `RegisteredApplications`):

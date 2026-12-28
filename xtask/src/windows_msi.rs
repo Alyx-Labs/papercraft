@@ -543,6 +543,8 @@ mod tests {
             r#"EndSessionMessage="yes""#,
             r#"TerminateProcess="1""#,
             r"Software\Alyx Labs\PaperCraft Server",
+            r#"<Package Name="Paper Craft Sync""#,
+            r#"Name="Paper Craft Sync""#,
         ] {
             assert!(
                 srv_wxs.contains(required),

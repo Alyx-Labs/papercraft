@@ -1,4 +1,4 @@
-//! Lifecycle and settings controller for the PaperCraft Server tray application.
+//! Lifecycle and settings controller for the Paper Craft Sync tray application.
 
 use std::net::IpAddr;
 use std::path::PathBuf;

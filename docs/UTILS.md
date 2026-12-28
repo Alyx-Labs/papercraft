@@ -146,7 +146,7 @@ rm -rf target/debug/library target/debug/server-data target/debug/server_control
   ./target/release/papercraft-server &
   ./target/release/papercraft &
   ```
-  *(Note: Raw Cargo binaries in `target/debug/` or `target/release/` store data beside the binary. Packaged `.app` bundles instead store data under `~/Library/Application Support/PaperCraft/library` and `~/Library/Application Support/PaperCraft Server/`, and release builds sync Desktop shortcuts and LaunchAgents when enabled.)*
+  *(Note: Raw Cargo binaries in `target/debug/` or `target/release/` store data beside the binary. Packaged `.app` bundles instead store data under `~/Library/Application Support/PaperCraft/library` and `~/Library/Application Support/PaperCraft Server/` (the legacy data folder kept for Paper Craft Sync), and release builds sync Desktop shortcuts and LaunchAgents when enabled.)*
 
 ---
 

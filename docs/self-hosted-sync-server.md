@@ -5,7 +5,10 @@ PaperCraft includes a pure-Rust self-hosted account and synchronization server a
 1. **System-Tray Server Control App (`papercraft-server`)** — a standalone desktop executable with a minimalist control window and OS system-tray icon, designed so everyday users can choose where data is saved, configure network access, copy client URLs, manage accounts, and run the server without a terminal.
 2. **Headless CLI Server (`papercraft-server-cli`)** — a lightweight terminal binary ideal for Linux servers, startup scripts, and database administration commands.
 
-Both options pair with an offline-first sync client across the **Desktop** application (`papercraft`) and the **WebAssembly** browser application (`papercraft-web`).
+Both options are officially branded **Paper Craft Sync** and pair with an offline-first sync client across the **Desktop** application (`papercraft`) and the **WebAssembly** browser application (`papercraft-web`).
+
+> [!NOTE]
+> **Compatibility identifiers:** The crate and binary names (`papercraft-server`, `papercraft-server-cli`), install/data folders (`PaperCraft Server`), and Windows registry key (`Software\Alyx Labs\PaperCraft Server`) intentionally keep their legacy names so existing installations, shortcuts, and user data upgrade without interruption.
 
 > [!TIP]
 > **Local-only vs. recommended setup:** You can use PaperCraft **100% locally and offline** without ever starting a server. However, the **ideal everyday setup** is to leave **`papercraft-server`** running quietly in your system tray in the background—this lets you create **multiple isolated local accounts** (e.g., personal, study, work) and keep Desktop and Web synchronized automatically. When you want to reach your notebooks away from home, enable **Local network / VPN** (`0.0.0.0:8787`) and connect over any **private encrypted mesh VPN** so your devices sync directly with your own machine without third-party cloud hosting.
@@ -45,8 +48,8 @@ If you want to run your own sync server with zero command-line flags or environm
 - **GitHub Releases (standalone GUI download)**:
   - **Windows**: `papercraft-server-windows-x86_64-portable.exe` (single portable executable — place it in its own folder and double-click to launch; no console window opens).
   - **Linux**: `papercraft-server-linux-x86_64.AppImage` (single portable AppImage — mark executable and launch; stores config and `server-data/` beside the `.AppImage`).
-  - **macOS (Apple Silicon)**: `papercraft-server-macos-arm64.dmg` (drag `PaperCraft Server.app` into `Applications`; stores config and `server-data/` in `~/Library/Application Support/PaperCraft Server`).
-  - **macOS (Intel)**: `papercraft-server-macos-x86_64.dmg` (drag `PaperCraft Server.app` into `Applications`; stores config and `server-data/` in `~/Library/Application Support/PaperCraft Server`).
+  - **macOS (Apple Silicon)**: `papercraft-server-macos-arm64.dmg` (drag `Paper Craft Sync.app` into `Applications`; stores config and `server-data/` in `~/Library/Application Support/PaperCraft Server`).
+  - **macOS (Intel)**: `papercraft-server-macos-x86_64.dmg` (drag `Paper Craft Sync.app` into `Applications`; stores config and `server-data/` in `~/Library/Application Support/PaperCraft Server`).
 - **From source (development or local release build)**:
   ```powershell
   # Run in development mode
@@ -59,7 +62,7 @@ If you want to run your own sync server with zero command-line flags or environm
 > [!IMPORTANT]
 > **Place both executables (`papercraft` and `papercraft-server`) in their permanent folder first:**
 >
-> Neither **PaperCraft App** nor **PaperCraft Server** uses a traditional installer. Move each `.exe` (Windows), `.AppImage` (Linux), or `.app` bundle (macOS) out of `Downloads` and into the **permanent, writable folder where you want to keep and run it** (for example `C:\Users\<you>\Apps\PaperCraft\` on Windows, `~/Applications/PaperCraft/` on Linux, or `/Applications` on macOS) before opening it:
+> Neither **PaperCraft App** nor **Paper Craft Sync** uses a traditional installer. Move each `.exe` (Windows), `.AppImage` (Linux), or `.app` bundle (macOS) out of `Downloads` and into the **permanent, writable folder where you want to keep and run it** (for example `C:\Users\<you>\Apps\PaperCraft\` on Windows, `~/Applications/PaperCraft/` on Linux, or `/Applications` on macOS) before opening it:
 >
 > - On Windows and Linux, portable data (`library/` for the Desktop app, `server_control_config.json` and `server-data/` for the Server) is stored right next to each executable, and in-app self-updates swap the binary in that folder.
 > - Both apps include a **Create Desktop shortcut automatically** switch enabled by default (**Settings -> System -> App Updates** in the Desktop app, and **App Updates** in `papercraft-server`). It creates an idiomatic Desktop shortcut (`.lnk` on Windows, `.desktop` + icon in `XDG_DESKTOP_DIR` on Linux, `.app` symlink on macOS) pointing to that permanent folder and **automatically refreshes the shortcut every time the app updates**.
@@ -71,8 +74,8 @@ If you want to run your own sync server with zero command-line flags or environm
 - **One-click client addresses**: Displays ready-to-paste URLs (for example `http://127.0.0.1:8787` on the same computer and `http://<LAN-IP>:8787` when **Local network / VPN** is enabled) with **Copy** buttons to paste directly into **PaperCraft -> Profile & Settings -> Sync** (or **Add Account -> Server Account**).
 - **System-tray icon & menu**:
   - The tray icon shows a live status dot (**green** = running, **slate** = stopped, **red** = error).
-  - **Left-click** the tray icon to open and focus the control window; **right-click** to open the tray menu (`Open Control Window`, `Hide Window`, `Start Server` / `Stop Server`, `Restart Server`, `Copy Server Address`, `Open Data Folder`, `Quit PaperCraft Server`).
-  - Closing the control window (`X` or **Hide to Tray**) hides the window while keeping the sync server running in the background. Choose **Quit** (or **Quit PaperCraft Server** in the tray menu) to flush `redb` and exit cleanly.
+  - **Left-click** the tray icon to open and focus the control window; **right-click** to open the tray menu (`Open Control Window`, `Hide Window`, `Start Server` / `Stop Server`, `Restart Server`, `Copy Server Address`, `Open Data Folder`, `Quit Paper Craft Sync`).
+  - Closing the control window (`X` or **Hide to Tray**) hides the window while keeping the sync server running in the background. Choose **Quit** (or **Quit Paper Craft Sync** in the tray menu) to flush `redb` and exit cleanly.
 - **Launch automatically at system startup**: Enabled by default under **App Updates & System**, registering per-user login startup with `--autostart` (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, `~/Library/LaunchAgents/com.alyxlabs.papercraft.server.plist` on macOS, and `~/.config/autostart/papercraft-server.desktop` on Linux). By default it runs quietly in the system tray until you open the window manually; check **Open control window at system startup** if you want the window to appear at sign-in.
 - **Safe setting updates**: Edits save automatically to `server_control_config.json` next to the executable. When runtime settings change while the server is running, a banner prompts you with **Apply & Restart** or **Revert**.
 
@@ -269,7 +272,7 @@ RUST_LOG=info \
 - **Across devices over LAN or mesh VPN**: connect Desktop (or HTTP Web) clients to `http://<SERVER_VPN_IP>:8787`, or `https://<SERVER_DOMAIN>` when placed behind a TLS reverse proxy.
 - **Windows Firewall**: if peer devices over the VPN/LAN cannot reach port `8787`, allow inbound TCP `8787`:
   ```powershell
-  New-NetFirewallRule -DisplayName "PaperCraft Server (VPN)" -Direction Inbound -Protocol TCP -LocalPort 8787 -Action Allow
+  New-NetFirewallRule -DisplayName "Paper Craft Sync (VPN)" -Direction Inbound -Protocol TCP -LocalPort 8787 -Action Allow
   ```
 - **Transport security**: a private encrypted mesh VPN already encrypts traffic between nodes; if exposing over an untrusted network or connecting from an `https://`-hosted Web client, terminate TLS (`https://`) with a reverse proxy and keep the sync server bound to `127.0.0.1:8787`.
 

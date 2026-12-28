@@ -1,4 +1,4 @@
-//! Semantic Lucide SVG icon registry for PaperCraft Server.
+//! Semantic Lucide SVG icon registry for Paper Craft Sync.
 
 use std::collections::HashMap;
 

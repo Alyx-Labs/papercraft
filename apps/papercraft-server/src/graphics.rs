@@ -1,4 +1,4 @@
-//! Low-end-safe `wgpu` backend ordering, device limits, and startup diagnostics for PaperCraft Server.
+//! Low-end-safe `wgpu` backend ordering, device limits, and startup diagnostics for Paper Craft Sync.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -438,7 +438,7 @@ pub(crate) fn build_wgpu_configuration(profile: GraphicsProfile) -> WgpuConfigur
 
 pub(crate) fn format_startup_failure_message(attempts: &[(String, String)]) -> String {
     let mut msg = String::from(
-        "PaperCraft Server could not initialize a compatible graphics device on this computer.\n\n",
+        "Paper Craft Sync could not initialize a compatible graphics device on this computer.\n\n",
     );
     if !attempts.is_empty() {
         msg.push_str("Graphics backends tried:\n");

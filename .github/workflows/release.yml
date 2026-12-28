@@ -302,7 +302,7 @@ jobs:
           build_appimage \
             "target/${{ matrix.target }}/release/papercraft-server" \
             "papercraft-server" \
-            "PaperCraft Server" \
+            "Paper Craft Sync" \
             "Self-Hosted Sync Server" \
             "System-tray control center for PaperCraft self-hosted sync" \
             "Network;Utility;" \
@@ -421,7 +421,7 @@ jobs:
           build_macos_dmg \
             "target/${{ matrix.target }}/release/papercraft-server" \
             "papercraft-server" \
-            "PaperCraft Server" \
+            "Paper Craft Sync" \
             "com.alyxlabs.papercraft.server" \
             "public.app-category.utilities" \
             "${{ matrix.server_artifact }}" \

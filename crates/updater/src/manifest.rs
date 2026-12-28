@@ -62,6 +62,9 @@ const MAX_URL_CHARS: usize = 2048;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppId {
     PaperCraft,
+    /// The self-hosted sync server control app, branded "Paper Craft Sync".
+    /// Its crate, binary, registry, and data identifiers remain `PaperCraft Server`
+    /// so existing installations and user data keep upgrading cleanly.
     PaperCraftServer,
 }
 
@@ -78,7 +81,7 @@ impl AppId {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::PaperCraft => "PaperCraft",
-            Self::PaperCraftServer => "PaperCraft Server",
+            Self::PaperCraftServer => "Paper Craft Sync",
         }
     }
 
@@ -96,7 +99,7 @@ impl AppId {
     pub const fn macos_app_bundle_name(self) -> &'static str {
         match self {
             Self::PaperCraft => "PaperCraft.app",
-            Self::PaperCraftServer => "PaperCraft Server.app",
+            Self::PaperCraftServer => "Paper Craft Sync.app",
         }
     }
 
@@ -115,7 +118,7 @@ impl AppId {
     pub const fn summary(self) -> &'static str {
         match self {
             Self::PaperCraft => "PaperCraft notebook and handwriting studio",
-            Self::PaperCraftServer => "PaperCraft self-hosted sync server control",
+            Self::PaperCraftServer => "Paper Craft Sync self-hosted sync server control",
         }
     }
 
@@ -151,8 +154,8 @@ impl AppId {
         match (self, is_dev) {
             (Self::PaperCraft, false) => "PaperCraft",
             (Self::PaperCraft, true) => "PaperCraft (Dev)",
-            (Self::PaperCraftServer, false) => "PaperCraft Server",
-            (Self::PaperCraftServer, true) => "PaperCraft Server (Dev)",
+            (Self::PaperCraftServer, false) => "Paper Craft Sync",
+            (Self::PaperCraftServer, true) => "Paper Craft Sync (Dev)",
         }
     }
 
@@ -179,6 +182,7 @@ impl AppId {
     }
 
     /// Per-user/per-machine Windows registry key written by the MSI installer.
+    /// Kept at the legacy `PaperCraft Server` path so existing installations upgrade in place.
     #[must_use]
     pub const fn windows_registry_key(self) -> &'static str {
         match self {

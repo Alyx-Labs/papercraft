@@ -127,7 +127,7 @@ Pre-built binaries are published on [GitHub Releases (`v0.17.4-beta`)](https://g
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>☁️ PaperCraft Server (System Tray — Optional)</h3>
+      <h3>☁️ Paper Craft Sync (System Tray — Optional)</h3>
       <p>Optional self-hosted sync server &amp; account manager that sits in your tray (LAN or private mesh VPN).</p>
       <ul>
         <li><b>Windows Installer</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-windows-x86_64.msi"><code>papercraft-server-windows-x86_64.msi</code></a> <sub>(recommended · Start Menu, Apps &amp; Features)</sub></li>
@@ -310,7 +310,7 @@ PaperCraft's source code is available under either the [MIT License](LICENSE-MIT
 
 ### Brand & Trademarks
 
-The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **PaperCraft Server** names, wordmarks, official domains (`papercraft.ink`, `web.papercraft.ink`), bundle identifiers (`com.alyxlabs.*`), brand artwork in [`apps/papercraft/assets/branding/`](apps/papercraft/assets/branding/), and brand illustrations in [`crates/ui-egui/assets/illustrations/`](crates/ui-egui/assets/illustrations/) are proprietary trademarks and brand assets of **Alyx Labs**. They are **not** open source and are governed separately by [`LICENSE-brand.txt`](apps/papercraft/assets/branding/LICENSE-brand.txt). If you distribute a fork or modified build, you must remove or replace these brand assets and use your own name and logo.
+The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **Paper Craft Sync** names, wordmarks, official domains (`papercraft.ink`, `web.papercraft.ink`), bundle identifiers (`com.alyxlabs.*`), brand artwork in [`apps/papercraft/assets/branding/`](apps/papercraft/assets/branding/), and brand illustrations in [`crates/ui-egui/assets/illustrations/`](crates/ui-egui/assets/illustrations/) are proprietary trademarks and brand assets of **Alyx Labs**. They are **not** open source and are governed separately by [`LICENSE-brand.txt`](apps/papercraft/assets/branding/LICENSE-brand.txt). If you distribute a fork or modified build, you must remove or replace these brand assets and use your own name and logo.
 
 ### Third-Party Notices
 

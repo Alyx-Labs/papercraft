@@ -194,7 +194,7 @@ fn run_serve(args: ServeArgs) -> Result<(), String> {
             .map_err(|e| format!("failed to bind {}: {e}", config.bind_addr))?;
 
         println!(
-            "PaperCraft Server {}",
+            "Paper Craft Sync {}",
             papercraft_doc::format_release_version(env!("CARGO_PKG_VERSION"))
         );
         println!("  Server ID    : {}", meta.server_id);
@@ -247,7 +247,7 @@ fn run_status(data_dir: PathBuf) -> Result<(), String> {
     let db_size = std::fs::metadata(&db_path).map_or(0, |m| m.len());
     let local_counts = discover_local_accounts_on_disk(&data_dir, &exe_sibling_library_roots());
 
-    println!("PaperCraft Server Status");
+    println!("Paper Craft Sync Status");
     println!("  Data Dir          : {}", data_dir.display());
     println!(
         "  Database File     : {} ({db_size} bytes)",

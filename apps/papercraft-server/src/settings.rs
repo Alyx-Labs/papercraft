@@ -1,4 +1,4 @@
-//! Persistent, plain-English configuration for the PaperCraft Server control app.
+//! Persistent, plain-English configuration for the Paper Craft Sync control app.
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -464,6 +464,7 @@ impl ServerControlSettings {
 
 /// Returns the config path (`<exe_dir>/server_control_config.json` in portable mode, or
 /// `%LOCALAPPDATA%\PaperCraft Server\server_control_config.json` when MSI-installed).
+/// The `PaperCraft Server` directory is a legacy compatibility path retained for Paper Craft Sync.
 pub fn default_config_path() -> PathBuf {
     server_storage_path(CONFIG_FILE_NAME).unwrap_or_else(|| PathBuf::from(CONFIG_FILE_NAME))
 }

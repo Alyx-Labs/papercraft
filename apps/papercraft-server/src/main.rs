@@ -289,7 +289,7 @@ fn should_run_startup_updater_cleanup(is_dev: bool, is_update_relaunch: bool) ->
 fn sync_desktop_shortcut_for_build(is_dev: bool, enabled: bool) -> Result<String, String> {
     if is_dev {
         return Err(
-            "Desktop shortcuts are disabled in development builds so your installed PaperCraft Server shortcut is not overwritten."
+            "Desktop shortcuts are disabled in development builds so your installed Paper Craft Sync shortcut is not overwritten."
                 .to_string(),
         );
     }
@@ -304,7 +304,7 @@ fn sync_autostart_for_build(
 ) -> Result<String, String> {
     if is_dev {
         return Err(
-            "Startup registration is disabled in development builds so your installed PaperCraft Server autostart setting is not overwritten."
+            "Startup registration is disabled in development builds so your installed Paper Craft Sync autostart setting is not overwritten."
                 .to_string(),
         );
     }
@@ -339,7 +339,7 @@ fn build_native_options(
             .with_min_inner_size([460.0, 520.0])
             .with_visible(window_visible)
             .with_active(window_visible)
-            // TODO(branding): Replace shared PaperCraft icon bytes with a dedicated PaperCraft Server icon once designed.
+            // TODO(branding): Replace shared PaperCraft icon bytes with a dedicated Paper Craft Sync icon once designed.
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../../papercraft/assets/branding/papercraft-256.rgba")
                     .to_vec(),
@@ -389,7 +389,7 @@ fn main() -> ExitCode {
             native_options,
             Box::new(|cc| {
                 let Some(mut controller) = slot.take() else {
-                    return Err("PaperCraft Server controller was already initialized.".into());
+                    return Err("Paper Craft Sync controller was already initialized.".into());
                 };
                 if let Some(ref state) = cc.wgpu_render_state {
                     state.device.on_uncaptured_error(std::sync::Arc::new(|err| {
@@ -439,7 +439,7 @@ fn main() -> ExitCode {
             Err(err) => {
                 let err_text = err.to_string();
                 log::warn!(
-                    "PaperCraft Server failed on graphics profile {}: {err_text}",
+                    "Paper Craft Sync failed on graphics profile {}: {err_text}",
                     profile.id()
                 );
                 attempts.push((profile.display_name().to_string(), err_text));

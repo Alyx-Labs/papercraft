@@ -1,6 +1,6 @@
 PaperCraft & Alyx Labs brand assets: license
 
-The Alyx Labs, PaperCraft, Paper Craft, and PaperCraft Server names,
+The Alyx Labs, PaperCraft, Paper Craft, and Paper Craft Sync names,
 wordmarks, official domains (including papercraft.ink and web.papercraft.ink),
 reverse-DNS bundle identifiers (com.alyxlabs.*), and brand visual assets
 (the "PaperCraft Marks"), including every file in
@@ -18,7 +18,7 @@ Permission
 Alyx Labs grants a limited, non-exclusive, non-transferable, revocable,
 royalty-free permission to use the PaperCraft Marks only:
 1. as part of unmodified copies of this repository; and
-2. within official PaperCraft and PaperCraft Server builds, official
+2. within official PaperCraft and Paper Craft Sync builds, official
    documentation, and the official web deployment (https://web.papercraft.ink/),
    to identify PaperCraft as made by Alyx Labs and to link to
    https://github.com/Alyx-Labs/papercraft or https://papercraft.ink/.

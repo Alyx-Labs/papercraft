@@ -904,9 +904,9 @@ pub(crate) fn render_unconfigured_server_notice(
             });
             ui.add_space(4.0);
             let body_msg = if allow_open_sync {
-                "Configure your PaperCraft Server URL in Profile → Sync before signing in or creating a server account."
+                "Configure your Paper Craft Sync URL in Profile → Sync before signing in or creating a server account."
             } else {
-                "Open a local account first, then configure your PaperCraft Server URL in Profile → Sync."
+                "Open a local account first, then configure your Paper Craft Sync URL in Profile → Sync."
             };
             ui.add(
                 egui::Label::new(
@@ -943,7 +943,7 @@ pub(crate) fn render_add_account_body(
         SwitchOption::new(
             Some(Icon::Server),
             Some("Server Account"),
-            "Sign in or create an account on a PaperCraft Server",
+            "Sign in or create an account on a Paper Craft Sync",
             true,
         ),
         SwitchOption::new(
@@ -1808,7 +1808,7 @@ fn render_selector_server_column(
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
-                egui::RichText::new("Synced via PaperCraft Server.")
+                egui::RichText::new("Synced via Paper Craft Sync.")
                     .size(11.0)
                     .color(t.text_muted),
             )
@@ -2255,7 +2255,7 @@ pub(crate) fn render_convert_local_account_body(
     let target_desc = if server_configured && !target_url.is_empty() {
         format!("on {target_url}")
     } else {
-        "on your configured PaperCraft Server".to_string()
+        "on your configured Paper Craft Sync".to_string()
     };
 
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -3199,7 +3199,7 @@ pub(crate) fn render_server_probe_section(
     }
     ui.add(
         egui::Label::new(crate::theme::ui_subtitle(
-            "Connect to a self-hosted PaperCraft Server.",
+            "Connect to a self-hosted Paper Craft Sync.",
             t.text_muted,
         ))
         .wrap(),
@@ -3362,7 +3362,7 @@ fn draw_server_download_link_row(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         if draw_inline_text_link(
             ui,
             "papercraft.ink",
-            "Open papercraft.ink to download PaperCraft Server for Windows, macOS, or Linux",
+            "Open papercraft.ink to download Paper Craft Sync for Windows, macOS, or Linux",
             t,
         ) {
             open_site = true;
@@ -3371,7 +3371,7 @@ fn draw_server_download_link_row(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         if draw_inline_text_link(
             ui,
             "GitHub",
-            "Open GitHub to view source or download PaperCraft Server",
+            "Open GitHub to view source or download Paper Craft Sync",
             t,
         ) {
             open_github = true;
@@ -3465,7 +3465,7 @@ fn draw_connected_server_details(
     }
     let version_tip = meta_parts.join(" · ");
     let version_value = if version.trim().is_empty() {
-        "PaperCraft Server".to_string()
+        "Paper Craft Sync".to_string()
     } else {
         format!("v{version}")
     };
@@ -6460,7 +6460,7 @@ fn dispatch_auth_form_now(app: &mut PaperCraftApp, ctx: &egui::Context) {
     app.view.account.clear_pending_unsynced_switch();
     app.view.account.auth_busy = true;
     app.view.account.error_message = None;
-    app.view.account.status_message = Some("Contacting PaperCraft Server...".to_string());
+    app.view.account.status_message = Some("Contacting Paper Craft Sync...".to_string());
 
     if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
         app.view.account.auth_busy = false;

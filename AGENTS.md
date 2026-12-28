@@ -11,7 +11,7 @@ PaperCraft is an offline-first, zero-telemetry note-taking and handwriting appli
 - **L4 Sync Client & Updater**: `papercraft-sync`, `papercraft-updater`.
 - **L5 Engine**: `papercraft-engine` (headless `Session` + command registry; all user mutations are commands).
 - **L6 UI Shell**: `papercraft-ui-egui` (thin `egui`/`eframe` shell; no UI crates permitted below L6).
-- **Apps**: `papercraft` (desktop), `papercraft-server` (tray sync control), `papercraft-server-cli` (CLI sync server), `papercraft-web` (WASM), `papercraft-cli` (headless CLI), `xtask`.
+- **Apps**: `papercraft` (desktop), `papercraft-server` ("Paper Craft Sync" tray sync control), `papercraft-server-cli` (CLI sync server), `papercraft-web` (WASM), `papercraft-cli` (headless CLI), `xtask`.
 
 ## Common Commands
 
@@ -58,6 +58,7 @@ PaperCraft is an offline-first, zero-telemetry note-taking and handwriting appli
 4. **Minimalist canvas tray & per-pen smoothing**: Every writing pen uses `ArithmeticBuffer10` (arithmetic mean circular buffer with C1 tail finalization; default `50%` = window `10`, `0%` = direct `1:1`, `1%-100%` scales up to window `20`), persisted per pen in `UserStudioConfig` (`studio_prefs.json` / Web `localStorage` / Sync). Expose controls exclusively in the floating pen context tray: 1-click thickness dots/slider, a compact **Smoothing** pill (`Off` / `%` opening `Off / Low / Med / High` + `0%-100%` slider), and a compact **Presets** pill (`custom_presets`: tool, color, thickness, smoothing). Never add a top-toolbar preset dropdown, Settings-sidebar smoothing controls, or raw buffer/algorithm controls.
 5. **Studio themes**: Follow `crates/ui-egui/src/theme.rs` tokens (`UiTheme`, `Tokens::light()`, `Tokens::dark()`, `Tokens::for_theme`), `section_card_header`, and `card_frame`, persisted via `theme.set` in `studio_prefs.json`.
 6. **One-time onboarding modals**: `WelcomeBanner`, `FirstNotebookDataNotice`, `InfiniteTheme`, and any future automatic informational modals must appear only once per user via monotonic `*_seen_revision: u32` (preserving legacy `*_seen` / `*_seen_version`) in `GlobalSyncState` across Desktop, Web, and cross-tab IndexedDB merges. Increment `*_NOTICE_REVISION` in `crates/sync/src/types.rs` only when explicitly requested.
+7. **Official server brand name**: The self-hosted sync server apps are formally named **Paper Craft Sync** in all user-visible strings, packaging display names, docs, and trademark notices. Legacy `PaperCraft Server` crate/binary names, install/data directories, Windows registry keys, bundle identifiers, and manifest keys are kept intentionally for upgrade and user-data compatibility.
 
 ## Licensing, F-Droid & Reproducible Builds
 
