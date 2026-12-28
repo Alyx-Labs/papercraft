@@ -1,0 +1,10 @@
+Features:
+- Cross-platform stylus and touch input layer with device isolation and independent side buttons.
+- Adaptive folder breadcrumbs with up button, sibling switcher, and compact mobile overflow.
+
+Improvements:
+- Formalized the sync server name as Paper Craft Sync.
+- Disabled sync toggles in Appearance when signed out.
+
+Bug Fixes:
+- Preserved upgrade compatibility and Windows shortcut icons across updates.
