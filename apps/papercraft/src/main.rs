@@ -630,7 +630,14 @@ fn main() -> ExitCode {
     let is_update_relaunch = is_update_relaunch_launch(std::env::args());
     let cleanup = if should_run_startup_updater_cleanup(cfg!(debug_assertions), is_update_relaunch)
     {
-        papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft)
+        let report = papercraft_updater::cleanup_stale_files_with_report(
+            papercraft_updater::AppId::PaperCraft,
+        );
+        let _ = papercraft_updater::refresh_windows_shortcuts_and_icon_cache(
+            papercraft_updater::AppId::PaperCraft,
+            is_update_relaunch,
+        );
+        report
     } else {
         papercraft_updater::CleanupReport::default()
     };

@@ -528,6 +528,159 @@ fn create_windows_shortcut_at(
     }
 }
 
+/// Summary of Windows shortcut icon rehydration and Explorer icon-cache refresh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutRefreshReport {
+    /// Number of `.lnk` shortcuts whose icon location was repaired or refreshed on disk.
+    pub repaired_shortcuts: usize,
+    /// True when Windows Explorer was notified to refresh cached shell/taskbar icons.
+    pub notified_icon_cache: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+const MAX_PINNED_DIR_SCAN_ENTRIES: usize = 128;
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_lnk_files_in_dir(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(MAX_PINNED_DIR_SCAN_ENTRIES) {
+        let path = entry.path();
+        let is_lnk = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+        if is_lnk && path.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_named_app_lnk_files(dir: &Path, app: AppId, out: &mut Vec<PathBuf>) {
+    for name in
+        std::iter::once(app.display_name()).chain(app.legacy_display_names().iter().copied())
+    {
+        let candidate = dir.join(format!("{name}.lnk"));
+        if candidate.is_file() {
+            out.push(candidate);
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn collect_windows_shortcut_candidates(
+    app: AppId,
+    roaming_app_data: Option<&Path>,
+    start_menu_programs: Option<&Path>,
+    desktop_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut raw = Vec::new();
+    if let Some(app_data) = roaming_app_data {
+        let user_pinned = app_data
+            .join("Microsoft")
+            .join("Internet Explorer")
+            .join("Quick Launch")
+            .join("User Pinned");
+        collect_lnk_files_in_dir(&user_pinned.join("TaskBar"), &mut raw);
+        collect_lnk_files_in_dir(&user_pinned.join("StartMenu"), &mut raw);
+    }
+    if let Some(programs) = start_menu_programs {
+        collect_named_app_lnk_files(programs, app, &mut raw);
+    }
+    if let Some(desktop) = desktop_dir {
+        collect_named_app_lnk_files(desktop, app, &mut raw);
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut deduped = Vec::with_capacity(raw.len());
+    for path in raw {
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if seen.insert(key) {
+            deduped.push(path);
+        }
+    }
+    deduped
+}
+
+/// Rehydrates Windows pinned Taskbar, Start Menu, and Desktop `.lnk` shortcuts targeting the
+/// running executable when they still reference a volatile MSI Installer icon cache or missing
+/// icon path, and refreshes Windows Explorer's icon cache asynchronously after updates.
+///
+/// No-op on non-Windows platforms.
+#[must_use]
+pub fn refresh_windows_shortcuts_and_icon_cache(
+    app: AppId,
+    is_update_relaunch: bool,
+) -> ShortcutRefreshReport {
+    #[cfg(target_os = "windows")]
+    {
+        use papercraft_tablet::windows::{
+            desktop_dir as win_desktop_dir, notify_shell_dir_updated,
+            notify_shell_icon_cache_changed, notify_shell_item_updated,
+            repair_windows_shortcut_icon_in_place, roaming_app_data_dir, start_menu_programs_dir,
+        };
+
+        let Ok(current_exe) = std::env::current_exe() else {
+            return ShortcutRefreshReport::default();
+        };
+
+        let roaming = roaming_app_data_dir();
+        let programs = start_menu_programs_dir();
+        let desktop = win_desktop_dir();
+        let candidates = collect_windows_shortcut_candidates(
+            app,
+            roaming.as_deref(),
+            programs.as_deref(),
+            desktop.as_deref(),
+        );
+
+        let mut repaired_shortcuts = 0usize;
+        let mut touched_dirs: Vec<PathBuf> = Vec::new();
+        for lnk in candidates {
+            match repair_windows_shortcut_icon_in_place(&lnk, &current_exe, is_update_relaunch) {
+                Ok(true) => {
+                    repaired_shortcuts += 1;
+                    if let Some(parent) = lnk.parent() {
+                        let parent_buf = parent.to_path_buf();
+                        if !touched_dirs.contains(&parent_buf) {
+                            touched_dirs.push(parent_buf);
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    log::debug!(
+                        "Skipping Windows shortcut icon check for `{}`: {err}",
+                        lnk.display()
+                    );
+                }
+            }
+        }
+
+        let notified_icon_cache = repaired_shortcuts > 0 || is_update_relaunch;
+        if notified_icon_cache {
+            notify_shell_item_updated(&current_exe);
+            for dir in &touched_dirs {
+                notify_shell_dir_updated(dir);
+            }
+            notify_shell_icon_cache_changed();
+        }
+
+        ShortcutRefreshReport {
+            repaired_shortcuts,
+            notified_icon_cache,
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, is_update_relaunch);
+        ShortcutRefreshReport::default()
+    }
+}
+
 fn create_linux_shortcut_at(
     app: AppId,
     target_path: &Path,
@@ -1056,5 +1209,64 @@ XDG_DESKTOP_DIR="$HOME/Área de Trabalho"
             ShortcutOutcome::AlreadyOnDesktop(desktop_bundle.clone())
         );
         assert!(desktop_bundle.is_dir());
+    }
+
+    #[test]
+    fn windows_shortcut_candidate_scan_collects_pinned_start_menu_and_desktop_links() {
+        let tmp = temp_dir("win_pinned_scan");
+        let app_data = tmp.0.join("Roaming");
+        let taskbar = app_data
+            .join("Microsoft")
+            .join("Internet Explorer")
+            .join("Quick Launch")
+            .join("User Pinned")
+            .join("TaskBar");
+        let pinned_start = app_data
+            .join("Microsoft")
+            .join("Internet Explorer")
+            .join("Quick Launch")
+            .join("User Pinned")
+            .join("StartMenu");
+        let programs = tmp.0.join("Programs");
+        let desktop = tmp.0.join("Desktop");
+
+        for dir in [&taskbar, &pinned_start, &programs, &desktop] {
+            fs::create_dir_all(dir).unwrap();
+        }
+
+        let pinned_taskbar_lnk = taskbar.join("PaperCraft Server.lnk");
+        let pinned_other_file = taskbar.join("desktop.ini");
+        let pinned_start_lnk = pinned_start.join("Paper Craft Sync.lnk");
+        let start_menu_lnk = programs.join("Paper Craft Sync.lnk");
+        let start_menu_legacy_lnk = programs.join("PaperCraft Server.lnk");
+        let start_menu_unrelated = programs.join("Unrelated.lnk");
+        let desktop_lnk = desktop.join("Paper Craft Sync.lnk");
+
+        for file in [
+            &pinned_taskbar_lnk,
+            &pinned_other_file,
+            &pinned_start_lnk,
+            &start_menu_lnk,
+            &start_menu_legacy_lnk,
+            &start_menu_unrelated,
+            &desktop_lnk,
+        ] {
+            fs::write(file, b"stub").unwrap();
+        }
+
+        let candidates = collect_windows_shortcut_candidates(
+            AppId::PaperCraftServer,
+            Some(&app_data),
+            Some(&programs),
+            Some(&desktop),
+        );
+
+        assert!(candidates.contains(&pinned_taskbar_lnk));
+        assert!(candidates.contains(&pinned_start_lnk));
+        assert!(candidates.contains(&start_menu_lnk));
+        assert!(candidates.contains(&start_menu_legacy_lnk));
+        assert!(candidates.contains(&desktop_lnk));
+        assert!(!candidates.contains(&pinned_other_file));
+        assert!(!candidates.contains(&start_menu_unrelated));
     }
 }

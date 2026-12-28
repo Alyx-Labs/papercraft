@@ -357,11 +357,13 @@ fn main() -> ExitCode {
         papercraft_updater::AppId::PaperCraftServer
             .windows_app_user_model_id_for_build(cfg!(debug_assertions)),
     );
-    if should_run_startup_updater_cleanup(
-        cfg!(debug_assertions),
-        is_update_relaunch_launch(std::env::args()),
-    ) {
+    let is_update_relaunch = is_update_relaunch_launch(std::env::args());
+    if should_run_startup_updater_cleanup(cfg!(debug_assertions), is_update_relaunch) {
         papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraftServer);
+        let _ = papercraft_updater::refresh_windows_shortcuts_and_icon_cache(
+            papercraft_updater::AppId::PaperCraftServer,
+            is_update_relaunch,
+        );
     }
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();

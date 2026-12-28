@@ -176,12 +176,14 @@
     <Component Id="StartMenuShortcutComponent"
                Directory="ProgramMenuFolder"
                Guid="33E6C904-7DAB-412F-8834-A05D1E9F6233">
+      <!-- Omit `Icon="PaperCraftIcon.ico"` so Windows resolves the icon directly from
+           `[INSTALLFOLDER]papercraft.exe` instead of `%APPDATA%\Microsoft\Installer\{ProductCode}`,
+           which is deleted on MajorUpgrade and turns pinned taskbar shortcuts blank after reboot. -->
       <Shortcut Id="StartMenuShortcut"
                 Name="PaperCraft"
                 Description="Native notebook and handwriting studio"
                 Target="[INSTALLFOLDER]papercraft.exe"
                 WorkingDirectory="INSTALLFOLDER"
-                Icon="PaperCraftIcon.ico"
                 Advertise="no">
         <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraft" />
       </Shortcut>
@@ -201,7 +203,6 @@
                 Description="Native notebook and handwriting studio"
                 Target="[INSTALLFOLDER]papercraft.exe"
                 WorkingDirectory="INSTALLFOLDER"
-                Icon="PaperCraftIcon.ico"
                 Advertise="no">
         <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraft" />
       </Shortcut>

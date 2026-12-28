@@ -55,8 +55,9 @@ pub use install::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use shortcut::{
-    ShortcutOutcome, shortcut_architecture_hint, shortcut_architecture_hint_for,
-    sync_desktop_shortcut, sync_desktop_shortcut_for_target,
+    ShortcutOutcome, ShortcutRefreshReport, refresh_windows_shortcuts_and_icon_cache,
+    shortcut_architecture_hint, shortcut_architecture_hint_for, sync_desktop_shortcut,
+    sync_desktop_shortcut_for_target,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker::{UpdateStatus, UpdateWorker};

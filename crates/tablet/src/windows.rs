@@ -468,6 +468,12 @@ unsafe extern "system" {
         ppsz_path: *mut *mut u16,
     ) -> i32;
     fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    fn SHChangeNotify(
+        w_event_id: i32,
+        u_flags: u32,
+        dw_item1: *const std::ffi::c_void,
+        dw_item2: *const std::ffi::c_void,
+    );
 }
 
 #[link(name = "ole32")]
@@ -554,6 +560,9 @@ const IID_I_SHELL_ITEM: ComGuid = ComGuid::from_u128(0x43826d1e_e718_42ee_bc55_a
 #[cfg(test)]
 const IID_I_SHELL_ITEM_ARRAY: ComGuid = ComGuid::from_u128(0xb63ea76d_1f85_456f_a19c_48159efa858b);
 const FOLDERID_DESKTOP: ComGuid = ComGuid::from_u128(0xb4bfcc3a_db2c_424c_b029_7fe99a87c641);
+const FOLDERID_ROAMING_APP_DATA: ComGuid =
+    ComGuid::from_u128(0x3eb685db_65f9_4cf6_a03a_e3ef65729f3d);
+const FOLDERID_PROGRAMS: ComGuid = ComGuid::from_u128(0xa77f5d77_2e2b_44c3_a6a2_aba601054a51);
 const CLSID_SHELL_LINK: ComGuid = ComGuid::from_u128(0x00021401_0000_0000_c000_000000000046);
 const IID_I_SHELL_LINK_W: ComGuid = ComGuid::from_u128(0x000214f9_0000_0000_c000_000000000046);
 const IID_I_PERSIST_FILE: ComGuid = ComGuid::from_u128(0x0000010b_0000_0000_c000_000000000046);
@@ -637,10 +646,21 @@ const VTBL_IFILE_OPEN_DIALOG_GET_RESULTS: usize = 27;
 const VTBL_ISHELL_ITEM_GET_DISPLAY_NAME: usize = 5;
 const VTBL_ISHELL_ITEM_ARRAY_GET_COUNT: usize = 7;
 const VTBL_ISHELL_ITEM_ARRAY_GET_ITEM_AT: usize = 8;
+const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
+const SHCNE_UPDATEITEM: i32 = 0x0000_2000;
+const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+const SHCNF_IDLIST: u32 = 0x0000;
+const SHCNF_PATHW: u32 = 0x0005;
+const SHCNF_FLUSHNOWAIT: u32 = 0x2000;
+const STGM_READ: u32 = 0x0000_0000;
+const MAX_SHELL_LINK_PATH_CHARS: usize = 1024;
+const VTBL_ISHELL_LINK_GET_PATH: usize = 3;
 const VTBL_ISHELL_LINK_SET_DESCRIPTION: usize = 7;
 const VTBL_ISHELL_LINK_SET_WORKING_DIR: usize = 9;
+const VTBL_ISHELL_LINK_GET_ICON_LOCATION: usize = 16;
 const VTBL_ISHELL_LINK_SET_ICON_LOCATION: usize = 17;
 const VTBL_ISHELL_LINK_SET_PATH: usize = 20;
+const VTBL_IPERSIST_FILE_LOAD: usize = 5;
 const VTBL_IPERSIST_FILE_SAVE: usize = 6;
 
 #[repr(C)]
@@ -1399,23 +1419,112 @@ pub struct WindowsShortcutSpec<'a> {
     pub icon_path: Option<&'a Path>,
 }
 
+/// Resolves a Windows Known Folder (`SHGetKnownFolderPath`).
+fn known_folder_dir(folder_id: &ComGuid) -> Option<PathBuf> {
+    let _com = ComGuard::init();
+    let mut raw_str: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `folder_id` is a valid `KNOWNFOLDERID` and `raw_str` receives a `CoTaskMemAlloc` path.
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw_str) };
+    resolve_co_task_mem_path_with(hr, raw_str, |ptr| {
+        let _free_guard = CoTaskMemWideGuard(ptr);
+    })
+}
+
 /// Resolves the user's current Windows Desktop directory (`FOLDERID_Desktop`), with `%USERPROFILE%\Desktop` fallback.
 #[must_use]
 pub fn desktop_dir() -> Option<PathBuf> {
-    let _com = ComGuard::init();
-    let mut raw_str: *mut u16 = std::ptr::null_mut();
-    // SAFETY: `FOLDERID_DESKTOP` is a valid `KNOWNFOLDERID` and `raw_str` receives a `CoTaskMemAlloc` path.
-    let hr =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, std::ptr::null_mut(), &mut raw_str) };
-    if let Some(path) = resolve_co_task_mem_path_with(hr, raw_str, |ptr| {
-        let _free_guard = CoTaskMemWideGuard(ptr);
-    }) {
+    if let Some(path) = known_folder_dir(&FOLDERID_DESKTOP) {
         return Some(path);
     }
 
     std::env::var_os("USERPROFILE")
         .filter(|v| !v.is_empty())
         .map(|home| PathBuf::from(home).join("Desktop"))
+}
+
+/// Resolves the user's Roaming AppData directory (`FOLDERID_RoamingAppData`), with `%APPDATA%` fallback.
+#[must_use]
+pub fn roaming_app_data_dir() -> Option<PathBuf> {
+    if let Some(path) = known_folder_dir(&FOLDERID_ROAMING_APP_DATA) {
+        return Some(path);
+    }
+
+    std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolves the user's Start Menu Programs directory (`FOLDERID_Programs`), with `%APPDATA%` fallback.
+#[must_use]
+pub fn start_menu_programs_dir() -> Option<PathBuf> {
+    if let Some(path) = known_folder_dir(&FOLDERID_PROGRAMS) {
+        return Some(path);
+    }
+
+    roaming_app_data_dir().map(|app_data| {
+        app_data
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+    })
+}
+
+/// Notifies Windows Explorer asynchronously that a file or shortcut's metadata/icon changed.
+pub fn notify_shell_item_updated(path: &Path) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    let wide = os_str_to_wide_null(path.as_os_str());
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 path borrowed synchronously by `SHChangeNotify`
+    // and `SHCNF_FLUSHNOWAIT` returns immediately without blocking on Explorer.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_UPDATEITEM,
+            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+            wide.as_ptr().cast(),
+            std::ptr::null(),
+        );
+    }
+}
+
+/// Notifies Windows Explorer asynchronously that a directory's contents (e.g. pinned taskbar folder) changed.
+pub fn notify_shell_dir_updated(dir: &Path) {
+    if dir.as_os_str().is_empty() {
+        return;
+    }
+    let wide = os_str_to_wide_null(dir.as_os_str());
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 path and `SHCNF_FLUSHNOWAIT` is non-blocking.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_UPDATEDIR,
+            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+            wide.as_ptr().cast(),
+            std::ptr::null(),
+        );
+    }
+}
+
+/// Instructs Windows Explorer asynchronously to refresh cached shell/taskbar icons.
+pub fn notify_shell_icon_cache_changed() {
+    // SAFETY: `SHCNE_ASSOCCHANGED` with `SHCNF_IDLIST | SHCNF_FLUSHNOWAIT` takes null pointers
+    // and schedules an asynchronous Explorer icon-cache refresh without blocking startup.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED,
+            SHCNF_IDLIST | SHCNF_FLUSHNOWAIT,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+}
+
+/// Decoded target and icon-location metadata read from a Windows `.lnk` shortcut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsShortcutIconInfo {
+    pub target_path: PathBuf,
+    pub icon_path: String,
+    pub icon_index: i32,
 }
 
 fn create_shell_link() -> Result<ComObject, String> {
@@ -1436,6 +1545,115 @@ fn create_shell_link() -> Result<ComObject, String> {
         ));
     }
     Ok(ComObject { ptr: raw })
+}
+
+fn query_persist_file(link: &ComObject) -> Result<ComObject, String> {
+    let mut persist_raw: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `QueryInterface` is slot 0 on `IUnknown` / `IShellLinkW`; `IID_I_PERSIST_FILE` writes an owned `IPersistFile`.
+    let qi_hr = unsafe {
+        let qi: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *const ComGuid,
+            *mut *mut std::ffi::c_void,
+        ) -> i32 = std::mem::transmute(link.vtable_slot(VTBL_IUNKNOWN_QUERY_INTERFACE));
+        qi(link.ptr, &IID_I_PERSIST_FILE, &mut persist_raw)
+    };
+    if qi_hr < 0 || persist_raw.is_null() {
+        return Err(format!(
+            "Could not obtain IPersistFile from ShellLink (HRESULT 0x{qi_hr:08x})."
+        ));
+    }
+    Ok(ComObject { ptr: persist_raw })
+}
+
+fn load_shell_link(shortcut_path: &Path) -> Result<(ComObject, ComObject), String> {
+    let link = create_shell_link()?;
+    let persist = query_persist_file(&link)?;
+    let lnk_wide = os_str_to_wide_null(shortcut_path.as_os_str());
+    // SAFETY: `IPersistFile::Load` is at slot 5 and borrows `lnk_wide` for the duration of the load.
+    let load_hr = unsafe {
+        let load: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u32) -> i32 =
+            std::mem::transmute(persist.vtable_slot(VTBL_IPERSIST_FILE_LOAD));
+        load(persist.ptr, lnk_wide.as_ptr(), STGM_READ)
+    };
+    if load_hr < 0 {
+        return Err(format!(
+            "Could not load shortcut `{}` (HRESULT 0x{load_hr:08x}).",
+            shortcut_path.display()
+        ));
+    }
+    Ok((link, persist))
+}
+
+fn read_wide_buffer_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn get_shell_link_target_path(link: &ComObject) -> Result<PathBuf, String> {
+    let mut buf = vec![0u16; MAX_SHELL_LINK_PATH_CHARS];
+    let cch = i32::try_from(buf.len()).unwrap_or(260);
+    // SAFETY: `IShellLinkW::GetPath` is at slot 3 and writes up to `cch` UTF-16 code units into `buf`;
+    // `pfd` is an optional out-parameter documented as nullable.
+    let hr = unsafe {
+        let get_path: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *mut u16,
+            i32,
+            *mut std::ffi::c_void,
+            u32,
+        ) -> i32 = std::mem::transmute(link.vtable_slot(VTBL_ISHELL_LINK_GET_PATH));
+        get_path(link.ptr, buf.as_mut_ptr(), cch, std::ptr::null_mut(), 0)
+    };
+    if hr != S_OK {
+        return Err(format!(
+            "Shortcut did not resolve a filesystem target path (HRESULT 0x{hr:08x})."
+        ));
+    }
+    let text = read_wide_buffer_string(&buf);
+    if text.trim().is_empty() {
+        return Err("Shortcut target path is empty.".to_string());
+    }
+    Ok(PathBuf::from(text))
+}
+
+fn get_shell_link_icon_location(link: &ComObject) -> Result<(String, i32), String> {
+    let mut buf = vec![0u16; MAX_SHELL_LINK_PATH_CHARS];
+    let cch = i32::try_from(buf.len()).unwrap_or(260);
+    let mut icon_index: i32 = 0;
+    // SAFETY: `IShellLinkW::GetIconLocation` is at slot 16 and writes up to `cch` UTF-16 code units
+    // into `buf` and the icon index into `icon_index`.
+    let hr = unsafe {
+        let get_icon: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *mut u16,
+            i32,
+            *mut i32,
+        ) -> i32 = std::mem::transmute(link.vtable_slot(VTBL_ISHELL_LINK_GET_ICON_LOCATION));
+        get_icon(link.ptr, buf.as_mut_ptr(), cch, &mut icon_index)
+    };
+    if hr < 0 {
+        return Err(format!(
+            "Failed reading shortcut icon location (HRESULT 0x{hr:08x})."
+        ));
+    }
+    Ok((read_wide_buffer_string(&buf), icon_index))
+}
+
+fn set_shell_link_icon_location(link: &ComObject, icon_path: &Path) -> Result<(), String> {
+    let icon_wide = os_str_to_wide_null(icon_path.as_os_str());
+    // SAFETY: `SetIconLocation` at slot 17 on `IShellLinkW` takes `(LPCWSTR, int)`.
+    let hr = unsafe {
+        let set_icon: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> i32 =
+            std::mem::transmute(link.vtable_slot(VTBL_ISHELL_LINK_SET_ICON_LOCATION));
+        set_icon(link.ptr, icon_wide.as_ptr(), 0)
+    };
+    if hr < 0 {
+        return Err(format!(
+            "Failed setting shortcut icon location (HRESULT 0x{hr:08x})."
+        ));
+    }
+    Ok(())
 }
 
 fn set_shell_link_wide_str(
@@ -1488,41 +1706,13 @@ fn configure_shell_link(link: &ComObject, spec: WindowsShortcutSpec<'_>) -> Resu
     }
 
     if let Some(icon) = spec.icon_path {
-        let icon_wide = os_str_to_wide_null(icon.as_os_str());
-        // SAFETY: `SetIconLocation` at slot 17 on `IShellLinkW` takes `(LPCWSTR, int)`.
-        let hr = unsafe {
-            let set_icon: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> i32 =
-                std::mem::transmute(link.vtable_slot(VTBL_ISHELL_LINK_SET_ICON_LOCATION));
-            set_icon(link.ptr, icon_wide.as_ptr(), 0)
-        };
-        if hr < 0 {
-            return Err(format!(
-                "Failed setting shortcut icon location (HRESULT 0x{hr:08x})."
-            ));
-        }
+        set_shell_link_icon_location(link, icon)?;
     }
 
     Ok(())
 }
 
-fn save_shell_link(link: &ComObject, shortcut_path: &Path) -> Result<(), String> {
-    let mut persist_raw: *mut std::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: `QueryInterface` is slot 0 on `IUnknown` / `IShellLinkW`; `IID_I_PERSIST_FILE` writes an owned `IPersistFile`.
-    let qi_hr = unsafe {
-        let qi: unsafe extern "system" fn(
-            *mut std::ffi::c_void,
-            *const ComGuid,
-            *mut *mut std::ffi::c_void,
-        ) -> i32 = std::mem::transmute(link.vtable_slot(VTBL_IUNKNOWN_QUERY_INTERFACE));
-        qi(link.ptr, &IID_I_PERSIST_FILE, &mut persist_raw)
-    };
-    if qi_hr < 0 || persist_raw.is_null() {
-        return Err(format!(
-            "Could not obtain IPersistFile from ShellLink (HRESULT 0x{qi_hr:08x})."
-        ));
-    }
-    let persist = ComObject { ptr: persist_raw };
-
+fn save_persist_file(persist: &ComObject, shortcut_path: &Path) -> Result<(), String> {
     let lnk_wide = os_str_to_wide_null(shortcut_path.as_os_str());
     // SAFETY: `IPersistFile::Save` is at slot 6 and borrows `lnk_wide` for the duration of the write.
     let save_hr = unsafe {
@@ -1537,6 +1727,112 @@ fn save_shell_link(link: &ComObject, shortcut_path: &Path) -> Result<(), String>
         ));
     }
     Ok(())
+}
+
+fn save_shell_link(link: &ComObject, shortcut_path: &Path) -> Result<(), String> {
+    let persist = query_persist_file(link)?;
+    save_persist_file(&persist, shortcut_path)
+}
+
+fn normalize_windows_path_for_compare(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let without_verbatim = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix(r"//?/"))
+        .unwrap_or(trimmed);
+    without_verbatim
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn windows_paths_match_ci(a: &Path, b: &Path) -> bool {
+    let na = normalize_windows_path_for_compare(&a.to_string_lossy());
+    let nb = normalize_windows_path_for_compare(&b.to_string_lossy());
+    !na.is_empty() && na == nb
+}
+
+fn is_msi_installer_icon_cache_path(icon_path: &str) -> bool {
+    let normalized = normalize_windows_path_for_compare(icon_path);
+    normalized.contains(r"\microsoft\installer\")
+}
+
+fn should_repair_shortcut_icon(
+    icon_path: &str,
+    icon_index: i32,
+    target_exe: &Path,
+    icon_path_exists: bool,
+    force_refresh: bool,
+) -> bool {
+    let trimmed = icon_path.trim();
+    if is_msi_installer_icon_cache_path(trimmed) {
+        return true;
+    }
+    if trimmed.is_empty() {
+        return force_refresh;
+    }
+    if windows_paths_match_ci(Path::new(trimmed), target_exe) {
+        return icon_index != 0 || force_refresh;
+    }
+    !icon_path_exists
+}
+
+/// Reads the target executable path and icon location from an existing Windows `.lnk` shortcut.
+pub fn read_windows_shortcut_icon_info(
+    shortcut_path: &Path,
+) -> Result<WindowsShortcutIconInfo, String> {
+    let _com = ComGuard::init()
+        .ok_or_else(|| "Could not initialize Windows COM for shortcut inspection.".to_string())?;
+    let (link, _persist) = load_shell_link(shortcut_path)?;
+    let target_path = get_shell_link_target_path(&link)?;
+    let (icon_path, icon_index) = get_shell_link_icon_location(&link)?;
+    Ok(WindowsShortcutIconInfo {
+        target_path,
+        icon_path,
+        icon_index,
+    })
+}
+
+/// Repairs a Windows `.lnk` shortcut's icon location in place when it targets `target_exe`
+/// and points to a volatile MSI Installer icon cache, missing icon file, or needs a post-update refresh.
+///
+/// Preserves existing shortcut metadata (such as `System.AppUserModel.ID`, arguments, working
+/// directory, and taskbar pin bindings). Returns `Ok(true)` when the shortcut was updated on disk.
+pub fn repair_windows_shortcut_icon_in_place(
+    shortcut_path: &Path,
+    target_exe: &Path,
+    force_refresh: bool,
+) -> Result<bool, String> {
+    if shortcut_path.as_os_str().is_empty() || target_exe.as_os_str().is_empty() {
+        return Ok(false);
+    }
+
+    let _com = ComGuard::init()
+        .ok_or_else(|| "Could not initialize Windows COM for shortcut repair.".to_string())?;
+    let (link, persist) = load_shell_link(shortcut_path)?;
+    let link_target = get_shell_link_target_path(&link)?;
+    if !windows_paths_match_ci(&link_target, target_exe) {
+        return Ok(false);
+    }
+
+    let (icon_path, icon_index) = get_shell_link_icon_location(&link)?;
+    let trimmed_icon = icon_path.trim();
+    let icon_path_exists = !trimmed_icon.is_empty()
+        && (trimmed_icon.contains('%') || Path::new(trimmed_icon).is_file());
+    if !should_repair_shortcut_icon(
+        &icon_path,
+        icon_index,
+        target_exe,
+        icon_path_exists,
+        force_refresh,
+    ) {
+        return Ok(false);
+    }
+
+    set_shell_link_icon_location(&link, target_exe)?;
+    save_persist_file(&persist, shortcut_path)?;
+    notify_shell_item_updated(shortcut_path);
+    Ok(true)
 }
 
 /// Creates or overwrites a Windows Explorer `.lnk` shortcut pointing to `spec.target_path`.
@@ -1561,7 +1857,9 @@ pub fn create_desktop_shortcut(spec: WindowsShortcutSpec<'_>) -> Result<(), Stri
         .ok_or_else(|| "Could not initialize Windows COM for shortcut creation.".to_string())?;
     let link = create_shell_link()?;
     configure_shell_link(&link, spec)?;
-    save_shell_link(&link, spec.shortcut_path)
+    save_shell_link(&link, spec.shortcut_path)?;
+    notify_shell_item_updated(spec.shortcut_path);
+    Ok(())
 }
 
 struct RegKeyGuard(*mut std::ffi::c_void);
@@ -3888,6 +4186,8 @@ mod tests {
         assert_eq!(IID_I_SHELL_ITEM.data1, 0x4382_6d1e);
         assert_eq!(IID_I_SHELL_ITEM_ARRAY.data1, 0xb63e_a76d);
         assert_eq!(FOLDERID_DESKTOP.data1, 0xb4bf_cc3a);
+        assert_eq!(FOLDERID_ROAMING_APP_DATA.data1, 0x3eb6_85db);
+        assert_eq!(FOLDERID_PROGRAMS.data1, 0xa77f_5d77);
         assert_eq!(CLSID_SHELL_LINK.data1, 0x0002_1401);
         assert_eq!(IID_I_SHELL_LINK_W.data1, 0x0002_14f9);
         assert_eq!(IID_I_PERSIST_FILE.data1, 0x0000_010b);
@@ -3921,8 +4221,58 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_icon_repair_rules_catch_msi_cache_and_preserve_healthy_or_custom_icons() {
+        let exe = Path::new(r"C:\Users\Alex\AppData\Local\Programs\PaperCraft\papercraft.exe");
+        let msi_cache =
+            r"C:\Users\Alex\AppData\Roaming\Microsoft\Installer\{1234-ABCD}\PaperCraftIcon.ico";
+
+        assert!(should_repair_shortcut_icon(msi_cache, 0, exe, true, false));
+        assert!(should_repair_shortcut_icon(msi_cache, 0, exe, false, false));
+        assert!(should_repair_shortcut_icon(
+            r"C:\Deleted\old.ico",
+            0,
+            exe,
+            false,
+            false
+        ));
+        assert!(should_repair_shortcut_icon(
+            r"c:\users\alex\appdata\local\programs\papercraft\papercraft.exe",
+            1,
+            exe,
+            true,
+            false
+        ));
+        assert!(!should_repair_shortcut_icon(
+            r"c:\users\alex\appdata\local\programs\papercraft\papercraft.exe",
+            0,
+            exe,
+            true,
+            false
+        ));
+        assert!(should_repair_shortcut_icon(
+            r"c:\users\alex\appdata\local\programs\papercraft\papercraft.exe",
+            0,
+            exe,
+            true,
+            true
+        ));
+        assert!(!should_repair_shortcut_icon("", 0, exe, false, false));
+        assert!(should_repair_shortcut_icon("", 0, exe, false, true));
+        // Preserve an existing custom user icon outside the MSI cache.
+        assert!(!should_repair_shortcut_icon(
+            r"C:\Users\Alex\Icons\custom.ico",
+            0,
+            exe,
+            true,
+            true
+        ));
+    }
+
+    #[test]
     fn desktop_dir_resolves_and_creates_valid_lnk_in_temp_dir() {
         assert!(desktop_dir().is_some());
+        assert!(roaming_app_data_dir().is_some());
+        assert!(start_menu_programs_dir().is_some());
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3932,15 +4282,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let dummy_exe = dir.join("papercraft.exe");
+        let other_exe = dir.join("other.exe");
         std::fs::write(&dummy_exe, b"").unwrap();
+        std::fs::write(&other_exe, b"").unwrap();
         let lnk_path = dir.join("PaperCraft.lnk");
+        let other_lnk_path = dir.join("Other.lnk");
 
+        let stale_msi_icon = Path::new(
+            r"C:\Users\Alex\AppData\Roaming\Microsoft\Installer\{DEADBEEF}\PaperCraftIcon.ico",
+        );
         create_desktop_shortcut(WindowsShortcutSpec {
             shortcut_path: &lnk_path,
             target_path: &dummy_exe,
             working_dir: Some(&dir),
             description: "PaperCraft shortcut test",
-            icon_path: Some(&dummy_exe),
+            icon_path: Some(stale_msi_icon),
+        })
+        .unwrap();
+        create_desktop_shortcut(WindowsShortcutSpec {
+            shortcut_path: &other_lnk_path,
+            target_path: &other_exe,
+            working_dir: Some(&dir),
+            description: "Other app shortcut",
+            icon_path: Some(stale_msi_icon),
         })
         .unwrap();
 
@@ -3948,6 +4312,21 @@ mod tests {
         assert!(bytes.len() > 76);
         // Shell Link Binary File Format always begins with HeaderSize = 0x0000004C.
         assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00]);
+
+        let repaired = repair_windows_shortcut_icon_in_place(&lnk_path, &dummy_exe, false).unwrap();
+        assert!(repaired);
+        let info = read_windows_shortcut_icon_info(&lnk_path).unwrap();
+        assert!(windows_paths_match_ci(&info.target_path, &dummy_exe));
+        assert!(windows_paths_match_ci(
+            Path::new(&info.icon_path),
+            &dummy_exe
+        ));
+        assert_eq!(info.icon_index, 0);
+
+        // Once healed, normal startups must not rewrite the shortcut again.
+        assert!(!repair_windows_shortcut_icon_in_place(&lnk_path, &dummy_exe, false).unwrap());
+        // Unrelated shortcuts targeting a different executable are never modified.
+        assert!(!repair_windows_shortcut_icon_in_place(&other_lnk_path, &dummy_exe, true).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

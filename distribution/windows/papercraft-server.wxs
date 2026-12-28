@@ -175,12 +175,14 @@
     <Component Id="ServerStartMenuShortcutComponent"
                Directory="ProgramMenuFolder"
                Guid="883B1E59-C2F0-4674-9D89-F5A263E4B788">
+      <!-- Omit `Icon="PaperCraftServerIcon.ico"` so Windows resolves the icon directly from
+           `[INSTALLFOLDER]papercraft-server.exe` instead of `%APPDATA%\Microsoft\Installer\{ProductCode}`,
+           which is deleted on MajorUpgrade and turns pinned taskbar shortcuts blank after reboot. -->
       <Shortcut Id="ServerStartMenuShortcut"
                 Name="Paper Craft Sync"
                 Description="Self-hosted sync server and system-tray control center"
                 Target="[INSTALLFOLDER]papercraft-server.exe"
                 WorkingDirectory="INSTALLFOLDER"
-                Icon="PaperCraftServerIcon.ico"
                 Advertise="no">
         <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraftServer" />
       </Shortcut>
@@ -200,7 +202,6 @@
                 Description="Self-hosted sync server and system-tray control center"
                 Target="[INSTALLFOLDER]papercraft-server.exe"
                 WorkingDirectory="INSTALLFOLDER"
-                Icon="PaperCraftServerIcon.ico"
                 Advertise="no">
         <ShortcutProperty Key="System.AppUserModel.ID" Value="AlyxLabs.PaperCraftServer" />
       </Shortcut>

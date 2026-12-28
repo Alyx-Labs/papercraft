@@ -580,4 +580,29 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn wix_shortcuts_resolve_icons_from_target_exe_instead_of_msi_cache() {
+        let root = crate::workspace_root().unwrap();
+        let win_dir = root.join("distribution").join("windows");
+        for name in ["papercraft.wxs", "papercraft-server.wxs"] {
+            let wxs = fs::read_to_string(win_dir.join(name)).unwrap();
+            assert!(
+                wxs.contains(r#"<Property Id="ARPPRODUCTICON""#),
+                "{name} must keep ARPPRODUCTICON for Add/Remove Programs"
+            );
+            // Shortcuts must resolve icons directly from the target executable rather than an MSI
+            // `<Icon>` table entry, which points into `%APPDATA%\Microsoft\Installer\{ProductCode}`
+            // and breaks pinned taskbar icons after a MajorUpgrade + reboot.
+            let shortcuts: Vec<&str> = wxs.split("<Shortcut ").skip(1).collect();
+            assert!(!shortcuts.is_empty(), "{name} must define shortcuts");
+            for shortcut_block in shortcuts {
+                let open_tag = shortcut_block.split('>').next().unwrap_or("");
+                assert!(
+                    !open_tag.contains("Icon="),
+                    "{name} <Shortcut> must not set Icon=... (breaks pinned taskbar icon after MSI upgrade)"
+                );
+            }
+        }
+    }
 }
