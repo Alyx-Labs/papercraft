@@ -211,6 +211,9 @@ class PrepareReleaseTests(unittest.TestCase):
             '"macos-x86_64": ("papercraft-macos-x86_64.tar.gz", "macos-app-tar-gz")',
             '"macos-aarch64": ("papercraft-server-macos-arm64.tar.gz", "macos-app-tar-gz")',
             '"macos-x86_64": ("papercraft-server-macos-x86_64.tar.gz", "macos-app-tar-gz")',
+            'local tar_bundle_name="${8:-${app_name}}"',
+            '"Paper Craft Sync" \\',
+            '"PaperCraft Server"',
         ):
             self.assertIn(expected, release_yml)
 

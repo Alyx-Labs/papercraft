@@ -330,6 +330,7 @@ jobs:
             local app_category="$5"
             local out_dmg="$6"
             local out_tar="$7"
+            local tar_bundle_name="${8:-${app_name}}"
             local stage="dmg-stage-${bin_name}"
             local app_bundle="${stage}/${app_name}.app"
 
@@ -388,7 +389,17 @@ jobs:
 
             # TODO(signing): Replace ad-hoc codesign with Apple Developer ID signing and notarization for Alyx Labs.
             codesign --force --deep --sign - "${app_bundle}"
-            tar -czf "${out_tar}" -C "${stage}" "${app_name}.app"
+            if [[ "${tar_bundle_name}" == "${app_name}" ]]; then
+              tar -czf "${out_tar}" -C "${stage}" "${app_name}.app"
+            else
+              local tar_stage="tar-stage-${bin_name}"
+              rm -rf "${tar_stage}"
+              mkdir -p "${tar_stage}"
+              cp -R "${app_bundle}" "${tar_stage}/${tar_bundle_name}.app"
+              codesign --force --deep --sign - "${tar_stage}/${tar_bundle_name}.app"
+              tar -czf "${out_tar}" -C "${tar_stage}" "${tar_bundle_name}.app"
+              rm -rf "${tar_stage}"
+            fi
             ln -s /Applications "${stage}/Applications"
 
             # hdiutil can underestimate the volume needed by -srcfolder, which
@@ -418,6 +429,9 @@ jobs:
             "${{ matrix.artifact }}" \
             "${{ matrix.tar_artifact }}"
 
+          # Keep the updater tar.gz top-level bundle named "PaperCraft Server.app" so existing
+          # <= v0.17.4 macOS installations can auto-update in place while new DMGs and Info.plist
+          # display "Paper Craft Sync".
           build_macos_dmg \
             "target/${{ matrix.target }}/release/papercraft-server" \
             "papercraft-server" \
@@ -425,7 +439,8 @@ jobs:
             "com.alyxlabs.papercraft.server" \
             "public.app-category.utilities" \
             "${{ matrix.server_artifact }}" \
-            "${{ matrix.server_tar_artifact }}"
+            "${{ matrix.server_tar_artifact }}" \
+            "PaperCraft Server"
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.target }}

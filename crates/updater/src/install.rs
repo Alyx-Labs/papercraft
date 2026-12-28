@@ -674,30 +674,7 @@ fn extract_and_swap_bundle(
         )));
     }
 
-    let extracted_bundle = stage_dir.join(app.macos_app_bundle_name());
-    let meta = fs::symlink_metadata(&extracted_bundle).map_err(|_| {
-        UpdateError::InvalidManifest(format!(
-            "archive did not contain `{}`",
-            app.macos_app_bundle_name()
-        ))
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(UpdateError::InvalidManifest(format!(
-            "extracted `{}` is not a valid application bundle",
-            app.macos_app_bundle_name()
-        )));
-    }
-
-    let expected_exe = extracted_bundle
-        .join("Contents")
-        .join("MacOS")
-        .join(app.executable_name());
-    if !expected_exe.is_file() {
-        return Err(UpdateError::InvalidManifest(format!(
-            "extracted bundle is missing `{}`",
-            app.executable_name()
-        )));
-    }
+    let extracted_bundle = find_extracted_macos_bundle(stage_dir, app)?;
 
     let backup_path = target_bundle.with_file_name(format!(
         "{}.old",
@@ -728,6 +705,44 @@ fn extract_and_swap_bundle(
 
     let _ = fs::remove_dir_all(&backup_path);
     Ok(target_bundle.to_path_buf())
+}
+
+fn find_extracted_macos_bundle(stage_dir: &Path, app: AppId) -> Result<PathBuf, UpdateError> {
+    let mut matched: Option<(&str, PathBuf, fs::Metadata)> = None;
+    for bundle_name in std::iter::once(app.macos_app_bundle_name())
+        .chain(app.legacy_macos_app_bundle_names().iter().copied())
+    {
+        let candidate = stage_dir.join(bundle_name);
+        if let Ok(meta) = fs::symlink_metadata(&candidate) {
+            matched = Some((bundle_name, candidate, meta));
+            break;
+        }
+    }
+
+    let Some((bundle_name, extracted_bundle, meta)) = matched else {
+        return Err(UpdateError::InvalidManifest(format!(
+            "archive did not contain `{}`",
+            app.macos_app_bundle_name()
+        )));
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(UpdateError::InvalidManifest(format!(
+            "extracted `{bundle_name}` is not a valid application bundle"
+        )));
+    }
+
+    let expected_exe = extracted_bundle
+        .join("Contents")
+        .join("MacOS")
+        .join(app.executable_name());
+    if !expected_exe.is_file() {
+        return Err(UpdateError::InvalidManifest(format!(
+            "extracted bundle is missing `{}`",
+            app.executable_name()
+        )));
+    }
+
+    Ok(extracted_bundle)
 }
 
 /// Launches the newly replaced binary or bundle as a detached child process.
@@ -1167,5 +1182,42 @@ mod tests {
         assert!(!bad_msi.exists());
         assert!(!part.exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn extracted_macos_bundle_accepts_current_and_legacy_server_bundle_names() {
+        let exe_name = AppId::PaperCraftServer.executable_name();
+
+        let current_tmp = temp_dir("mac_bundle_current");
+        let current_bundle = current_tmp.0.join("Paper Craft Sync.app");
+        fs::create_dir_all(current_bundle.join("Contents").join("MacOS")).unwrap();
+        fs::write(
+            current_bundle.join("Contents").join("MacOS").join(exe_name),
+            b"bin",
+        )
+        .unwrap();
+        assert_eq!(
+            find_extracted_macos_bundle(&current_tmp.0, AppId::PaperCraftServer).unwrap(),
+            current_bundle
+        );
+
+        let legacy_tmp = temp_dir("mac_bundle_legacy");
+        let legacy_bundle = legacy_tmp.0.join("PaperCraft Server.app");
+        fs::create_dir_all(legacy_bundle.join("Contents").join("MacOS")).unwrap();
+        fs::write(
+            legacy_bundle.join("Contents").join("MacOS").join(exe_name),
+            b"bin",
+        )
+        .unwrap();
+        assert_eq!(
+            find_extracted_macos_bundle(&legacy_tmp.0, AppId::PaperCraftServer).unwrap(),
+            legacy_bundle
+        );
+
+        let missing_tmp = temp_dir("mac_bundle_missing");
+        assert!(matches!(
+            find_extracted_macos_bundle(&missing_tmp.0, AppId::PaperCraftServer),
+            Err(UpdateError::InvalidManifest(_))
+        ));
     }
 }

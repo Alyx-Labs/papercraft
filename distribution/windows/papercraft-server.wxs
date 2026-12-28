@@ -141,7 +141,7 @@
       <RemoveFile Id="CleanupServerDesktopShortcutOnUninstall"
                   Directory="DesktopFolder"
                   Name="PaperCraft Server.lnk"
-                  On="uninstall" />
+                  On="both" />
       <RemoveFile Id="CleanupSyncDesktopShortcutOnUninstall"
                   Directory="DesktopFolder"
                   Name="Paper Craft Sync.lnk"

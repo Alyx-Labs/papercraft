@@ -545,6 +545,8 @@ mod tests {
             r"Software\Alyx Labs\PaperCraft Server",
             r#"<Package Name="Paper Craft Sync""#,
             r#"Name="Paper Craft Sync""#,
+            r#"Name="PaperCraft Server.lnk""#,
+            r#"On="both""#,
         ] {
             assert!(
                 srv_wxs.contains(required),

@@ -85,6 +85,15 @@ impl AppId {
         }
     }
 
+    /// Legacy display names previously used for Windows Run startup values or shortcuts.
+    #[must_use]
+    pub const fn legacy_display_names(self) -> &'static [&'static str] {
+        match self {
+            Self::PaperCraft => &[],
+            Self::PaperCraftServer => &["PaperCraft Server"],
+        }
+    }
+
     #[must_use]
     pub const fn executable_name(self) -> &'static str {
         match (self, cfg!(target_os = "windows")) {
@@ -100,6 +109,15 @@ impl AppId {
         match self {
             Self::PaperCraft => "PaperCraft.app",
             Self::PaperCraftServer => "Paper Craft Sync.app",
+        }
+    }
+
+    /// Legacy macOS `.app` bundle directory names still accepted when extracting update archives.
+    #[must_use]
+    pub const fn legacy_macos_app_bundle_names(self) -> &'static [&'static str] {
+        match self {
+            Self::PaperCraft => &[],
+            Self::PaperCraftServer => &["PaperCraft Server.app"],
         }
     }
 
@@ -730,5 +748,16 @@ mod tests {
             assert!(!dev_bundle.is_empty());
             assert_ne!(prod_bundle, dev_bundle);
         }
+
+        assert!(AppId::PaperCraft.legacy_display_names().is_empty());
+        assert!(AppId::PaperCraft.legacy_macos_app_bundle_names().is_empty());
+        assert_eq!(
+            AppId::PaperCraftServer.legacy_display_names(),
+            &["PaperCraft Server"]
+        );
+        assert_eq!(
+            AppId::PaperCraftServer.legacy_macos_app_bundle_names(),
+            &["PaperCraft Server.app"]
+        );
     }
 }

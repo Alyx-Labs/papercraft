@@ -348,19 +348,55 @@ fn sync_windows_autostart(
 ) -> Result<AutostartOutcome, String> {
     use papercraft_tablet::windows::{delete_hkcu_reg_value, set_hkcu_reg_sz};
 
+    sync_windows_autostart_with(
+        app,
+        target_path,
+        enabled,
+        clear_os_disabled_override,
+        set_hkcu_reg_sz,
+        delete_hkcu_reg_value,
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn sync_windows_autostart_with<FSet, FDel>(
+    app: AppId,
+    target_path: &Path,
+    enabled: bool,
+    clear_os_disabled_override: bool,
+    mut set_reg_sz: FSet,
+    mut delete_reg_value: FDel,
+) -> Result<AutostartOutcome, String>
+where
+    FSet: FnMut(&str, &str, &str) -> Result<(), String>,
+    FDel: FnMut(&str, &str) -> Result<bool, String>,
+{
     let value_name = app.display_name();
     let location = format!(r"HKCU\{WINDOWS_RUN_SUBKEY}\{value_name}");
+
+    // Clean up legacy Run / StartupApproved entries left over from earlier app names
+    // (for example, "PaperCraft Server" after renaming to "Paper Craft Sync").
+    let mut removed_legacy = false;
+    for &legacy_name in app.legacy_display_names() {
+        if legacy_name != value_name {
+            if matches!(delete_reg_value(WINDOWS_RUN_SUBKEY, legacy_name), Ok(true)) {
+                removed_legacy = true;
+            }
+            let _ = delete_reg_value(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY, legacy_name);
+        }
+    }
+
     if enabled {
         let cmd = format_windows_run_command(target_path, &[AUTOSTART_ARG])?;
-        set_hkcu_reg_sz(WINDOWS_RUN_SUBKEY, value_name, &cmd)?;
+        set_reg_sz(WINDOWS_RUN_SUBKEY, value_name, &cmd)?;
         if clear_os_disabled_override {
-            let _ = delete_hkcu_reg_value(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY, value_name);
+            let _ = delete_reg_value(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY, value_name);
         }
         Ok(AutostartOutcome::Enabled(location))
     } else {
-        let removed = delete_hkcu_reg_value(WINDOWS_RUN_SUBKEY, value_name)?;
-        let _ = delete_hkcu_reg_value(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY, value_name);
-        if removed {
+        let removed = delete_reg_value(WINDOWS_RUN_SUBKEY, value_name)?;
+        let _ = delete_reg_value(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY, value_name);
+        if removed || removed_legacy {
             Ok(AutostartOutcome::Disabled(location))
         } else {
             Ok(AutostartOutcome::AlreadyDisabled(location))
@@ -492,6 +528,94 @@ mod tests {
         assert!(format_windows_run_command(Path::new(r#"C:\bad"quote\a.exe"#), &[]).is_err());
         assert!(format_windows_run_command(Path::new("C:\\bad\nline.exe"), &[]).is_err());
         assert!(format_windows_run_command(Path::new("C:\\ok.exe"), &["bad arg"]).is_err());
+    }
+
+    #[test]
+    fn windows_autostart_migrates_and_cleans_legacy_server_registry_value() {
+        use std::cell::RefCell;
+        use std::collections::BTreeMap;
+
+        let exe = Path::new(r"C:\Users\Alex\Apps\PaperCraft Server\papercraft-server.exe");
+        let reg: RefCell<BTreeMap<(String, String), String>> = RefCell::new(BTreeMap::new());
+        reg.borrow_mut().insert(
+            (
+                WINDOWS_RUN_SUBKEY.to_string(),
+                "PaperCraft Server".to_string(),
+            ),
+            r#""C:\Users\Alex\Apps\PaperCraft Server\papercraft-server.exe" --autostart"#
+                .to_string(),
+        );
+        reg.borrow_mut().insert(
+            (
+                WINDOWS_STARTUP_APPROVED_RUN_SUBKEY.to_string(),
+                "PaperCraft Server".to_string(),
+            ),
+            "approved".to_string(),
+        );
+
+        let enabled = sync_windows_autostart_with(
+            AppId::PaperCraftServer,
+            exe,
+            true,
+            true,
+            |subkey, name, val| {
+                reg.borrow_mut()
+                    .insert((subkey.to_string(), name.to_string()), val.to_string());
+                Ok(())
+            },
+            |subkey, name| {
+                Ok(reg
+                    .borrow_mut()
+                    .remove(&(subkey.to_string(), name.to_string()))
+                    .is_some())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            enabled,
+            AutostartOutcome::Enabled(format!(r"HKCU\{WINDOWS_RUN_SUBKEY}\Paper Craft Sync"))
+        );
+        assert!(!reg.borrow().contains_key(&(
+            WINDOWS_RUN_SUBKEY.to_string(),
+            "PaperCraft Server".to_string()
+        )));
+        assert!(!reg.borrow().contains_key(&(
+            WINDOWS_STARTUP_APPROVED_RUN_SUBKEY.to_string(),
+            "PaperCraft Server".to_string(),
+        )));
+        assert!(reg.borrow().contains_key(&(
+            WINDOWS_RUN_SUBKEY.to_string(),
+            "Paper Craft Sync".to_string()
+        )));
+
+        // Disabling when only the legacy entry exists must still remove it and report Disabled.
+        reg.borrow_mut().clear();
+        reg.borrow_mut().insert(
+            (
+                WINDOWS_RUN_SUBKEY.to_string(),
+                "PaperCraft Server".to_string(),
+            ),
+            "legacy".to_string(),
+        );
+        let disabled = sync_windows_autostart_with(
+            AppId::PaperCraftServer,
+            exe,
+            false,
+            true,
+            |_, _, _| Ok(()),
+            |subkey, name| {
+                Ok(reg
+                    .borrow_mut()
+                    .remove(&(subkey.to_string(), name.to_string()))
+                    .is_some())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            disabled,
+            AutostartOutcome::Disabled(format!(r"HKCU\{WINDOWS_RUN_SUBKEY}\Paper Craft Sync"))
+        );
+        assert!(reg.borrow().is_empty());
     }
 
     #[test]
