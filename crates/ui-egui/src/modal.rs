@@ -106,7 +106,7 @@ impl ActiveModal {
                 title: "Export Notebook",
                 subtitle: "Choose an export format or print pages directly.",
                 width: 672.0,
-                min_body_height: 482.0,
+                min_body_height: 488.0,
             },
             Self::NewNotebook => DialogSpec {
                 icon: Icon::Notebook,
@@ -169,14 +169,14 @@ impl ActiveModal {
                 title: "New Folder",
                 subtitle: "Create a folder to organize related notebooks.",
                 width: 440.0,
-                min_body_height: 457.0,
+                min_body_height: 465.0,
             },
             Self::RenameFolder => DialogSpec {
                 icon: Icon::FolderPen,
                 title: "Edit Folder",
                 subtitle: "Change this folder's name, color, or icon.",
                 width: 440.0,
-                min_body_height: 457.0,
+                min_body_height: 465.0,
             },
             Self::RenameNotebook => DialogSpec {
                 icon: Icon::Edit,
@@ -218,7 +218,7 @@ impl ActiveModal {
                 title: "Choose an Account",
                 subtitle: "Pick, create, or sign in to an account.",
                 width: 820.0,
-                min_body_height: 383.0,
+                min_body_height: 408.0,
             },
             Self::ConvertLocalAccount => DialogSpec {
                 icon: Icon::Sync,
@@ -267,7 +267,7 @@ impl ActiveModal {
                 title: "New Theme Preset",
                 subtitle: "Customize UI, toolbar, backgrounds, and canvas backdrop.",
                 width: 672.0,
-                min_body_height: 511.0,
+                min_body_height: 527.0,
             },
             Self::SaveSticker => DialogSpec {
                 icon: Icon::Sticker,

@@ -859,59 +859,23 @@ fn render_browser_header(ui: &mut egui::Ui, t: &Tokens) -> bool {
 
 fn render_browser_search_bar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let search_id = egui::Id::unique(SEARCH_INPUT_ID);
-    let has_focus = ui.ctx().memory(|m| m.has_focus(search_id));
-    let focus_t = crate::motion::hover_factor(ui.ctx(), search_id.with("focus_t"), has_focus);
-    let stroke = if focus_t > 0.01 {
-        Stroke::new(1.5, t.accent.gamma_multiply(focus_t))
-    } else {
-        Stroke::NONE
-    };
-    SquircleFrame::new()
-        .fill(t.segmented_track_bg())
-        .stroke(stroke)
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                paint_icon(ui.painter(), icon_rect, Icon::Search, t.text_muted);
-                let has_text = !app.view.font_browser_search.is_empty();
-                let edit_w = (ui.available_width() - if has_text { 22.0 } else { 2.0 }).max(40.0);
-                let resp = ui.add_sized(
-                    Vec2::new(edit_w, 20.0),
-                    egui::TextEdit::singleline(&mut app.view.font_browser_search)
-                        .id(search_id)
-                        .frame(egui::Frame::NONE)
-                        .hint_text("Search fonts..."),
-                );
-                if app.view.font_browser_focus_search {
-                    resp.request_focus();
-                    app.view.font_browser_focus_search = false;
-                }
-                crate::record_text_edit_snapshot(
-                    ui.ctx(),
-                    &resp,
-                    &app.view.font_browser_search,
-                    false,
-                    false,
-                );
-                if has_text {
-                    let (clr_rect, clr_resp) =
-                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                    paint_icon(
-                        ui.painter(),
-                        Rect::from_center_size(clr_rect.center(), Vec2::splat(12.0)),
-                        Icon::Close,
-                        t.text_muted,
-                    );
-                    if clr_resp.on_hover_text("Clear search").clicked() {
-                        app.view.font_browser_search.clear();
-                        crate::mark_text_edit_programmatically_mutated(ui.ctx());
-                        resp.request_focus();
-                    }
-                }
-            });
-        });
+    let out = crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::compact(
+            search_id,
+            ui.available_width(),
+            "Search fonts...",
+        )
+        .height(36.0)
+        .leading_icon(Some(Icon::Search))
+        .trailing(crate::form_input::FormInputTrailing::Clear("Clear search")),
+        &mut app.view.font_browser_search,
+        t,
+    );
+    if app.view.font_browser_focus_search {
+        out.response.request_focus();
+        app.view.font_browser_focus_search = false;
+    }
 }
 
 /// Renders the searchable, virtualized `Choose Font` browser popover.

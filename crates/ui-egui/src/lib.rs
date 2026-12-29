@@ -24,6 +24,7 @@ mod emoji_keycaps;
 pub mod export_modal;
 pub mod folder_modals;
 pub(crate) mod font_picker;
+pub(crate) mod form_input;
 pub(crate) mod gpu_ink;
 pub mod home;
 pub mod icons;
@@ -12950,8 +12951,6 @@ mod tests {
                 r_pts.clone(),
                 r_pts,
             )));
-        remote_doc.sync_active_to_pages();
-
         let mut patch = papercraft_engine::web_storage::WebStorageRemotePatch::default();
         patch
             .put_notebooks
@@ -15672,6 +15671,8 @@ mod tests {
             (modal::ActiveModal::Export, 0),
             (modal::ActiveModal::NewFolder, 0),
             (modal::ActiveModal::AccountSync, 0),
+            (modal::ActiveModal::AddAccount, 0),
+            (modal::ActiveModal::ConvertLocalAccount, 0),
             (modal::ActiveModal::KeyboardShortcuts, 0),
             (modal::ActiveModal::WelcomeBanner, 0),
             (modal::ActiveModal::InfiniteTheme, 0),

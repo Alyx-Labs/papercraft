@@ -1435,11 +1435,22 @@ fn draw_search_input_inner(
         crate::motion::lerp_color(rest_stroke, focus_stroke, focus_t),
     );
 
+    let hover_fill = crate::motion::lerp_color(t.field_bg, t.accent_soft, 0.24);
+    let fill = crate::motion::lerp_color(t.field_bg, hover_fill, hover_t);
     let p = ui.painter();
-    p.rect_filled(box_rect, CornerRadius::same(9), t.field_bg);
-    p.rect_stroke(box_rect, CornerRadius::same(9), stroke, StrokeKind::Inside);
+    p.rect_filled(
+        box_rect,
+        CornerRadius::same(crate::form_input::FORM_INPUT_RADIUS),
+        fill,
+    );
+    p.rect_stroke(
+        box_rect,
+        CornerRadius::same(crate::form_input::FORM_INPUT_RADIUS),
+        stroke,
+        StrokeKind::Inside,
+    );
 
-    let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+    let inner_rect = box_rect.shrink2(Vec2::new(11.0, 2.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner_rect)
@@ -1447,9 +1458,14 @@ fn draw_search_input_inner(
     );
     child.spacing_mut().item_spacing.x = 7.0;
 
-    let search_icon_dim = 17.0_f32;
+    let search_icon_dim = 16.0_f32;
+    let icon_fg = if has_focus {
+        t.accent_icon_fg()
+    } else {
+        t.icon_fg_muted
+    };
     let (icon_rect, _) = child.allocate_exact_size(Vec2::splat(search_icon_dim), Sense::hover());
-    paint_icon(child.painter(), icon_rect, Icon::Search, t.icon_fg_muted);
+    paint_icon(child.painter(), icon_rect, Icon::Search, icon_fg);
 
     let clear_slot_w = 18.0_f32;
     let text_w = (inner_rect.width() - search_icon_dim - clear_slot_w - 14.0).max(60.0);
@@ -1457,6 +1473,9 @@ fn draw_search_input_inner(
         egui::TextEdit::singleline(&mut app.view.library_search)
             .id(edit_id)
             .desired_width(text_w)
+            .font(egui::FontId::proportional(
+                crate::form_input::FORM_INPUT_FONT_SIZE,
+            ))
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .align(egui::Align2::LEFT_CENTER)

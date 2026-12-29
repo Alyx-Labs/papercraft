@@ -25,10 +25,7 @@ use crate::sync_worker::{
 };
 use crate::theme::Tokens;
 
-const INPUT_HEIGHT: f32 = crate::modal::ACTION_BUTTON_HEIGHT;
-const MODAL_INPUT_HEIGHT: f32 = 38.0;
 const CARD_RADIUS: f32 = 10.0;
-const CONTROL_RADIUS: f32 = 9.0;
 const SERVER_URL_PROBE_DEBOUNCE_S: f64 = 0.45;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1789,7 +1786,7 @@ fn render_selector_server_account_block(
                 ui,
                 drawer_id,
                 quick_open,
-                92.0,
+                108.0,
                 crate::motion::MICRO_DURATION_S,
                 |ui| {
                     render_quick_login_drawer(app, ui, entry, is_cached, "selector_quick_pw", t);
@@ -2890,22 +2887,21 @@ fn render_account_email_row(
         ui,
         ui.make_persistent_id("acct_change_email_drawer"),
         app.view.account.change_email_open,
-        156.0,
+        184.0,
         crate::motion::MICRO_DURATION_S,
         |ui| {
             ui.add_space(8.0);
             draw_field_label_row(ui, "New Email", FieldHint::Muted("Must be unique"), t);
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             let mut submit_email = false;
-            let email_resp = draw_text_input(
+            let email_resp = draw_modal_text_input(
                 ui,
-                InputFieldSpec {
-                    id_salt: "acct_change_email_new",
-                    width: ui.available_width(),
-                    hint: "Enter new email address...",
-                    border_color: None,
-                    trailing: InputTrailing::None,
-                },
+                "acct_change_email_new",
+                ui.available_width(),
+                "you@example.com",
+                Some(Icon::Inbox),
+                None,
+                InputTrailing::None,
                 &mut app.view.account.new_email_draft,
                 t,
             );
@@ -2913,14 +2909,14 @@ fn render_account_email_row(
                 submit_email = true;
             }
 
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             draw_field_label_row(
                 ui,
                 "Current Password",
                 FieldHint::Muted("Verify identity"),
                 t,
             );
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             let pw_resp = draw_password_input(
                 ui,
                 "acct_change_email_pw",
@@ -3922,7 +3918,7 @@ fn render_remembered_server_account_block(
                 ui,
                 ui.make_persistent_id(("rem_quick_login", &entry.server_url, &entry.user_id)),
                 quick_open && !confirming_forget,
-                if server_offline { 116.0 } else { 92.0 },
+                if server_offline { 132.0 } else { 108.0 },
                 crate::motion::MICRO_DURATION_S,
                 |ui| {
                     if server_offline {
@@ -4403,7 +4399,7 @@ fn render_local_profile_block_styled(
             ui,
             ui.make_persistent_id(("acct_local_delete_confirm", &profile.local_profile_id)),
             is_confirming_delete,
-            224.0,
+            244.0,
             crate::motion::MICRO_DURATION_S,
             |ui| {
                 ui.add_space(4.0);
@@ -5069,6 +5065,17 @@ impl From<InputTrailing> for OwnedInputTrailing {
     }
 }
 
+impl From<OwnedInputTrailing> for crate::form_input::FormInputTrailing {
+    fn from(value: OwnedInputTrailing) -> Self {
+        match value {
+            OwnedInputTrailing::None => Self::None,
+            OwnedInputTrailing::GreenCheck(tip) => Self::GreenCheck(tip),
+            OwnedInputTrailing::Checking(tip) => Self::Checking(tip),
+            OwnedInputTrailing::Icon(icon, color, tip) => Self::Icon(icon, color, tip),
+        }
+    }
+}
+
 struct InputFieldSpec<'a> {
     id_salt: &'a str,
     width: f32,
@@ -5087,168 +5094,10 @@ fn account_input_id(ui: &egui::Ui, id_salt: &str) -> egui::Id {
     egui::Id::unique(("papercraft_account_input", ui.layer_id().id, id_salt))
 }
 
-fn draw_input_shell_sized(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    width: f32,
-    height: f32,
-    border_override: Option<Color32>,
-    outlined_at_rest: bool,
-    t: &Tokens,
-) -> (Rect, egui::Id) {
-    let input_width = width.max(0.0).min(ui.available_width().max(0.0));
-    let (box_rect, _) = ui.allocate_exact_size(Vec2::new(input_width, height), Sense::hover());
-    let edit_id = account_input_id(ui, id_salt);
-    let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
-    let is_hovered = !has_focus && ui.is_enabled() && ui.rect_contains_pointer(box_rect);
-    let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);
-    let hover_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("hover_t"), is_hovered);
-    let rest_fill = if outlined_at_rest {
-        t.field_bg
-    } else {
-        t.segmented_track_bg()
-    };
-    let hover_fill = crate::motion::lerp_color(rest_fill, t.accent_soft, 0.24);
-    let fill = crate::motion::lerp_color(rest_fill, hover_fill, hover_t);
-    let stroke = if let Some(semantic) = border_override {
-        Stroke::new(
-            crate::motion::lerp_f32(1.2, 1.5, focus_t),
-            crate::motion::lerp_color(semantic, t.accent, focus_t),
-        )
-    } else if focus_t > 0.01 {
-        let base_border = if outlined_at_rest {
-            t.control_border()
-        } else {
-            Color32::TRANSPARENT
-        };
-        Stroke::new(
-            crate::motion::lerp_f32(1.0, 1.5, focus_t),
-            crate::motion::lerp_color(base_border, t.accent, focus_t),
-        )
-    } else if outlined_at_rest {
-        let hover_border = crate::motion::lerp_color(t.control_border(), t.text_muted, 0.30);
-        Stroke::new(
-            1.0,
-            crate::motion::lerp_color(t.control_border(), hover_border, hover_t),
-        )
-    } else {
-        Stroke::NONE
-    };
-    let p = ui.painter();
-    p.rect_filled(box_rect, CornerRadius::same(CONTROL_RADIUS as u8), fill);
-    if stroke.width > 0.01 && stroke.color != Color32::TRANSPARENT {
-        p.rect_stroke(
-            box_rect,
-            CornerRadius::same(CONTROL_RADIUS as u8),
-            stroke,
-            StrokeKind::Inside,
-        );
-    }
-    (box_rect, edit_id)
-}
-
 struct ManualInputOutcome {
     edit_id: egui::Id,
     outcome: InputBoxOutcome,
     paste_blocked: bool,
-}
-
-fn paint_input_trailing_owned(ui: &mut egui::Ui, trailing: OwnedInputTrailing, t: &Tokens) {
-    match trailing {
-        OwnedInputTrailing::None => {}
-        OwnedInputTrailing::GreenCheck(tip) => {
-            let (ir, icon_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            paint_green_check_badge(ui.painter(), ir, t);
-            let _ = icon_resp.on_hover_text(tip);
-        }
-        OwnedInputTrailing::Checking(tip) => {
-            let resp = ui.add(egui::Spinner::new().size(14.0).color(t.accent_icon_fg()));
-            let _ = resp.on_hover_text(tip);
-        }
-        OwnedInputTrailing::Icon(icon, color, tip) => {
-            let (ir, icon_resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-            paint_icon(ui.painter(), ir, icon, color);
-            let _ = icon_resp.on_hover_text(tip);
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClipboardEventAction {
-    Keep,
-    Drop,
-    BlockPaste,
-}
-
-fn classify_clipboard_event(
-    event: &egui::Event,
-    has_focus: bool,
-    pointer_inside: bool,
-    box_rect: Rect,
-    target_accesskit_id: egui::accesskit::NodeId,
-) -> ClipboardEventAction {
-    match event {
-        egui::Event::Paste(_) if has_focus || pointer_inside => ClipboardEventAction::BlockPaste,
-        egui::Event::MiddleClickPaste { pos, .. } if has_focus || box_rect.contains(*pos) => {
-            ClipboardEventAction::BlockPaste
-        }
-        egui::Event::Copy | egui::Event::Cut if has_focus => ClipboardEventAction::Drop,
-        egui::Event::AccessKitActionRequest(req)
-            if req.target_node == target_accesskit_id
-                && matches!(
-                    req.action,
-                    egui::accesskit::Action::ReplaceSelectedText
-                        | egui::accesskit::Action::SetValue
-                ) =>
-        {
-            ClipboardEventAction::BlockPaste
-        }
-        egui::Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } if has_focus => {
-            let cmd = modifiers.command || modifiers.ctrl;
-            if (cmd && *key == egui::Key::V) || (modifiers.shift && *key == egui::Key::Insert) {
-                ClipboardEventAction::BlockPaste
-            } else if cmd && matches!(*key, egui::Key::C | egui::Key::X | egui::Key::Insert) {
-                ClipboardEventAction::Drop
-            } else {
-                ClipboardEventAction::Keep
-            }
-        }
-        _ => ClipboardEventAction::Keep,
-    }
-}
-
-fn suppress_clipboard_events(ui: &egui::Ui, edit_id: egui::Id, box_rect: Rect) -> bool {
-    let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
-    let pointer_inside = ui.rect_contains_pointer(box_rect);
-    if !has_focus && !pointer_inside {
-        return false;
-    }
-    let target_accesskit_id = edit_id.accesskit_id();
-    let mut paste_blocked = false;
-    ui.ctx().input_mut(|i| {
-        i.events.retain(|event| {
-            match classify_clipboard_event(
-                event,
-                has_focus,
-                pointer_inside,
-                box_rect,
-                target_accesskit_id,
-            ) {
-                ClipboardEventAction::Keep => true,
-                ClipboardEventAction::Drop => false,
-                ClipboardEventAction::BlockPaste => {
-                    paste_blocked = true;
-                    false
-                }
-            }
-        });
-    });
-    paste_blocked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5256,79 +5105,33 @@ fn draw_text_input_owned(
     ui: &mut egui::Ui,
     id_salt: &str,
     width: f32,
-    height: f32,
     hint: &str,
     leading_icon: Option<Icon>,
     border_override: Option<Color32>,
-    outlined_at_rest: bool,
     trailing: OwnedInputTrailing,
     value: &mut String,
     allow_clipboard: bool,
     t: &Tokens,
 ) -> ManualInputOutcome {
-    let (box_rect, edit_id) = draw_input_shell_sized(
+    let edit_id = account_input_id(ui, id_salt);
+    let out = crate::form_input::draw_text_input(
         ui,
-        id_salt,
-        width,
-        height,
-        border_override,
-        outlined_at_rest,
+        crate::form_input::FormInputSpec::standard(edit_id, width, hint)
+            .leading_icon(leading_icon)
+            .border_override(border_override)
+            .trailing(trailing.into())
+            .allow_clipboard(allow_clipboard),
+        value,
         t,
     );
-    let paste_blocked = if allow_clipboard {
-        false
-    } else {
-        suppress_clipboard_events(ui, edit_id, box_rect)
-    };
-    let inner_rect = box_rect.shrink2(Vec2::new(11.0, 2.0));
-    let leading_w = if leading_icon.is_some() { 22.0 } else { 0.0 };
-    let has_trailing = !matches!(trailing, OwnedInputTrailing::None);
-    let trailing_w = if has_trailing { 22.0 } else { 0.0 };
-    let text_w = (inner_rect.width() - leading_w - trailing_w).max(40.0);
-
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 6.0;
-    child.set_width(inner_rect.width());
-
-    if let Some(icon) = leading_icon {
-        let has_focus = child.ctx().memory(|m| m.has_focus(edit_id));
-        let icon_color = if has_focus {
-            t.accent_icon_fg()
-        } else {
-            t.icon_fg_muted
-        };
-        let (ir, _) = child.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(child.painter(), ir, icon, icon_color);
-    }
-
-    let resp = child.add_sized(
-        Vec2::new(text_w, inner_rect.height()),
-        egui::TextEdit::singleline(value)
-            .id(edit_id)
-            .desired_width(text_w)
-            .font(egui::FontId::proportional(12.5))
-            .margin(egui::Margin::ZERO)
-            .align(egui::Align2::LEFT_CENTER)
-            .frame(egui::Frame::NONE)
-            .hint_text(hint),
-    );
-    crate::record_text_edit_snapshot(child.ctx(), &resp, value, false, false);
-    let lost_focus = resp.lost_focus();
-    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
-    paint_input_trailing_owned(&mut child, trailing, t);
-
     ManualInputOutcome {
         edit_id,
         outcome: InputBoxOutcome {
-            changed: resp.changed(),
-            enter_pressed,
-            lost_focus,
+            changed: out.changed,
+            enter_pressed: out.enter_pressed,
+            lost_focus: out.lost_focus,
         },
-        paste_blocked,
+        paste_blocked: out.paste_blocked,
     }
 }
 
@@ -5343,11 +5146,9 @@ fn draw_text_input_inner(
         ui,
         spec.id_salt,
         spec.width,
-        INPUT_HEIGHT,
         spec.hint,
         None,
         spec.border_color,
-        false,
         spec.trailing.into(),
         value,
         allow_clipboard,
@@ -5371,11 +5172,9 @@ fn draw_modal_text_input(
         ui,
         id_salt,
         width,
-        MODAL_INPUT_HEIGHT,
         hint,
         leading_icon,
         border_override,
-        true,
         trailing.into(),
         value,
         true,
@@ -5403,105 +5202,6 @@ fn draw_manual_confirm_input(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_password_input_styled(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    width: f32,
-    height: f32,
-    hint: &str,
-    leading_icon: Option<Icon>,
-    border_override: Option<Color32>,
-    outlined_at_rest: bool,
-    password: &mut String,
-    show_password: &mut bool,
-    t: &Tokens,
-) -> InputBoxOutcome {
-    let (box_rect, edit_id) = draw_input_shell_sized(
-        ui,
-        id_salt,
-        width,
-        height,
-        border_override,
-        outlined_at_rest,
-        t,
-    );
-    let inner_rect = box_rect.shrink2(Vec2::new(11.0, 2.0));
-    let leading_w = if leading_icon.is_some() { 22.0 } else { 0.0 };
-    let toggle_w = 24.0_f32;
-    let text_w = (inner_rect.width() - leading_w - toggle_w - 4.0).max(40.0);
-
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 5.0;
-    child.set_width(inner_rect.width());
-
-    if let Some(icon) = leading_icon {
-        let has_focus = child.ctx().memory(|m| m.has_focus(edit_id));
-        let icon_color = if has_focus {
-            t.accent_icon_fg()
-        } else {
-            t.icon_fg_muted
-        };
-        let (ir, _) = child.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(child.painter(), ir, icon, icon_color);
-    }
-
-    let resp = child.add_sized(
-        Vec2::new(text_w, inner_rect.height()),
-        egui::TextEdit::singleline(password)
-            .id(edit_id)
-            .password(!*show_password)
-            .desired_width(text_w)
-            .font(egui::FontId::proportional(12.5))
-            .margin(egui::Margin::ZERO)
-            .align(egui::Align2::LEFT_CENTER)
-            .frame(egui::Frame::NONE)
-            .hint_text(hint),
-    );
-    crate::record_text_edit_snapshot(child.ctx(), &resp, password, false, true);
-    let lost_focus = resp.lost_focus();
-    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
-
-    let (btn_rect, btn_resp) = child.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    if child.is_rect_visible(btn_rect) {
-        let hover_t =
-            crate::motion::hover_factor(child.ctx(), btn_resp.id.with("hov"), btn_resp.hovered());
-        let bg = crate::motion::lerp_color(Color32::TRANSPARENT, t.toolbar_bg, hover_t);
-        let fg = crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t);
-        child
-            .painter()
-            .rect_filled(btn_rect, CornerRadius::same(5), bg);
-        let icon = if *show_password {
-            Icon::EyeOff
-        } else {
-            Icon::Eye
-        };
-        paint_icon(child.painter(), btn_rect.shrink(3.5), icon, fg);
-    }
-    let tip = if *show_password {
-        "Hide password"
-    } else {
-        "Show password"
-    };
-    if btn_resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
-        .clicked()
-    {
-        *show_password = !*show_password;
-    }
-
-    InputBoxOutcome {
-        changed: resp.changed(),
-        enter_pressed,
-        lost_focus,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn draw_modal_password_input(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -5512,19 +5212,19 @@ fn draw_modal_password_input(
     show_password: &mut bool,
     t: &Tokens,
 ) -> InputBoxOutcome {
-    draw_password_input_styled(
+    let edit_id = account_input_id(ui, id_salt);
+    let out = crate::form_input::draw_password_input(
         ui,
-        id_salt,
-        width,
-        MODAL_INPUT_HEIGHT,
-        hint,
-        leading_icon,
-        None,
-        true,
+        crate::form_input::FormInputSpec::standard(edit_id, width, hint).leading_icon(leading_icon),
         password,
         show_password,
         t,
-    )
+    );
+    InputBoxOutcome {
+        changed: out.changed,
+        enter_pressed: out.enter_pressed,
+        lost_focus: out.lost_focus,
+    }
 }
 
 fn draw_password_input(
@@ -5535,15 +5235,12 @@ fn draw_password_input(
     show_password: &mut bool,
     t: &Tokens,
 ) -> InputBoxOutcome {
-    draw_password_input_styled(
+    draw_modal_password_input(
         ui,
         id_salt,
         width,
-        INPUT_HEIGHT,
         "Minimum 8 characters",
-        None,
-        None,
-        false,
+        Some(Icon::Lock),
         password,
         show_password,
         t,
@@ -5741,11 +5438,9 @@ fn render_auto_verified_server_url_field(
         ui,
         id_salt,
         width,
-        MODAL_INPUT_HEIGHT,
         "https://sync.yourdomain.com",
         Some(Icon::Globe),
         border_override,
-        true,
         trailing,
         &mut app.view.account.server_url,
         true,
@@ -6207,7 +5902,7 @@ pub(crate) fn urls_match(a: &str, b: &str) -> bool {
 }
 
 pub(crate) const UNIFIED_ACCOUNT_MODAL_WIDTH: f32 = 780.0;
-pub(crate) const UNIFIED_ACCOUNT_MODAL_HEIGHT: f32 = 592.0;
+pub(crate) const UNIFIED_ACCOUNT_MODAL_HEIGHT: f32 = 612.0;
 const UNIFIED_LEFT_RAIL_W: f32 = 248.0;
 const UNIFIED_HEADER_H: f32 = 72.0;
 const UNIFIED_FOOTER_H: f32 = 60.0;
@@ -6926,14 +6621,15 @@ fn draw_unified_compact_layout(
     t: &Tokens,
 ) -> UnifiedModalOutcome {
     let (full_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, inner_h), Sense::hover());
-    let top_h = 98.0_f32.min(inner_h * 0.28).max(84.0);
+    let top_h = 94.0_f32.min(inner_h * 0.36).max(88.0);
     let top_rect = Rect::from_min_size(full_rect.min, Vec2::new(inner_w, top_h));
     let mut top_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(top_rect.shrink2(Vec2::new(14.0, 14.0)))
+            .max_rect(top_rect.shrink2(Vec2::new(14.0, 10.0)))
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    top_ui.spacing_mut().item_spacing.y = 8.0;
+    top_ui.set_clip_rect(top_rect.intersect(ui.clip_rect()));
+    top_ui.spacing_mut().item_spacing.y = 6.0;
 
     let mut close_clicked = false;
     let mut close_btn_rect = Rect::NOTHING;
@@ -6958,7 +6654,10 @@ fn draw_unified_compact_layout(
         });
     });
 
-    match app.view.account.modal_mode {
+    let busy = app.view.account.auth_busy
+        || app.view.account.password_reset.busy
+        || app.view.account.convert_busy;
+    top_ui.add_enabled_ui(!busy, |top_ui| match app.view.account.modal_mode {
         AccountModalMode::Add => {
             let opts = [
                 SwitchOption::new(
@@ -6977,7 +6676,7 @@ fn draw_unified_compact_layout(
             let active_idx =
                 usize::from(app.view.account.add_account_mode == AddAccountMode::Local);
             let (clicked, _) = segmented_switch(
-                &mut top_ui,
+                top_ui,
                 "unified_compact_add_switch",
                 &opts,
                 Some(active_idx),
@@ -7024,7 +6723,7 @@ fn draw_unified_compact_layout(
             ];
             let active_idx = app.view.account.edit_server_section.flow_order().max(0) as usize;
             let (clicked, _) = segmented_switch(
-                &mut top_ui,
+                top_ui,
                 "unified_compact_edit_srv_switch",
                 &opts,
                 Some(active_idx),
@@ -7058,7 +6757,7 @@ fn draw_unified_compact_layout(
             ];
             let active_idx = app.view.account.edit_local_section.flow_order().max(0) as usize;
             let (clicked, _) = segmented_switch(
-                &mut top_ui,
+                top_ui,
                 "unified_compact_edit_local_switch",
                 &opts,
                 Some(active_idx),
@@ -7082,7 +6781,7 @@ fn draw_unified_compact_layout(
                 }
             }
         }
-    }
+    });
 
     ui.painter().hline(
         full_rect.x_range(),
@@ -8200,7 +7899,9 @@ fn render_unified_edit_security_footer(
 
 fn render_unified_edit_sync_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let mut should_close = false;
-    let show_close = ui.available_width() >= 370.0;
+    let footer_w = ui.available_width();
+    let show_close = footer_w >= 370.0;
+    let compact_save_lbl = footer_w < 330.0;
     let active_acct = app.session.active_account_session().cloned();
     if danger_action_button(ui, "Sign Out", true, t).clicked() {
         complete_sign_out(app, ui.ctx());
@@ -8233,7 +7934,12 @@ fn render_unified_edit_sync_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if url_differs && url_valid {
-            if primary_action_button(ui, "Save Server URL", true, t).clicked() {
+            let save_lbl = if compact_save_lbl {
+                "Save URL"
+            } else {
+                "Save Server URL"
+            };
+            if primary_action_button(ui, save_lbl, true, t).clicked() {
                 save_server_url_preference(app);
             }
         } else {

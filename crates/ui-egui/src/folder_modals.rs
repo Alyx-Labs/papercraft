@@ -182,23 +182,26 @@ fn section_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tokens) {
 }
 
 /// Name input that grabs keyboard focus when the dialog opens. Returns `true` on Enter.
-fn draw_name_field(ui: &mut egui::Ui, name: &mut String, focus_pending: &mut bool) -> bool {
+fn draw_name_field(
+    ui: &mut egui::Ui,
+    name: &mut String,
+    focus_pending: &mut bool,
+    t: &Tokens,
+) -> bool {
     let id = ui.make_persistent_id("papercraft_folder_dialog_name");
-    let resp = ui.add_sized(
-        [ui.available_width(), 32.0],
-        egui::TextEdit::singleline(name)
-            .id(id)
-            .hint_text("Folder name...")
-            .char_limit(crate::library_folders::MAX_FOLDER_NAME_CHARS)
-            .margin(Margin::symmetric(8, 2))
-            .align(egui::Align2::LEFT_CENTER),
+    let out = crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::standard(id, ui.available_width(), "Folder name...")
+            .leading_icon(Some(Icon::Folder))
+            .char_limit(crate::library_folders::MAX_FOLDER_NAME_CHARS),
+        name,
+        t,
     );
     if *focus_pending {
-        resp.request_focus();
+        out.response.request_focus();
         *focus_pending = false;
     }
-    crate::record_text_edit_snapshot(ui.ctx(), &resp, name, false, false);
-    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    out.enter_pressed
 }
 
 fn draw_folder_color_section(
@@ -653,41 +656,42 @@ fn draw_color_hex_row(
     let [r, g, b, _] = current.to_rgba8();
     let draw_hex_field =
         |ui: &mut egui::Ui, draft: &mut FolderColorDraftState, selected: &mut Option<Color>| {
-            let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
+            let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::hover());
             ui.painter()
-                .rect_filled(swatch_rect, 5.0, to_color32(current));
+                .rect_filled(swatch_rect, 6.0, to_color32(current));
             ui.painter().rect_stroke(
                 swatch_rect,
-                5.0,
+                6.0,
                 Stroke::new(1.0, t.border),
                 StrokeKind::Inside,
             );
             crate::theme::studio_row_label(
                 ui,
-                RichText::new("Hex").size(11.5).color(t.text_muted),
-                28.0,
+                RichText::new("Hex").size(12.0).color(t.text_muted),
+                crate::form_input::HEX_INPUT_HEIGHT,
             );
-            let hex_resp = ui.add_sized(
-                [78.0, 26.0],
-                egui::TextEdit::singleline(&mut draft.hex_draft)
-                    .id(egui::Id::unique((
-                        "papercraft_folder_color_hex",
-                        target_noun,
-                    )))
-                    .desired_width(74.0)
-                    .char_limit(7)
-                    .font(egui::TextStyle::Monospace)
-                    .margin(Margin::symmetric(6, 2))
-                    .align(egui::Align2::LEFT_CENTER),
+            let hex_out = crate::form_input::draw_text_input(
+                ui,
+                crate::form_input::FormInputSpec::compact(
+                    egui::Id::unique(("papercraft_folder_color_hex", target_noun)),
+                    92.0,
+                    "#000000",
+                )
+                .height(crate::form_input::HEX_INPUT_HEIGHT)
+                .monospace(true)
+                .font_size(crate::form_input::MONO_INPUT_FONT_SIZE)
+                .char_limit(7),
+                &mut draft.hex_draft,
+                t,
             );
-            crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
-            if hex_resp.changed()
+            if hex_out.changed
                 && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
             {
                 let opaque = parsed.with_alpha(1.0);
                 draft.hsv = opaque.to_hsv();
                 *selected = Some(opaque);
             }
+            let hex_resp = hex_out.response;
             if hex_resp.lost_focus() {
                 draft.hex_draft = draft.current_color().to_hex();
             }
@@ -699,7 +703,7 @@ fn draw_color_hex_row(
                 .size(10.5)
                 .monospace()
                 .color(t.text_muted),
-            28.0,
+            crate::form_input::HEX_INPUT_HEIGHT,
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if compact_icon_button(ui, Icon::Check, Some("Done"), false, true, t)
@@ -715,19 +719,19 @@ fn draw_color_hex_row(
 
     if ui.available_width() < 310.0 {
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
+            ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
             ui.spacing_mut().item_spacing.x = 8.0;
             draw_hex_field(ui, draft, selected);
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
+            ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
             ui.spacing_mut().item_spacing.x = 8.0;
             draw_rgb_and_done(ui, draft);
         });
     } else {
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
+            ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
             ui.spacing_mut().item_spacing.x = 8.0;
             draw_hex_field(ui, draft, selected);
             draw_rgb_and_done(ui, draft);
@@ -792,6 +796,7 @@ pub(crate) fn render_new_folder_body(
         ui,
         &mut app.view.folder_dialog_name,
         &mut app.view.folder_dialog_focus_pending,
+        t,
     );
     let result = new_folder_validation(app);
     draw_validation(
@@ -936,6 +941,7 @@ pub(crate) fn render_rename_folder_body(
         ui,
         &mut app.view.folder_dialog_name,
         &mut app.view.folder_dialog_focus_pending,
+        t,
     );
     let result = rename_validation(app);
     draw_validation(
@@ -1051,30 +1057,27 @@ pub(crate) fn render_rename_notebook_body(
         t,
     );
     let id = ui.make_persistent_id("papercraft_rename_notebook_input");
-    let resp = ui
+    let out = ui
         .add_enabled_ui(!read_only, |ui| {
-            ui.add_sized(
-                [ui.available_width(), 32.0],
-                egui::TextEdit::singleline(&mut app.view.rename_notebook_draft)
-                    .id(id)
-                    .hint_text("Notebook title...")
-                    .char_limit(80)
-                    .margin(Margin::symmetric(8, 2))
-                    .align(egui::Align2::LEFT_CENTER),
+            crate::form_input::draw_text_input(
+                ui,
+                crate::form_input::FormInputSpec::standard(
+                    id,
+                    ui.available_width(),
+                    "Notebook title...",
+                )
+                .leading_icon(Some(Icon::Notebook))
+                .char_limit(80),
+                &mut app.view.rename_notebook_draft,
+                t,
             )
         })
         .inner;
     if app.view.rename_notebook_focus_pending && !read_only {
-        resp.request_focus();
+        out.response.request_focus();
         app.view.rename_notebook_focus_pending = false;
     }
-    crate::record_text_edit_snapshot(
-        ui.ctx(),
-        &resp,
-        &app.view.rename_notebook_draft,
-        false,
-        false,
-    );
+    let resp = out.response;
     let trimmed = app.view.rename_notebook_draft.trim();
     if read_only {
         ui.add_space(4.0);
@@ -1691,10 +1694,12 @@ mod tests {
                 },
                 |ui| {
                     app.install_rich_fonts_if_needed(ui.ctx());
+                    let t = Tokens::for_theme(app.session.prefs.theme);
                     let _ = draw_name_field(
                         ui,
                         &mut app.view.folder_dialog_name,
                         &mut app.view.folder_dialog_focus_pending,
+                        &t,
                     );
                 },
             );

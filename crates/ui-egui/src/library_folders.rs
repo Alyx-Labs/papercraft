@@ -5293,17 +5293,19 @@ pub(crate) fn draw_inline_new_folder(
         (avail_w - 126.0).clamp(120.0, 220.0)
     };
     let draw_edit = |ui: &mut egui::Ui, w: f32, new_name: &mut String| {
-        let edit = ui.add_sized(
-            [w, 28.0],
-            egui::TextEdit::singleline(new_name)
-                .id(egui::Id::unique("papercraft_inline_new_folder_input"))
-                .hint_text(hint)
-                .char_limit(MAX_FOLDER_NAME_CHARS)
-                .margin(egui::Margin::symmetric(8, 2))
-                .align(egui::Align2::LEFT_CENTER),
-        );
-        crate::record_text_edit_snapshot(ui.ctx(), &edit, new_name, false, false);
-        edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        crate::form_input::draw_text_input(
+            ui,
+            crate::form_input::FormInputSpec::compact(
+                egui::Id::unique("papercraft_inline_new_folder_input"),
+                w,
+                &hint,
+            )
+            .leading_icon(Some(Icon::FolderPlus))
+            .char_limit(MAX_FOLDER_NAME_CHARS),
+            new_name,
+            t,
+        )
+        .enter_pressed
     };
     let add_btn_id = ui.make_persistent_id("inline_new_folder_add_btn");
     let draw_action_btns = |ui: &mut egui::Ui,

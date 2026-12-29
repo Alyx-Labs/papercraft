@@ -717,6 +717,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                     name_input_id,
                     left_w,
                     &mut app.view.infinite_preset_editor,
+                    t,
                 ) {
                     should_submit = true;
                 }
@@ -734,7 +735,13 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         ui.label(RichText::new("Preset name").size(12.5).color(t.text));
         ui.add_space(4.0);
         let w = ui.available_width().max(120.0);
-        if draw_name_input(ui, name_input_id, w, &mut app.view.infinite_preset_editor) {
+        if draw_name_input(
+            ui,
+            name_input_id,
+            w,
+            &mut app.view.infinite_preset_editor,
+            t,
+        ) {
             should_submit = true;
         }
         ui.add_space(8.0);
@@ -1076,39 +1083,32 @@ fn render_toolbar_color_tab(
             draft.toolbar_hsv[2],
             1.0,
         );
-        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
         ui.painter()
-            .rect_filled(swatch_rect, CornerRadius::same(5), to_color32(swatch_now));
+            .rect_filled(swatch_rect, CornerRadius::same(6), to_color32(swatch_now));
         ui.painter().rect_stroke(
             swatch_rect,
-            CornerRadius::same(5),
+            CornerRadius::same(6),
             Stroke::new(1.0, t.border),
             StrokeKind::Inside,
         );
 
         crate::theme::studio_row_label(
             ui,
-            RichText::new("Hex").size(11.5).color(t.text_muted),
+            RichText::new("Hex").size(12.0).color(t.text_muted),
             26.0,
         );
-        let hex_resp = ui.add_sized(
-            [86.0, 26.0],
-            egui::TextEdit::singleline(&mut draft.toolbar_hex_draft)
-                .id(tb_hex_id)
-                .desired_width(82.0)
-                .char_limit(7)
-                .font(egui::TextStyle::Monospace)
-                .margin(Margin::symmetric(7, 3))
-                .align(egui::Align2::LEFT_CENTER),
+        let hex_out = crate::form_input::draw_text_input(
+            ui,
+            crate::form_input::FormInputSpec::compact(tb_hex_id, 94.0, "#000000")
+                .height(crate::form_input::HEX_INPUT_HEIGHT)
+                .monospace(true)
+                .font_size(crate::form_input::MONO_INPUT_FONT_SIZE)
+                .char_limit(7),
+            &mut draft.toolbar_hex_draft,
+            t,
         );
-        crate::record_text_edit_snapshot(
-            ui.ctx(),
-            &hex_resp,
-            &draft.toolbar_hex_draft,
-            false,
-            false,
-        );
-        if hex_resp.changed()
+        if hex_out.changed
             && let Some(parsed) = Color::from_hex(draft.toolbar_hex_draft.trim())
         {
             let opaque = parsed.with_alpha(1.0);
@@ -1119,6 +1119,7 @@ fn render_toolbar_color_tab(
             draft.toolbar_color_edited = true;
             changed = true;
         }
+        let hex_resp = hex_out.response;
         if hex_resp.lost_focus() {
             draft.toolbar_hex_draft = Color::from_hsv(
                 draft.toolbar_hsv[0],
@@ -1412,26 +1413,24 @@ fn draw_name_input(
     id: egui::Id,
     width: f32,
     draft: &mut InfinitePresetEditorDraft,
+    t: &Tokens,
 ) -> bool {
-    let resp = ui.add_sized(
-        [width, 30.0],
-        egui::TextEdit::singleline(&mut draft.name)
-            .id(id)
-            .desired_width(width)
-            .char_limit(MAX_INFINITE_PRESET_NAME_LEN)
-            .hint_text("e.g. Indigo Dusk")
-            .margin(Margin::symmetric(8, 5))
-            .align(egui::Align2::LEFT_CENTER),
+    let out = crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::standard(id, width, "e.g. Indigo Dusk")
+            .leading_icon(Some(Icon::Palette))
+            .char_limit(MAX_INFINITE_PRESET_NAME_LEN),
+        &mut draft.name,
+        t,
     );
     if draft.focus_name_pending {
-        resp.request_focus();
+        out.response.request_focus();
         draft.focus_name_pending = false;
     }
-    crate::record_text_edit_snapshot(ui.ctx(), &resp, &draft.name, false, false);
-    if resp.changed() {
+    if out.changed {
         draft.error_message = None;
     }
-    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    out.enter_pressed
 }
 
 fn draw_base_mode_switch(ui: &mut egui::Ui, base_theme: &mut UiTheme, t: &Tokens) -> bool {
@@ -1745,36 +1744,35 @@ fn draw_sv_hue_hex_picker(
 
     ui.add_space(7.0);
     ui.horizontal(|ui| {
-        ui.set_height(26.0);
+        ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
         ui.spacing_mut().item_spacing.x = 7.0;
         let swatch_now = Color::from_hsv(hsv[0], hsv[1], hsv[2], 1.0);
-        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
         ui.painter()
-            .rect_filled(swatch_rect, CornerRadius::same(5), to_color32(swatch_now));
+            .rect_filled(swatch_rect, CornerRadius::same(6), to_color32(swatch_now));
         ui.painter().rect_stroke(
             swatch_rect,
-            CornerRadius::same(5),
+            CornerRadius::same(6),
             Stroke::new(1.0, t.border),
             StrokeKind::Inside,
         );
 
         crate::theme::studio_row_label(
             ui,
-            RichText::new("Hex").size(11.5).color(t.text_muted),
+            RichText::new("Hex").size(12.0).color(t.text_muted),
             26.0,
         );
-        let hex_resp = ui.add_sized(
-            [86.0, 26.0],
-            egui::TextEdit::singleline(hex_draft)
-                .id(hex_input_id)
-                .desired_width(82.0)
-                .char_limit(7)
-                .font(egui::TextStyle::Monospace)
-                .margin(Margin::symmetric(7, 3))
-                .align(egui::Align2::LEFT_CENTER),
+        let hex_out = crate::form_input::draw_text_input(
+            ui,
+            crate::form_input::FormInputSpec::compact(hex_input_id, 94.0, "#000000")
+                .height(crate::form_input::HEX_INPUT_HEIGHT)
+                .monospace(true)
+                .font_size(crate::form_input::MONO_INPUT_FONT_SIZE)
+                .char_limit(7),
+            hex_draft,
+            t,
         );
-        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, hex_draft, false, false);
-        if hex_resp.changed()
+        if hex_out.changed
             && let Some(parsed) = Color::from_hex(hex_draft.trim())
         {
             let opaque = parsed.with_alpha(1.0);
@@ -1783,7 +1781,7 @@ fn draw_sv_hue_hex_picker(
             *synced_rgb = [r, g, b];
             picked_out = Some(opaque);
         }
-        if hex_resp.lost_focus() {
+        if hex_out.lost_focus {
             *hex_draft = Color::from_hsv(hsv[0], hsv[1], hsv[2], 1.0).to_hex();
         }
     });

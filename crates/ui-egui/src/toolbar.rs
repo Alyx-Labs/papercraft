@@ -6443,24 +6443,21 @@ fn push_inline_link_editor_bar<'a>(
         let on_action_slot = std::rc::Rc::new(std::cell::Cell::new(Some(on_action)));
         let on_action_input = on_action_slot.clone();
         let row_input_w = max_content_w.max(96.0);
-        flow.push(row_input_w, move |app, ui, _t| {
-            let edit_resp = ui.add_sized(
-                Vec2::new(row_input_w, CONTEXT_TRAY_ROW_HEIGHT),
-                egui::TextEdit::singleline(&mut app.view.text_link_input)
-                    .id(egui::Id::unique("papercraft_text_dock_link_url_input"))
-                    .margin(egui::Margin::symmetric(8, 2))
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text("Enter URL..."),
+        flow.push(row_input_w, move |app, ui, t| {
+            let edit_out = crate::form_input::draw_text_input(
+                ui,
+                crate::form_input::FormInputSpec::compact(
+                    egui::Id::unique("papercraft_text_dock_link_url_input"),
+                    row_input_w,
+                    "Enter URL...",
+                )
+                .height(CONTEXT_TRAY_ROW_HEIGHT)
+                .font_size(12.5)
+                .leading_icon(Some(Icon::Link)),
+                &mut app.view.text_link_input,
+                t,
             );
-            crate::record_text_edit_snapshot(
-                ui.ctx(),
-                &edit_resp,
-                &app.view.text_link_input,
-                false,
-                false,
-            );
-            if edit_resp.lost_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            if edit_out.enter_pressed
                 && let Some(url) = sanitize_link_url(&app.view.text_link_input)
                 && let Some(cb) = on_action_input.take()
             {
@@ -6537,24 +6534,21 @@ fn draw_inline_link_editor_bar(
         |ui| {
             ui.spacing_mut().interact_size.y = CONTEXT_TRAY_ROW_HEIGHT;
             ui.spacing_mut().item_spacing.x = 4.0;
-            let edit_resp = ui.add_sized(
-                Vec2::new(input_w, CONTEXT_TRAY_ROW_HEIGHT),
-                egui::TextEdit::singleline(&mut app.view.text_link_input)
-                    .id(egui::Id::unique("papercraft_text_dock_link_url_input"))
-                    .margin(egui::Margin::symmetric(8, 2))
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text("Enter URL..."),
-            );
-            crate::record_text_edit_snapshot(
-                ui.ctx(),
-                &edit_resp,
-                &app.view.text_link_input,
-                false,
-                false,
+            let edit_out = crate::form_input::draw_text_input(
+                ui,
+                crate::form_input::FormInputSpec::compact(
+                    egui::Id::unique("papercraft_text_dock_link_url_input"),
+                    input_w,
+                    "Enter URL...",
+                )
+                .height(CONTEXT_TRAY_ROW_HEIGHT)
+                .font_size(12.5)
+                .leading_icon(Some(Icon::Link)),
+                &mut app.view.text_link_input,
+                t,
             );
             let normalized = sanitize_link_url(&app.view.text_link_input);
-            let enter_apply =
-                edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter_apply = edit_out.enter_pressed;
             let apply_clicked = tray_icon_button(
                 ui,
                 Icon::Check,
@@ -11759,73 +11753,19 @@ fn draw_sticker_search_input(
     width: f32,
     t: &Tokens,
 ) -> egui::Response {
-    let height = 28.0_f32;
-    let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let edit_id = egui::Id::unique("papercraft_sticker_search_input");
-    let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
-    let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus"), has_focus);
-    let hover_t = crate::motion::hover_factor(
-        ui.ctx(),
-        edit_id.with("hov"),
-        box_resp.hovered() && !has_focus,
-    );
-    let rest_fill = t.segmented_track_bg();
-    let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, hover_t * 0.28);
-    let stroke = if focus_t > 0.01 {
-        Stroke::new(1.4, t.accent.gamma_multiply(focus_t))
-    } else {
-        Stroke::NONE
-    };
-    if ui.is_rect_visible(box_rect) {
-        let p = ui.painter();
-        crate::squircle::paint_squircle(p, box_rect, 12.0, fill, stroke);
-    }
-    let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 6.0;
-    let icon_dim = 14.0_f32;
-    let (icon_rect, _) = child.allocate_exact_size(Vec2::splat(icon_dim), Sense::hover());
-    paint_icon(child.painter(), icon_rect, Icon::Search, t.icon_fg_muted);
-
-    let clear_reserve = if query.is_empty() { 0.0 } else { 18.0 };
-    let text_w = (inner_rect.width() - icon_dim - clear_reserve - 8.0).max(36.0);
-    let edit_resp = child.add(
-        egui::TextEdit::singleline(query)
-            .id(edit_id)
-            .desired_width(text_w)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .align(egui::Align2::LEFT_CENTER)
-            .hint_text("Search..."),
-    );
-    crate::record_text_edit_snapshot(child.ctx(), &edit_resp, query, false, false);
-    if !query.is_empty() {
-        let (clear_rect, clear_resp) = child.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-        let clear_hov = crate::motion::hover_factor(
-            child.ctx(),
-            clear_resp.id.with("hov"),
-            clear_resp.hovered(),
-        );
-        paint_icon(
-            child.painter(),
-            clear_rect,
-            Icon::Close,
-            crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, clear_hov),
-        );
-        if clear_resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Clear search")
-            .clicked()
-        {
-            query.clear();
-            crate::mark_text_edit_programmatically_mutated(child.ctx());
-        }
-    }
-    edit_resp
+    crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::compact(
+            egui::Id::unique("papercraft_sticker_search_input"),
+            width,
+            "Search...",
+        )
+        .leading_icon(Some(Icon::Search))
+        .trailing(crate::form_input::FormInputTrailing::Clear("Clear search")),
+        query,
+        t,
+    )
+    .response
 }
 
 fn draw_sticker_folder_pill_dropdown(
@@ -12142,21 +12082,20 @@ fn draw_inline_folder_rename_row(
         ui.spacing_mut().item_spacing.x = 5.0;
         let edit_w = (ui.available_width() - 56.0).clamp(96.0, 260.0);
         let edit_id = ui.make_persistent_id((id_salt, old_path));
-        let edit_resp = ui.add_sized(
-            [edit_w, 24.0],
-            egui::TextEdit::singleline(draft)
-                .id(edit_id)
-                .hint_text("Collection name")
-                .char_limit(48)
-                .margin(egui::Margin::symmetric(8, 1))
-                .align(egui::Align2::LEFT_CENTER),
+        let edit_out = crate::form_input::draw_text_input(
+            ui,
+            crate::form_input::FormInputSpec::compact(edit_id, edit_w, "Collection name")
+                .height(30.0)
+                .font_size(12.5)
+                .char_limit(48),
+            draft,
+            t,
         );
         if *focus_pending {
-            edit_resp.request_focus();
+            edit_out.response.request_focus();
             *focus_pending = false;
         }
-        crate::record_text_edit_snapshot(ui.ctx(), &edit_resp, draft, false, false);
-        let pressed_enter = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let pressed_enter = edit_out.enter_pressed;
         let pressed_escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let clean = sanitize_folder_path(draft);
         let can_save = !clean.is_empty();

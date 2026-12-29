@@ -939,20 +939,16 @@ pub(crate) fn render_transfer_pages_body(
         dest_order,
         |app, ui| {
             if app.view.transfer_create_new_notebook {
-                let title_resp = ui.add_sized(
-                    [ui.available_width(), 28.0],
-                    egui::TextEdit::singleline(&mut app.view.transfer_new_title)
-                        .id(egui::Id::unique("papercraft_transfer_new_title_input"))
-                        .margin(egui::Margin::symmetric(8, 2))
-                        .align(egui::Align2::LEFT_CENTER)
-                        .hint_text("Enter new notebook name..."),
-                );
-                crate::record_text_edit_snapshot(
-                    ui.ctx(),
-                    &title_resp,
-                    &app.view.transfer_new_title,
-                    false,
-                    false,
+                let _ = crate::form_input::draw_text_input(
+                    ui,
+                    crate::form_input::FormInputSpec::standard(
+                        egui::Id::unique("papercraft_transfer_new_title_input"),
+                        ui.available_width(),
+                        "Enter new notebook name...",
+                    )
+                    .leading_icon(Some(Icon::Notebook)),
+                    &mut app.view.transfer_new_title,
+                    t,
                 );
             } else {
                 let exclude = if app.view.transfer_move_mode {
@@ -1175,39 +1171,42 @@ fn draw_custom_cover_hex_and_swatches(
 
     let draw_hex_field =
         |ui: &mut egui::Ui, draft: &mut CoverColorDraftState, selected: &mut NotebookCover| {
-            let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
+            let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::hover());
             ui.painter()
-                .rect_filled(swatch_rect, 5.0, to_color32(current));
+                .rect_filled(swatch_rect, 6.0, to_color32(current));
             ui.painter().rect_stroke(
                 swatch_rect,
-                5.0,
+                6.0,
                 Stroke::new(1.0, t.border),
                 StrokeKind::Inside,
             );
 
             crate::theme::studio_row_label(
                 ui,
-                RichText::new("Hex").size(11.5).color(t.text_muted),
-                28.0,
+                RichText::new("Hex").size(12.0).color(t.text_muted),
+                crate::form_input::HEX_INPUT_HEIGHT,
             );
-            let hex_resp = ui.add_sized(
-                [78.0, 26.0],
-                egui::TextEdit::singleline(&mut draft.hex_draft)
-                    .id(egui::Id::unique("papercraft_cover_hex_input"))
-                    .desired_width(74.0)
-                    .char_limit(7)
-                    .font(egui::TextStyle::Monospace)
-                    .margin(egui::Margin::symmetric(6, 2))
-                    .align(egui::Align2::LEFT_CENTER),
+            let hex_out = crate::form_input::draw_text_input(
+                ui,
+                crate::form_input::FormInputSpec::compact(
+                    egui::Id::unique("papercraft_cover_hex_input"),
+                    92.0,
+                    "#000000",
+                )
+                .height(crate::form_input::HEX_INPUT_HEIGHT)
+                .monospace(true)
+                .font_size(crate::form_input::MONO_INPUT_FONT_SIZE)
+                .char_limit(7),
+                &mut draft.hex_draft,
+                t,
             );
-            crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
-            if hex_resp.changed()
+            if hex_out.changed
                 && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
             {
                 draft.hsv = parsed.with_alpha(1.0).to_hsv();
                 *selected = NotebookCover::from_color(parsed);
             }
-            if hex_resp.lost_focus() {
+            if hex_out.lost_focus {
                 draft.hex_draft = draft.current_color().to_hex();
             }
         };
@@ -1220,7 +1219,7 @@ fn draw_custom_cover_hex_and_swatches(
                 .size(10.5)
                 .monospace()
                 .color(t.text_muted),
-            28.0,
+            crate::form_input::HEX_INPUT_HEIGHT,
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1237,20 +1236,20 @@ fn draw_custom_cover_hex_and_swatches(
 
     let done_clicked = if ui.available_width() < 310.0 {
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
+            ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
             ui.spacing_mut().item_spacing.x = 8.0;
             draw_hex_field(ui, draft, selected);
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
+            ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
             ui.spacing_mut().item_spacing.x = 8.0;
             draw_rgb_and_done(ui, draft)
         })
         .inner
     } else {
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
+            ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
             ui.spacing_mut().item_spacing.x = 8.0;
             draw_hex_field(ui, draft, selected);
             draw_rgb_and_done(ui, draft)

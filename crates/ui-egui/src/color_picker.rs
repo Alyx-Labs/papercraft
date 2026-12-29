@@ -1331,44 +1331,36 @@ fn render_palette_editor_mode(
     ui.horizontal(|ui| {
         crate::theme::studio_row_label(
             ui,
-            RichText::new("Name").size(11.5).color(t.text_muted),
-            28.0,
+            RichText::new("Name").size(12.0).color(t.text_muted),
+            crate::form_input::COMPACT_INPUT_HEIGHT,
         );
         let name_shake_id = ui.make_persistent_id(("palette_name_edit", &preset_id));
         let (shake_x, reject_t) =
             crate::motion::step_reject_shake(ui.ctx(), name_shake_id).unwrap_or((0.0, 0.0));
         let edit_w = (responsive_popover_width(ui) - 46.0).max(120.0);
-        let (_, slot_rect) = ui.allocate_space(egui::vec2(edit_w, 28.0));
+        let (_, slot_rect) =
+            ui.allocate_space(egui::vec2(edit_w, crate::form_input::COMPACT_INPUT_HEIGHT));
         let edit_rect = slot_rect.translate(egui::vec2(shake_x, 0.0));
-        let edit_resp = ui.put(
+        let border_override = (reject_t > 0.001).then(|| t.danger_border.gamma_multiply(reject_t));
+        let edit_out = crate::form_input::draw_text_input_in_rect(
+            ui,
             edit_rect,
-            egui::TextEdit::singleline(&mut app.view.color_picker.preset_name_draft)
-                .id(ui.make_persistent_id(("color_picker_preset_name", &preset_id)))
-                .desired_width(edit_w)
-                .char_limit(MAX_PALETTE_NAME_LEN)
-                .margin(egui::Margin::symmetric(8, 2))
-                .align(egui::Align2::LEFT_CENTER)
-                .hint_text("Palette name..."),
+            crate::form_input::FormInputSpec::compact(
+                ui.make_persistent_id(("color_picker_preset_name", &preset_id)),
+                edit_w,
+                "Palette name...",
+            )
+            .leading_icon(Some(Icon::Palette))
+            .border_override(border_override)
+            .char_limit(MAX_PALETTE_NAME_LEN),
+            &mut app.view.color_picker.preset_name_draft,
+            t,
         );
-        if reject_t > 0.001 {
-            ui.painter().rect_stroke(
-                edit_resp.rect,
-                CornerRadius::same(6),
-                Stroke::new(1.3, t.danger_border.gamma_multiply(reject_t)),
-                StrokeKind::Inside,
-            );
-        }
         if app.view.color_picker.request_focus_name_edit {
-            edit_resp.request_focus();
+            edit_out.response.request_focus();
             app.view.color_picker.request_focus_name_edit = false;
         }
-        crate::record_text_edit_snapshot(
-            ui.ctx(),
-            &edit_resp,
-            &app.view.color_picker.preset_name_draft,
-            false,
-            false,
-        );
+        let edit_resp = edit_out.response;
         if edit_resp.lost_focus() {
             if commit_palette_name_draft(app) {
                 crate::motion::clear_reject_shake(ui.ctx(), name_shake_id);
@@ -2055,35 +2047,38 @@ fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: 
     let [r, g, b, a] = current.to_rgba8();
 
     ui.horizontal(|ui| {
-        ui.set_height(26.0);
-        let (preview_rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 26.0), Sense::hover());
+        ui.set_height(crate::form_input::HEX_INPUT_HEIGHT);
+        let (preview_rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::hover());
         paint_checkerboard_rect(ui.painter(), preview_rect, 5.0, t);
         ui.painter()
-            .rect_filled(preview_rect, CornerRadius::same(5), to_color32(current));
+            .rect_filled(preview_rect, CornerRadius::same(6), to_color32(current));
         ui.painter().rect_stroke(
             preview_rect,
-            CornerRadius::same(5),
+            CornerRadius::same(6),
             Stroke::new(1.0, t.surface_rim()),
             StrokeKind::Inside,
         );
 
         crate::theme::studio_row_label(
             ui,
-            RichText::new("Hex").size(11.5).color(t.text_muted),
-            26.0,
+            RichText::new("Hex").size(12.0).color(t.text_muted),
+            crate::form_input::HEX_INPUT_HEIGHT,
         );
-        let hex_resp = ui.add_sized(
-            [86.0, 26.0],
-            egui::TextEdit::singleline(&mut state.hex_draft)
-                .id(ui.make_persistent_id("color_picker_hex_input"))
-                .desired_width(82.0)
-                .char_limit(9)
-                .font(egui::TextStyle::Monospace)
-                .margin(egui::Margin::symmetric(6, 2))
-                .align(egui::Align2::LEFT_CENTER),
+        let hex_out = crate::form_input::draw_text_input(
+            ui,
+            crate::form_input::FormInputSpec::compact(
+                ui.make_persistent_id("color_picker_hex_input"),
+                96.0,
+                "#000000",
+            )
+            .height(crate::form_input::HEX_INPUT_HEIGHT)
+            .monospace(true)
+            .font_size(crate::form_input::MONO_INPUT_FONT_SIZE)
+            .char_limit(9),
+            &mut state.hex_draft,
+            t,
         );
-        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &state.hex_draft, false, false);
-        if hex_resp.changed()
+        if hex_out.changed
             && let Some(parsed) = Color::from_hex(state.hex_draft.trim())
         {
             let clean = parsed.sanitized();
@@ -2091,9 +2086,9 @@ fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: 
             state.alpha = clean.a;
             changed = true;
         }
-        if hex_resp.lost_focus() {
+        if hex_out.lost_focus {
             if Color::from_hex(state.hex_draft.trim()).is_none() {
-                crate::motion::trigger_reject_shake(ui.ctx(), hex_resp.id);
+                crate::motion::trigger_reject_shake(ui.ctx(), hex_out.response.id);
             }
             state.hex_draft = format_hex_draft(state.current_color());
         }

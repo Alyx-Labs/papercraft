@@ -1184,35 +1184,23 @@ fn render_recovery_password_card(
         ui.label(crate::theme::ui_label_strong(label, 12.2, t.text));
         ui.add(egui::Label::new(RichText::new(help).size(11.3).color(t.text_muted)).wrap());
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let mut draft = app.view.e2ee_recovery.password_confirm.as_str().to_string();
-            let resp = ui.add_sized(
-                [ui.available_width() - 34.0, 32.0],
-                egui::TextEdit::singleline(&mut draft)
-                    .password(!app.view.e2ee_recovery.show_password)
-                    .hint_text("Enter current account password"),
-            );
-            if resp.changed() {
-                app.view.e2ee_recovery.password_confirm = Zeroizing::new(draft);
-                app.view.e2ee_recovery.error = None;
-            }
-            if compact_icon_button(
-                ui,
-                if app.view.e2ee_recovery.show_password {
-                    Icon::EyeOff
-                } else {
-                    Icon::Eye
-                },
-                None,
-                false,
-                true,
-                t,
+        let mut draft = app.view.e2ee_recovery.password_confirm.as_str().to_string();
+        let resp = crate::form_input::draw_password_input(
+            ui,
+            crate::form_input::FormInputSpec::standard(
+                ui.make_persistent_id("papercraft_e2ee_recovery_password_confirm"),
+                ui.available_width(),
+                "Enter current account password",
             )
-            .clicked()
-            {
-                app.view.e2ee_recovery.show_password = !app.view.e2ee_recovery.show_password;
-            }
-        });
+            .leading_icon(Some(Icon::Lock)),
+            &mut draft,
+            &mut app.view.e2ee_recovery.show_password,
+            t,
+        );
+        if resp.changed {
+            app.view.e2ee_recovery.password_confirm = Zeroizing::new(draft);
+            app.view.e2ee_recovery.error = None;
+        }
     });
 }
 
@@ -1565,32 +1553,42 @@ fn render_unlock_rewrap_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
             .rewrap_new_password
             .as_str()
             .to_string();
-        if ui
-            .add_sized(
-                [ui.available_width(), 32.0],
-                egui::TextEdit::singleline(&mut np)
-                    .password(true)
-                    .hint_text("New password"),
+        if crate::form_input::draw_password_input(
+            ui,
+            crate::form_input::FormInputSpec::standard(
+                ui.make_persistent_id("papercraft_e2ee_rewrap_new_pw"),
+                ui.available_width(),
+                "New password",
             )
-            .changed()
+            .leading_icon(Some(Icon::Lock)),
+            &mut np,
+            &mut app.view.e2ee_unlock.show_password,
+            t,
+        )
+        .changed
         {
             app.view.e2ee_unlock.rewrap_new_password = Zeroizing::new(np);
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let mut cp = app
             .view
             .e2ee_unlock
             .rewrap_confirm_password
             .as_str()
             .to_string();
-        if ui
-            .add_sized(
-                [ui.available_width(), 32.0],
-                egui::TextEdit::singleline(&mut cp)
-                    .password(true)
-                    .hint_text("Confirm new password"),
+        if crate::form_input::draw_password_input(
+            ui,
+            crate::form_input::FormInputSpec::standard(
+                ui.make_persistent_id("papercraft_e2ee_rewrap_confirm_pw"),
+                ui.available_width(),
+                "Confirm new password",
             )
-            .changed()
+            .leading_icon(Some(Icon::ShieldKey)),
+            &mut cp,
+            &mut app.view.e2ee_unlock.show_password,
+            t,
+        )
+        .changed
         {
             app.view.e2ee_unlock.rewrap_confirm_password = Zeroizing::new(cp);
         }
@@ -1660,55 +1658,46 @@ fn render_unlock_credentials_section(
                             t.text,
                         ));
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let mut pw = app.view.e2ee_unlock.password.as_str().to_string();
-                            let resp = ui.add_sized(
-                                [ui.available_width() - 34.0, 32.0],
-                                egui::TextEdit::singleline(&mut pw)
-                                    .password(!app.view.e2ee_unlock.show_password)
-                                    .hint_text("Enter account password"),
-                            );
-                            if resp.changed() {
-                                app.view.e2ee_unlock.password = Zeroizing::new(pw);
-                                app.view.e2ee_unlock.error = None;
-                            }
-                            if !app.view.e2ee_unlock.busy
-                                && resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                trigger_submit = true;
-                            }
-                            if compact_icon_button(
-                                ui,
-                                if app.view.e2ee_unlock.show_password {
-                                    Icon::EyeOff
-                                } else {
-                                    Icon::Eye
-                                },
-                                None,
-                                false,
-                                true,
-                                t,
+                        let mut pw = app.view.e2ee_unlock.password.as_str().to_string();
+                        let resp = crate::form_input::draw_password_input(
+                            ui,
+                            crate::form_input::FormInputSpec::standard(
+                                ui.make_persistent_id("papercraft_e2ee_unlock_password"),
+                                ui.available_width(),
+                                "Enter account password",
                             )
-                            .clicked()
-                            {
-                                app.view.e2ee_unlock.show_password =
-                                    !app.view.e2ee_unlock.show_password;
-                            }
-                        });
+                            .leading_icon(Some(Icon::Lock)),
+                            &mut pw,
+                            &mut app.view.e2ee_unlock.show_password,
+                            t,
+                        );
+                        if resp.changed {
+                            app.view.e2ee_unlock.password = Zeroizing::new(pw);
+                            app.view.e2ee_unlock.error = None;
+                        }
+                        if !app.view.e2ee_unlock.busy && resp.enter_pressed {
+                            trigger_submit = true;
+                        }
                     }
                     E2eeUnlockMode::RecoveryKey => {
                         ui.label(crate::theme::ui_label_strong("Recovery key", 12.2, t.text));
                         ui.add_space(4.0);
                         let mut rk = app.view.e2ee_unlock.recovery_key_input.as_str().to_string();
-                        let resp = ui.add_sized(
-                            [ui.available_width(), 44.0],
-                            egui::TextEdit::multiline(&mut rk)
-                                .desired_rows(2)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text("XXXXXXX-XXXXXXX-…"),
+                        let resp = crate::form_input::draw_multiline_input(
+                            ui,
+                            crate::form_input::FormInputSpec::standard(
+                                ui.make_persistent_id("papercraft_e2ee_unlock_recovery_key"),
+                                ui.available_width(),
+                                "XXXXXXX-XXXXXXX-…",
+                            )
+                            .height(64.0)
+                            .monospace(true)
+                            .font_size(13.0),
+                            &mut rk,
+                            2,
+                            t,
                         );
-                        if resp.changed() {
+                        if resp.changed {
                             app.view.e2ee_unlock.recovery_key_input = Zeroizing::new(rk);
                             app.view.e2ee_unlock.error = None;
                         }

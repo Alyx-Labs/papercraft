@@ -1307,19 +1307,18 @@ pub(crate) fn draw_options_divider(ui: &mut egui::Ui, t: &Tokens) {
     );
 }
 
-fn draw_page_range_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32) {
-    let edit = egui::TextEdit::singleline(&mut app.view.export_page_range_draft)
-        .id(egui::Id::unique("papercraft_export_page_range_input"))
-        .font(egui::TextStyle::Monospace)
-        .hint_text("e.g. 1-3, 5")
-        .desired_width(width.max(120.0));
-    let edit_resp = ui.add(edit);
-    crate::record_text_edit_snapshot(
-        ui.ctx(),
-        &edit_resp,
-        &app.view.export_page_range_draft,
-        false,
-        false,
+fn draw_page_range_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32, t: &Tokens) {
+    let _ = crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::compact(
+            egui::Id::unique("papercraft_export_page_range_input"),
+            width.max(120.0),
+            "e.g. 1-3, 5",
+        )
+        .monospace(true)
+        .font_size(13.0),
+        &mut app.view.export_page_range_draft,
+        t,
     );
 }
 
@@ -1398,9 +1397,9 @@ fn draw_page_range_grid_row(
 ) {
     let inner_w = ui.available_width();
     if inner_w >= 390.0 {
-        const INPUT_COL_W: f32 = 180.0;
+        const INPUT_COL_W: f32 = 192.0;
         const COL_GAP: f32 = 16.0;
-        const ROW_H: f32 = 28.0;
+        const ROW_H: f32 = 36.0;
         let label_col_w = (inner_w - INPUT_COL_W - COL_GAP).max(120.0);
         let (row_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, ROW_H), Sense::hover());
         let left_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(label_col_w, ROW_H));
@@ -1425,7 +1424,7 @@ fn draw_page_range_grid_row(
                 .max_rect(right_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                draw_page_range_input(app, ui, INPUT_COL_W);
+                draw_page_range_input(app, ui, INPUT_COL_W, t);
             },
         );
     } else {
@@ -1434,7 +1433,7 @@ fn draw_page_range_grid_row(
                 .size(11.0)
                 .color(t.text_muted),
         );
-        draw_page_range_input(app, ui, inner_w);
+        draw_page_range_input(app, ui, inner_w, t);
     }
 
     if let Some(ref err) = resolved.error {

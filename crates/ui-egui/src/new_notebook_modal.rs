@@ -914,55 +914,15 @@ fn draw_title_input_block(
     ui.add_space(5.0);
 
     let edit_id = ui.make_persistent_id((mode.id_salt(), "title_input"));
-    let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let avail_w = ui.available_width().max(120.0);
-    let box_fill = if t.is_dark {
-        Color32::from_rgb(0x10, 0x13, 0x1A)
-    } else {
-        Color32::WHITE
-    };
-    let stroke = if has_focus {
-        Stroke::new(1.6, t.accent)
-    } else {
-        Stroke::new(1.0, t.control_border())
-    };
-
-    egui::Frame::NONE
-        .fill(box_fill)
-        .stroke(stroke)
-        .corner_radius(8.0)
-        .inner_margin(Margin::symmetric(9, 5))
-        .show(ui, |ui| {
-            ui.set_width((avail_w - 20.0).max(90.0));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                paint_icon(
-                    ui.painter(),
-                    icon_rect,
-                    Icon::Edit,
-                    if has_focus {
-                        t.accent_icon_fg()
-                    } else {
-                        t.icon_fg_muted
-                    },
-                );
-                let input_w = (ui.available_width() - 2.0).max(60.0);
-                let title_buf = title_mut(app, mode);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(title_buf)
-                        .id(edit_id)
-                        .desired_width(input_w)
-                        .frame(egui::Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .align(Align2::LEFT_CENTER)
-                        .font(FontId::proportional(13.0))
-                        .text_color(t.text)
-                        .hint_text(mode.title_hint()),
-                );
-                crate::record_text_edit_snapshot(ui.ctx(), &resp, title_buf, false, false);
-            });
-        });
+    let title_buf = title_mut(app, mode);
+    let _ = crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::standard(edit_id, avail_w, mode.title_hint())
+            .leading_icon(Some(Icon::Edit)),
+        title_buf,
+        t,
+    );
 }
 
 fn draw_sidebar_cover_card(
@@ -1347,17 +1307,18 @@ fn draw_organization_controls(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let tag_buf = tag_input_mut(app, mode);
-        let tag_resp = ui.add_sized(
-            [input_w, 28.0],
-            egui::TextEdit::singleline(tag_buf)
-                .id(ui.make_persistent_id((mode.id_salt(), "sidebar_tag_input")))
-                .margin(Margin::symmetric(8, 3))
-                .align(Align2::LEFT_CENTER)
-                .font(FontId::proportional(12.5))
-                .hint_text("Add tags..."),
+        let tag_out = crate::form_input::draw_text_input(
+            ui,
+            crate::form_input::FormInputSpec::compact(
+                ui.make_persistent_id((mode.id_salt(), "sidebar_tag_input")),
+                input_w,
+                "Add tags...",
+            )
+            .leading_icon(Some(Icon::Tag)),
+            tag_buf,
+            t,
         );
-        crate::record_text_edit_snapshot(ui.ctx(), &tag_resp, tag_buf, false, false);
-        tag_enter = tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        tag_enter = tag_out.enter_pressed;
 
         let add_resp = compact_icon_button_rejectable(
             ui,

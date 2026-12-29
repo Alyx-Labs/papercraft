@@ -614,30 +614,22 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
 
     // Keep focus while the modal step transition swaps between animated and settled child UIs.
     let edit_id = egui::Id::NULL.with("papercraft_create_sticker_collection_name");
-    let edit_resp = ui.add_sized(
-        [inner_w, 34.0],
-        egui::TextEdit::singleline(&mut app.view.sticker_collection_name_draft)
-            .id(edit_id)
-            .hint_text(DEFAULT_COLLECTION_NAME)
-            .char_limit(MAX_COLLECTION_NAME_LEN)
-            .margin(Margin::symmetric(10, 2))
-            .align(egui::Align2::LEFT_CENTER),
+    let edit_out = crate::form_input::draw_text_input(
+        ui,
+        crate::form_input::FormInputSpec::standard(edit_id, inner_w, DEFAULT_COLLECTION_NAME)
+            .leading_icon(Some(Icon::Sticker))
+            .char_limit(MAX_COLLECTION_NAME_LEN),
+        &mut app.view.sticker_collection_name_draft,
+        t,
     );
     if app.view.save_sticker_focus_pending {
-        edit_resp.request_focus();
+        edit_out.response.request_focus();
         app.view.save_sticker_focus_pending = false;
     }
-    if edit_resp.changed() && can_commit_save_sticker(app) {
+    if edit_out.changed && can_commit_save_sticker(app) {
         app.view.save_sticker_error = None;
     }
-    crate::record_text_edit_snapshot(
-        ui.ctx(),
-        &edit_resp,
-        &app.view.sticker_collection_name_draft,
-        false,
-        false,
-    );
-    let enter_submit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter_submit = edit_out.enter_pressed;
 
     ui.add_space(if short_vp { 8.0 } else { 14.0 });
 
