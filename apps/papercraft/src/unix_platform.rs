@@ -176,9 +176,10 @@ impl papercraft_sync::SecureKeyStore for LinuxSecretServiceKeyStore {
             "org.freedesktop.Secret.Item.Label",
             zbus::zvariant::Value::from(format!("PaperCraft E2EE ({account_key})")),
         );
-        if let Ok(attr_val) = zbus::zvariant::Value::try_from(attrs) {
-            props.insert("org.freedesktop.Secret.Item.Attributes", attr_val);
-        }
+        props.insert(
+            "org.freedesktop.Secret.Item.Attributes",
+            zbus::zvariant::Value::from(attrs),
+        );
         let secret = (
             session_path,
             Vec::<u8>::new(),
