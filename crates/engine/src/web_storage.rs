@@ -3416,6 +3416,133 @@ fn reorder_active_session_notebooks(session: &mut Session, target_order: &[Strin
     true
 }
 
+/// Encrypted Web IndexedDB wrapper tag (`PCWE` + base64 `PCE1` envelope) used for `cloud:*`
+/// workspaces, notebooks, and blobs so browser storage never holds plaintext synced data.
+pub const WEB_ENCRYPTED_TEXT_PREFIX: &str = "PCWE1:";
+
+/// Returns `true` when a serialized IndexedDB workspace JSON string is wrapped in an encrypted
+/// `PCWE1:` envelope rather than plaintext JSON.
+#[must_use]
+pub fn is_encrypted_web_workspace_json(raw: &str) -> bool {
+    raw.starts_with(WEB_ENCRYPTED_TEXT_PREFIX)
+}
+
+/// Returns `true` when raw IndexedDB notebook/blob bytes carry the binary `PCE1` envelope header.
+#[must_use]
+pub fn is_encrypted_web_bytes(raw: &[u8]) -> bool {
+    papercraft_sync::is_pce1_envelope(raw)
+}
+
+/// Encrypts a detached workspace JSON string for a `CloudUser` account into `PCWE1:<base64>`.
+pub fn encode_encrypted_workspace_json(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    workspace_key: &str,
+    plaintext_json: &str,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let sealed = key_ctx
+        .seal(
+            papercraft_sync::ArtifactKind::WebWorkspaceMeta,
+            workspace_key,
+            plaintext_json.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "{WEB_ENCRYPTED_TEXT_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(sealed)
+    ))
+}
+
+/// Decrypts a `PCWE1:<base64>` workspace JSON string back into plaintext detached workspace JSON.
+pub fn decode_encrypted_workspace_json(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    workspace_key: &str,
+    wrapped: &str,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let Some(b64) = wrapped.strip_prefix(WEB_ENCRYPTED_TEXT_PREFIX) else {
+        return Ok(wrapped.to_string());
+    };
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("corrupt encrypted workspace envelope: {e}"))?;
+    let plain = key_ctx
+        .open(
+            papercraft_sync::ArtifactKind::WebWorkspaceMeta,
+            workspace_key,
+            &raw,
+        )
+        .map_err(|e| e.to_string())?;
+    String::from_utf8(plain).map_err(|e| format!("invalid UTF-8 in decrypted workspace: {e}"))
+}
+
+/// Encrypts detached notebook bytes (`PCDB`) into a `PCE1` binary envelope for IndexedDB.
+pub fn encode_encrypted_notebook_bytes(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    scoped_key: &str,
+    detached_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    key_ctx
+        .seal(
+            papercraft_sync::ArtifactKind::WebNotebook,
+            scoped_key,
+            detached_bytes,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// Decrypts a `PCE1`-wrapped IndexedDB notebook entry back into `PCDB` detached bytes.
+pub fn decode_encrypted_notebook_bytes(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    scoped_key: &str,
+    raw: &[u8],
+) -> Result<Vec<u8>, String> {
+    if !papercraft_sync::is_pce1_envelope(raw) {
+        return Ok(raw.to_vec());
+    }
+    key_ctx
+        .open(papercraft_sync::ArtifactKind::WebNotebook, scoped_key, raw)
+        .map_err(|e| e.to_string())
+}
+
+/// Returns the account-scoped keyed blob ID preventing cross-account blob hash correlation in IDB.
+#[must_use]
+pub fn encrypted_web_blob_id(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    plain_sha256_hex: &str,
+) -> String {
+    papercraft_sync::keyed_blob_id(key_ctx, plain_sha256_hex)
+}
+
+/// Encrypts a deduplicated attachment blob into a `PCE1` envelope bound to `blob_key_id`.
+pub fn encode_encrypted_blob_bytes(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    blob_key_id: &str,
+    plaintext_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    key_ctx
+        .seal(
+            papercraft_sync::ArtifactKind::WebBlob,
+            blob_key_id,
+            plaintext_bytes,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// Decrypts a `PCE1`-wrapped attachment blob bound to `blob_key_id`.
+pub fn decode_encrypted_blob_bytes(
+    key_ctx: &papercraft_sync::AccountKeyContext,
+    blob_key_id: &str,
+    raw: &[u8],
+) -> Result<Vec<u8>, String> {
+    if !papercraft_sync::is_pce1_envelope(raw) {
+        return Ok(raw.to_vec());
+    }
+    key_ctx
+        .open(papercraft_sync::ArtifactKind::WebBlob, blob_key_id, raw)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -3695,6 +3822,7 @@ mod tests {
                 display_name: "Blob User".to_string(),
                 created_at_ms: 100,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "tok".to_string(),
             refresh_token: "ref".to_string(),
@@ -3725,9 +3853,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&doc),
                 meta_updated_at_ms: 1000,
                 document: Some(doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
         session.prefs.custom_templates.push(CustomPaperTemplate {
@@ -4116,6 +4248,7 @@ mod tests {
                 display_name: "Sync User".to_string(),
                 created_at_ms: 100,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: access_token.to_string(),
             refresh_token: refresh_token.to_string(),
@@ -4549,9 +4682,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&cloud_nb),
                 meta_updated_at_ms: 1000,
                 document: Some(cloud_nb),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(old_auth, pull);
         let _ = session.take_web_storage_delta(false);
@@ -5609,6 +5746,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(old_acct.clone(), pull_old);
 

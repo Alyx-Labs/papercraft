@@ -89,9 +89,9 @@ const RUNTIME_CREDITS: &[CreditRow] = &[
         summary: "Cross-platform immediate-mode UI, windowing, and GPU rendering shell.",
     },
     CreditRow {
-        name: "redb, axum, tokio, argon2 & sha2",
+        name: "redb, axum, tokio, argon2, chacha20poly1305 & sha2",
         license: "MIT / Apache-2.0",
-        summary: "Embedded ACID sync storage, HTTP server, async runtime, and password hashing.",
+        summary: "Embedded ACID sync storage, HTTP server, async runtime, password hashing, and authenticated encryption (zeroize, subtle, base64).",
     },
     CreditRow {
         name: "ureq, rustls, ring & webpki-roots",

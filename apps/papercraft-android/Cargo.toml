@@ -25,9 +25,11 @@ todo = "warn"
 
 [dependencies]
 papercraft-doc.workspace = true
+papercraft-sync.workspace = true
 papercraft-engine.workspace = true
 papercraft-tablet.workspace = true
 papercraft-ui-egui.workspace = true
+base64.workspace = true
 log.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]

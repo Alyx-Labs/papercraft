@@ -653,6 +653,62 @@ fn report_startup_failure(library_dir: Option<&Path>, attempts: &[graphics::Atte
     }
 }
 
+#[cfg(target_os = "windows")]
+struct WindowsCredentialKeyStore;
+
+#[cfg(target_os = "windows")]
+impl papercraft_sync::SecureKeyStore for WindowsCredentialKeyStore {
+    fn backend_name(&self) -> &'static str {
+        "Windows Credential Manager"
+    }
+
+    fn is_persistent(&self) -> bool {
+        true
+    }
+
+    fn store_dek(
+        &self,
+        account_key: &str,
+        dek: &papercraft_sync::AccountDek,
+    ) -> Result<(), papercraft_sync::KeyStoreError> {
+        let target = format!("PaperCraft/e2ee/{account_key}");
+        papercraft_tablet::windows::credential_store_secret(&target, dek.as_bytes())
+            .map_err(papercraft_sync::KeyStoreError::Io)
+    }
+
+    fn load_dek(
+        &self,
+        account_key: &str,
+    ) -> Result<Option<papercraft_sync::AccountDek>, papercraft_sync::KeyStoreError> {
+        let target = format!("PaperCraft/e2ee/{account_key}");
+        match papercraft_tablet::windows::credential_load_secret(&target)
+            .map_err(papercraft_sync::KeyStoreError::Io)?
+        {
+            Some(raw) => papercraft_sync::AccountDek::from_bytes(&raw)
+                .map(Some)
+                .map_err(|_| papercraft_sync::KeyStoreError::Corrupt),
+            None => Ok(None),
+        }
+    }
+
+    fn delete_dek(&self, account_key: &str) -> Result<(), papercraft_sync::KeyStoreError> {
+        let target = format!("PaperCraft/e2ee/{account_key}");
+        papercraft_tablet::windows::credential_delete_secret(&target)
+            .map_err(papercraft_sync::KeyStoreError::Io)
+    }
+}
+
+fn desktop_platform_key_store() -> Arc<dyn papercraft_sync::SecureKeyStore> {
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(WindowsCredentialKeyStore)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        unix_platform::unix_platform_key_store()
+    }
+}
+
 fn main() -> ExitCode {
     let gfx_action =
         graphics::parse_launch_graphics_action(std::env::args(), |key| std::env::var(key).ok());
@@ -788,7 +844,7 @@ fn main() -> ExitCode {
         }));
     }
 
-    let session = match library_dir.clone() {
+    let mut session = match library_dir.clone() {
         Some(dir) => Session::open_desktop_library_with_adapters(
             dir,
             lock_wait,
@@ -797,6 +853,8 @@ fn main() -> ExitCode {
         ),
         None => Session::default(),
     };
+    session.configure_key_store(desktop_platform_key_store());
+    let _ = session.try_auto_unlock_active_cloud_account();
     if is_update_relaunch || cleanup.previous_binary_still_running {
         papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraft);
     }

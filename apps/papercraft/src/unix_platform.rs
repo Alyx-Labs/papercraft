@@ -35,6 +35,238 @@ const PREFERRED_IMAGE_MIMES: [&str; 7] = [
     "image/tiff",
 ];
 
+#[cfg(target_os = "macos")]
+struct MacosKeychainKeyStore;
+
+#[cfg(target_os = "macos")]
+impl papercraft_sync::SecureKeyStore for MacosKeychainKeyStore {
+    fn backend_name(&self) -> &'static str {
+        "macOS Keychain"
+    }
+
+    fn is_persistent(&self) -> bool {
+        true
+    }
+
+    fn store_dek(
+        &self,
+        account_key: &str,
+        dek: &papercraft_sync::AccountDek,
+    ) -> Result<(), papercraft_sync::KeyStoreError> {
+        papercraft_tablet::macos::keychain_store_secret(
+            "ink.papercraft.app.e2ee",
+            account_key,
+            dek.as_bytes(),
+        )
+        .map_err(papercraft_sync::KeyStoreError::Io)
+    }
+
+    fn load_dek(
+        &self,
+        account_key: &str,
+    ) -> Result<Option<papercraft_sync::AccountDek>, papercraft_sync::KeyStoreError> {
+        match papercraft_tablet::macos::keychain_load_secret("ink.papercraft.app.e2ee", account_key)
+            .map_err(papercraft_sync::KeyStoreError::Io)?
+        {
+            Some(raw) => papercraft_sync::AccountDek::from_bytes(&raw)
+                .map(Some)
+                .map_err(|_| papercraft_sync::KeyStoreError::Corrupt),
+            None => Ok(None),
+        }
+    }
+
+    fn delete_dek(&self, account_key: &str) -> Result<(), papercraft_sync::KeyStoreError> {
+        papercraft_tablet::macos::keychain_delete_secret("ink.papercraft.app.e2ee", account_key)
+            .map_err(papercraft_sync::KeyStoreError::Io)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxSecretServiceKeyStore {
+    available: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxSecretServiceKeyStore {
+    fn probe() -> Self {
+        let available = zbus::blocking::Connection::session()
+            .ok()
+            .and_then(|conn| {
+                zbus::blocking::Proxy::new(
+                    &conn,
+                    "org.freedesktop.secrets",
+                    "/org/freedesktop/secrets",
+                    "org.freedesktop.Secret.Service",
+                )
+                .ok()
+            })
+            .is_some();
+        Self { available }
+    }
+
+    fn search_items(
+        &self,
+        conn: &zbus::blocking::Connection,
+        account_key: &str,
+    ) -> Result<
+        (
+            Vec<zbus::zvariant::OwnedObjectPath>,
+            Vec<zbus::zvariant::OwnedObjectPath>,
+        ),
+        papercraft_sync::KeyStoreError,
+    > {
+        let svc = zbus::blocking::Proxy::new(
+            conn,
+            "org.freedesktop.secrets",
+            "/org/freedesktop/secrets",
+            "org.freedesktop.Secret.Service",
+        )
+        .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let mut attrs: HashMap<&str, &str> = HashMap::new();
+        attrs.insert("application", "ink.papercraft.app");
+        attrs.insert("account_id", account_key);
+        svc.call("SearchItems", &(attrs,))
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl papercraft_sync::SecureKeyStore for LinuxSecretServiceKeyStore {
+    fn backend_name(&self) -> &'static str {
+        if self.available {
+            "Linux Secret Service"
+        } else {
+            "Session memory only"
+        }
+    }
+
+    fn is_persistent(&self) -> bool {
+        self.available
+    }
+
+    fn store_dek(
+        &self,
+        account_key: &str,
+        dek: &papercraft_sync::AccountDek,
+    ) -> Result<(), papercraft_sync::KeyStoreError> {
+        let conn = zbus::blocking::Connection::session()
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let svc = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.secrets",
+            "/org/freedesktop/secrets",
+            "org.freedesktop.Secret.Service",
+        )
+        .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let (_, session_path): (zbus::zvariant::OwnedValue, zbus::zvariant::OwnedObjectPath) = svc
+            .call("OpenSession", &("plain", zbus::zvariant::Value::from("")))
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let coll = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.secrets",
+            "/org/freedesktop/secrets/aliases/default",
+            "org.freedesktop.Secret.Collection",
+        )
+        .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let mut attrs: HashMap<&str, &str> = HashMap::new();
+        attrs.insert("application", "ink.papercraft.app");
+        attrs.insert("account_id", account_key);
+        let mut props: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        props.insert(
+            "org.freedesktop.Secret.Item.Label",
+            zbus::zvariant::Value::from(format!("PaperCraft E2EE ({account_key})")),
+        );
+        if let Ok(attr_val) = zbus::zvariant::Value::try_from(attrs) {
+            props.insert("org.freedesktop.Secret.Item.Attributes", attr_val);
+        }
+        let secret = (
+            session_path,
+            Vec::<u8>::new(),
+            dek.as_bytes().to_vec(),
+            "application/octet-stream",
+        );
+        let _res: (
+            zbus::zvariant::OwnedObjectPath,
+            zbus::zvariant::OwnedObjectPath,
+        ) = coll
+            .call("CreateItem", &(props, secret, true))
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_dek(
+        &self,
+        account_key: &str,
+    ) -> Result<Option<papercraft_sync::AccountDek>, papercraft_sync::KeyStoreError> {
+        let conn = zbus::blocking::Connection::session()
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let (unlocked, _locked) = self.search_items(&conn, account_key)?;
+        let Some(item_path) = unlocked.into_iter().next() else {
+            return Ok(None);
+        };
+        let svc = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.secrets",
+            "/org/freedesktop/secrets",
+            "org.freedesktop.Secret.Service",
+        )
+        .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let (_, session_path): (zbus::zvariant::OwnedValue, zbus::zvariant::OwnedObjectPath) = svc
+            .call("OpenSession", &("plain", zbus::zvariant::Value::from("")))
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let item = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.secrets",
+            item_path.as_str(),
+            "org.freedesktop.Secret.Item",
+        )
+        .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let (_sess, _params, value, _ct): (
+            zbus::zvariant::OwnedObjectPath,
+            Vec<u8>,
+            Vec<u8>,
+            String,
+        ) = item
+            .call("GetSecret", &(&session_path,))
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        papercraft_sync::AccountDek::from_bytes(&value)
+            .map(Some)
+            .map_err(|_| papercraft_sync::KeyStoreError::Corrupt)
+    }
+
+    fn delete_dek(&self, account_key: &str) -> Result<(), papercraft_sync::KeyStoreError> {
+        let conn = zbus::blocking::Connection::session()
+            .map_err(|e| papercraft_sync::KeyStoreError::Unavailable(e.to_string()))?;
+        let (unlocked, locked) = self.search_items(&conn, account_key)?;
+        for path in unlocked.into_iter().chain(locked) {
+            if let Ok(item) = zbus::blocking::Proxy::new(
+                &conn,
+                "org.freedesktop.secrets",
+                path.as_str(),
+                "org.freedesktop.Secret.Item",
+            ) {
+                let _ = item.call::<_, _, zbus::zvariant::OwnedObjectPath>("Delete", &());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn unix_platform_key_store() -> Arc<dyn papercraft_sync::SecureKeyStore> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(MacosKeychainKeyStore)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(LinuxSecretServiceKeyStore::probe())
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "linux")))]
+    {
+        Arc::new(papercraft_sync::MemoryOnlyKeyStore::new())
+    }
+}
+
 pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
     let last_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let save_dir = Arc::clone(&last_dir);

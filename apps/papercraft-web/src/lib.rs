@@ -13,6 +13,8 @@ mod web_files;
 #[cfg(target_arch = "wasm32")]
 mod web_fullscreen;
 #[cfg(target_arch = "wasm32")]
+mod web_keystore;
+#[cfg(target_arch = "wasm32")]
 mod web_locks;
 #[cfg(target_arch = "wasm32")]
 mod web_pdf_worker;

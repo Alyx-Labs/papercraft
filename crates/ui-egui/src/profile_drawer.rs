@@ -1033,6 +1033,7 @@ mod tests {
                 display_name: "Alex Silva".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1048,6 +1049,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
         crate::open_profile_drawer(&mut app);
@@ -1559,6 +1562,7 @@ mod tests {
                 display_name: "Bob".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc-b".to_string(),
             refresh_token: "ref-b".to_string(),
@@ -1576,6 +1580,8 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: Default::default(),
+                e2ee_key_bundle: None,
             },
         );
         assert!(app.session.sign_out_from_server_session());
@@ -1589,6 +1595,7 @@ mod tests {
                 display_name: "Alex Silva".to_string(),
                 created_at_ms: 2000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc-a".to_string(),
             refresh_token: "ref-a".to_string(),
@@ -1606,6 +1613,8 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: Default::default(),
+                e2ee_key_bundle: None,
             },
         );
 
@@ -1774,6 +1783,7 @@ mod tests {
                 display_name: "Alex Silva".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1789,6 +1799,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
 
@@ -1977,6 +1989,7 @@ mod tests {
                 display_name: "Alex Silva".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1992,6 +2005,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
         let mut srv_shapes = Vec::new();
@@ -2198,6 +2213,7 @@ mod tests {
                 display_name: "Alex".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -2213,6 +2229,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session
             .enter_online_server_session(acct.clone(), empty_pull);
@@ -2477,6 +2495,7 @@ mod tests {
                 display_name: name.to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: format!("acc-{uid}"),
             refresh_token: format!("ref-{uid}"),
@@ -2492,6 +2511,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
 
         // 1. Alias URL (`http://localhost:8787`) + stale `user_id` on `http://127.0.0.1:8787` both
@@ -2552,7 +2573,10 @@ mod tests {
 
     #[test]
     fn sync_server_url_input_is_borderless_at_rest_in_light_and_dark() {
-        for theme in [papercraft_doc::UiTheme::Light, papercraft_doc::UiTheme::Dark] {
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
             let ctx = egui::Context::default();
             let mut app = PaperCraftApp::default();
             app.session.prefs.theme = theme;
@@ -2588,9 +2612,7 @@ mod tests {
                 ) {
                     match shape {
                         egui::Shape::Rect(r) => rects.push((r.rect, r.fill, r.stroke)),
-                        egui::Shape::Text(text)
-                            if text.galley.text() == DEFAULT_SERVER_URL =>
-                        {
+                        egui::Shape::Text(text) if text.galley.text() == DEFAULT_SERVER_URL => {
                             let pos = text.pos;
                             let size = text.galley.size();
                             *url_rect = Some(egui::Rect::from_min_size(pos, size));

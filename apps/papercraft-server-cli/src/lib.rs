@@ -538,6 +538,7 @@ mod tests {
                 password: "strong-password-1".to_string(),
                 display_name: Some("Alex".to_string()),
                 device_name: Some("Desktop".to_string()),
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);

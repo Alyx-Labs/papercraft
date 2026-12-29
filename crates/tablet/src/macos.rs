@@ -450,7 +450,8 @@ pub fn keychain_store_secret(service: &str, account: &str, secret: &[u8]) -> Res
     }
     let (query, _s, _a) = keychain_base_query(service, acct)
         .ok_or_else(|| "Failed to construct macOS Keychain query.".to_string())?;
-    let data = cf_data(secret).ok_or_else(|| "Failed to allocate Keychain secret data.".to_string())?;
+    let data =
+        cf_data(secret).ok_or_else(|| "Failed to allocate Keychain secret data.".to_string())?;
     // SAFETY: Adds `kSecValueData` and `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` to `query`.
     let status = unsafe {
         let dict = query.0 as *mut c_void;
@@ -491,7 +492,9 @@ pub fn keychain_store_secret(service: &str, account: &str, secret: &[u8]) -> Res
         if update_status == ERR_SEC_SUCCESS {
             return Ok(());
         }
-        return Err(format!("macOS Keychain update failed (OSStatus {update_status})."));
+        return Err(format!(
+            "macOS Keychain update failed (OSStatus {update_status})."
+        ));
     }
     Err(format!("macOS Keychain store failed (OSStatus {status})."))
 }

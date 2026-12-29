@@ -19,6 +19,7 @@ pub mod color_picker;
 pub(crate) mod cover_art;
 pub mod customization_modals;
 pub mod data_privacy_modal;
+pub mod e2ee_modal;
 mod emoji_keycaps;
 pub mod export_modal;
 pub mod folder_modals;
@@ -915,6 +916,8 @@ pub struct ViewState {
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
     pub(crate) pending_storage_conflict: Option<transfer_overlay::PendingStorageConflict>,
     pub storage_status_feedback: Option<(bool, String)>,
+    pub e2ee_recovery: e2ee_modal::E2eeRecoveryModalState,
+    pub e2ee_unlock: e2ee_modal::E2eeUnlockModalState,
 }
 
 impl Default for ViewState {
@@ -1207,6 +1210,8 @@ impl Default for ViewState {
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
             pending_storage_conflict: None,
             storage_status_feedback: None,
+            e2ee_recovery: e2ee_modal::E2eeRecoveryModalState::default(),
+            e2ee_unlock: e2ee_modal::E2eeUnlockModalState::default(),
         }
     }
 }
@@ -6986,6 +6991,20 @@ impl PaperCraftApp {
             tokens.panel_bg,
             self.view.motion.modal.rendered.is_some(),
         );
+        if self.session.is_cloud_e2ee_locked()
+            && !self.is_blocking_transfer_active()
+            && !matches!(
+                self.view.active_modal,
+                Some(
+                    modal::ActiveModal::E2eeUnlock
+                        | modal::ActiveModal::SelectLocalAccount
+                        | modal::ActiveModal::AccountSync
+                        | modal::ActiveModal::AddAccount
+                )
+            )
+        {
+            e2ee_modal::open_unlock_modal(self);
+        }
         modal::show(self, ui);
         transfer_overlay::show_overlay(self, &ctx, &tokens);
         self.print_job_stepped_in_show_ui = false;
@@ -13212,6 +13231,7 @@ mod tests {
                 display_name: "U1".to_string(),
                 created_at_ms: 1,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             accepted_uploads: Vec::new(),
             accepted_page_hashes: HashMap::new(),

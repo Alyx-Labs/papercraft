@@ -3,15 +3,17 @@ use std::sync::mpsc;
 
 use papercraft_engine::web_storage::cloud_workspace_key;
 use papercraft_sync::{
-    ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleDriver, SyncCycleOutcome,
-    SyncError,
+    AccountKeyContext, ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleDriver,
+    SyncCycleOutcome, SyncError, create_key_bundle, decrypt_pull_response, decrypt_push_response,
+    encrypt_push_request, rewrap_bundle_with_new_password,
 };
 use papercraft_sync_protocol::{
-    ApiErrorBody, AuthResponse, ChangeEmailRequest, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
-    ERR_CODE_PASSWORD_RESET_REQUIRED, LocalDiscoverySummary, LogoutRequest, RefreshRequest,
-    ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
-    SyncPushResponse, SyncWaitResponse, UserProfile, normalize_server_url, now_unix_ms,
-    sanitize_server_id,
+    ApiErrorBody, AuthResponse, ChangeEmailRequest, E2eeBundleResponse, E2eeKdfParams,
+    E2eeKeyBundle, ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED,
+    FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse, LocalDiscoverySummary, LogoutRequest,
+    RefreshRequest, ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse,
+    SyncPushRequest, SyncPushResponse, SyncWaitResponse, UpsertE2eeBundleRequest, UserProfile,
+    normalize_server_url, now_unix_ms, sanitize_server_id,
 };
 use papercraft_ui_egui::sync_worker::{
     LocalNetworkPermissionKind, LocalNetworkTarget, SyncWorkerCommand, SyncWorkerEvent,
@@ -25,7 +27,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use crate::{web_locks, web_storage};
+use crate::{web_keystore, web_locks, web_storage};
 
 const CLOUD_SYNC_LOCK_LEASE_MS: f64 = 45_000.0;
 
@@ -177,6 +179,8 @@ async fn execute_async_command(
             mut session,
             current_password,
             new_password,
+            key_ctx,
+            existing_bundle,
         } => {
             let before = (
                 session.access_token.clone(),
@@ -188,6 +192,8 @@ async fn execute_async_command(
                 &mut session,
                 current_password,
                 new_password,
+                key_ctx,
+                existing_bundle,
             )
             .await;
             if matches!(evt, SyncWorkerEvent::PasswordChanged { .. })
@@ -216,7 +222,36 @@ async fn execute_async_command(
             session_generation,
             session,
             batch,
-        } => Some(exec_web_sync_now(session_generation, session, *batch, storage_ctrl, sink).await),
+            key_ctx,
+        } => Some(
+            exec_web_sync_now(
+                session_generation,
+                session,
+                *batch,
+                key_ctx,
+                storage_ctrl,
+                sink,
+            )
+            .await,
+        ),
+        SyncWorkerCommand::FetchE2eeBundle {
+            session_generation,
+            session,
+        } => Some(exec_web_fetch_e2ee_bundle(session_generation, session).await),
+        SyncWorkerCommand::UpsertE2eeBundle {
+            session_generation,
+            session,
+            bundle,
+            dek,
+            is_upgrade,
+        } => Some(
+            exec_web_upsert_e2ee_bundle(session_generation, session, bundle, dek, is_upgrade).await,
+        ),
+        SyncWorkerCommand::FinalizeE2eeUpgrade {
+            session_generation,
+            session,
+            key_epoch,
+        } => Some(exec_web_finalize_e2ee_upgrade(session_generation, session, key_epoch).await),
         SyncWorkerCommand::WatchChanges {
             session_generation,
             session,
@@ -235,14 +270,117 @@ async fn execute_async_command(
             .await,
         ),
         SyncWorkerCommand::Logout { session } => {
-            let url = format!("{}/api/v1/auth/logout", session.server_url);
-            let body = LogoutRequest {
-                refresh_token: Some(session.refresh_token),
-            };
-            let _: Result<serde_json::Value, SyncError> =
-                fetch_json(&url, "POST", Some(&session.access_token), Some(&body)).await;
+            exec_web_logout(session).await;
             None
         }
+    }
+}
+
+async fn exec_web_logout(session: ActiveAccountSession) {
+    let ks_id = papercraft_sync::account_keystore_id(
+        session.server_id.as_deref().unwrap_or(&session.server_url),
+        &session.user.user_id,
+    );
+    let _ = web_keystore::delete_wrapped_dek(&ks_id).await;
+    let url = format!("{}/api/v1/auth/logout", session.server_url);
+    let body = LogoutRequest {
+        refresh_token: Some(session.refresh_token),
+    };
+    let _: Result<serde_json::Value, SyncError> =
+        fetch_json(&url, "POST", Some(&session.access_token), Some(&body)).await;
+}
+
+async fn exec_web_fetch_e2ee_bundle(
+    session_generation: u64,
+    session: ActiveAccountSession,
+) -> SyncWorkerEvent {
+    let url = format!("{}/api/v1/e2ee/bundle", session.server_url);
+    match fetch_json::<(), E2eeBundleResponse>(&url, "GET", Some(&session.access_token), None).await
+    {
+        Ok(resp) => SyncWorkerEvent::E2eeBundleFetched {
+            session_generation,
+            user_id: session.user.user_id,
+            e2ee_state: resp.e2ee_state,
+            bundle: resp.bundle,
+        },
+        Err(err) => SyncWorkerEvent::E2eeBundleErr {
+            session_generation,
+            is_upgrade: false,
+            message: friendly_web_error_for_url(&session.server_url, &err).await,
+        },
+    }
+}
+
+async fn exec_web_upsert_e2ee_bundle(
+    session_generation: u64,
+    session: ActiveAccountSession,
+    bundle: E2eeKeyBundle,
+    dek: Option<std::sync::Arc<papercraft_sync::AccountDek>>,
+    is_upgrade: bool,
+) -> SyncWorkerEvent {
+    let url = format!("{}/api/v1/e2ee/bundle", session.server_url);
+    let req = UpsertE2eeBundleRequest {
+        bundle: bundle.clone(),
+    };
+    match fetch_json::<UpsertE2eeBundleRequest, E2eeBundleResponse>(
+        &url,
+        "POST",
+        Some(&session.access_token),
+        Some(&req),
+    )
+    .await
+    {
+        Ok(_) => {
+            if let Some(ref d) = dek {
+                let ks_id = papercraft_sync::account_keystore_id(
+                    session.server_id.as_deref().unwrap_or(&session.server_url),
+                    &session.user.user_id,
+                );
+                let _ = web_keystore::store_wrapped_dek(&ks_id, d).await;
+            }
+            SyncWorkerEvent::E2eeBundleUpserted {
+                session_generation,
+                bundle,
+                dek,
+                is_upgrade,
+            }
+        }
+        Err(err) => SyncWorkerEvent::E2eeBundleErr {
+            session_generation,
+            is_upgrade,
+            message: friendly_web_error_for_url(&session.server_url, &err).await,
+        },
+    }
+}
+
+async fn exec_web_finalize_e2ee_upgrade(
+    session_generation: u64,
+    session: ActiveAccountSession,
+    key_epoch: u32,
+) -> SyncWorkerEvent {
+    let url = format!("{}/api/v1/e2ee/finalize-upgrade", session.server_url);
+    let req = FinalizeE2eeUpgradeRequest { key_epoch };
+    match fetch_json::<FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse>(
+        &url,
+        "POST",
+        Some(&session.access_token),
+        Some(&req),
+    )
+    .await
+    {
+        Ok(_) => {
+            let ks_id = papercraft_sync::account_keystore_id(
+                session.server_id.as_deref().unwrap_or(&session.server_url),
+                &session.user.user_id,
+            );
+            let _ = web_keystore::load_wrapped_dek(&ks_id).await;
+            SyncWorkerEvent::E2eeUpgradeFinalized { session_generation }
+        }
+        Err(err) => SyncWorkerEvent::E2eeBundleErr {
+            session_generation,
+            is_upgrade: false,
+            message: friendly_web_error_for_url(&session.server_url, &err).await,
+        },
     }
 }
 
@@ -255,6 +393,8 @@ async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWor
         password,
         display_name,
         device_name,
+        dek,
+        recovery_key,
     } = cmd
     else {
         return SyncWorkerEvent::AuthErr {
@@ -263,6 +403,7 @@ async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWor
             message: "Invalid registration command.".to_string(),
         };
     };
+    let pw_for_bundle = password.clone();
     let req = match build_register_request(
         &email,
         username.as_deref(),
@@ -296,11 +437,45 @@ async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWor
             };
         }
     };
+    let bundle = match create_key_bundle(
+        &auth.user.user_id,
+        1,
+        &dek,
+        &pw_for_bundle,
+        &recovery_key,
+        E2eeKdfParams::default(),
+    ) {
+        Ok(b) => b,
+        Err(err) => {
+            return SyncWorkerEvent::AuthErr {
+                session_generation,
+                offline: false,
+                message: format!("Could not initialize encryption keys: {err}"),
+            };
+        }
+    };
+    let upsert_req = UpsertE2eeBundleRequest {
+        bundle: bundle.clone(),
+    };
+    let url = format!("{}/api/v1/e2ee/bundle", auth.server_url);
+    if let Ok(b_resp) = fetch_json::<UpsertE2eeBundleRequest, E2eeBundleResponse>(
+        &url,
+        "POST",
+        Some(&auth.access_token),
+        Some(&upsert_req),
+    )
+    .await
+    {
+        auth.user.e2ee_state = b_resp.e2ee_state;
+    }
+    let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
     match pull_with_refresh(&mut auth, 0).await {
         Ok((pull_resp, _)) => SyncWorkerEvent::AuthOk {
             session_generation,
             auth,
             initial_pull: Box::new(pull_resp),
+            unlocked_key_ctx: Some(key_ctx),
+            key_bundle: Some(bundle),
         },
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
@@ -369,6 +544,7 @@ async fn exec_web_sync_now(
     session_generation: u64,
     session: ActiveAccountSession,
     batch: SyncBatch,
+    key_ctx: Option<AccountKeyContext>,
     storage_ctrl: &web_storage::WebStorageController,
     sink: WebSink<'_>,
 ) -> SyncWorkerEvent {
@@ -380,76 +556,79 @@ async fn exec_web_sync_now(
     let evt_tx_lock = sink.evt_tx.clone();
     let ctx_lock = sink.ctx.cloned();
 
-    let locked_result =
-        web_locks::try_with_exclusive_lock_if_available(
-            &lock_name,
-            &tab_id,
-            CLOUD_SYNC_LOCK_LEASE_MS,
-            move || async move {
-                let mut active_session = session;
-                if let Some(latest) = ctrl
-                    .read_latest_cached_session(
+    let locked_result = web_locks::try_with_exclusive_lock_if_available(
+        &lock_name,
+        &tab_id,
+        CLOUD_SYNC_LOCK_LEASE_MS,
+        move || async move {
+            let mut active_session = session;
+            if let Some(latest) = ctrl
+                .read_latest_cached_session(
+                    &active_session.server_url,
+                    &active_session.user.user_id,
+                )
+                .await
+                && latest.last_auth_ms >= active_session.last_auth_ms
+                && (!latest.access_token.is_empty() || active_session.access_token.is_empty())
+            {
+                active_session = latest;
+            }
+            let before_access = active_session.access_token.clone();
+            let before_refresh = active_session.refresh_token.clone();
+            let before_auth_ms = active_session.last_auth_ms;
+
+            ctrl.broadcast_sync_lifecycle("sync_start", &ws_key_lock, false);
+            let inner_sink = WebSink {
+                evt_tx: &evt_tx_lock,
+                ctx: ctx_lock.as_ref(),
+            };
+            let cycle_res = match check_web_server_compatibility(
+                &active_session.server_url,
+                inner_sink,
+            )
+            .await
+            {
+                Ok(info) => {
+                    run_web_sync_cycle(&mut active_session, &batch, &info, key_ctx.as_ref()).await
+                }
+                Err(err) => Err((err, HashMap::new())),
+            };
+
+            // Persist and broadcast rotated tokens BEFORE releasing `papercraft:cloud-sync`.
+            if tokens_rotated(
+                &active_session,
+                &before_access,
+                &before_refresh,
+                before_auth_ms,
+            ) {
+                ctrl.persist_rotated_session_tokens(&active_session).await;
+            }
+            let had_changes = cycle_res.as_ref().is_ok_and(|o| {
+                o.pushed_count > 0
+                    || o.pulled_count > 0
+                    || o.updated_prefs.is_some()
+                    || !o.downloaded_folders.is_empty()
+            });
+            ctrl.broadcast_sync_lifecycle("sync_done", &ws_key_lock, had_changes);
+
+            match cycle_res {
+                Ok(outcome) => SyncWorkerEvent::SyncOk {
+                    session_generation,
+                    outcome: Box::new(outcome),
+                },
+                Err((err, attempted_push_bases)) => {
+                    web_sync_err_event(
                         &active_session.server_url,
-                        &active_session.user.user_id,
+                        session_generation,
+                        &err,
+                        attempted_push_bases,
                     )
                     .await
-                    && latest.last_auth_ms >= active_session.last_auth_ms
-                    && (!latest.access_token.is_empty() || active_session.access_token.is_empty())
-                {
-                    active_session = latest;
                 }
-                let before_access = active_session.access_token.clone();
-                let before_refresh = active_session.refresh_token.clone();
-                let before_auth_ms = active_session.last_auth_ms;
-
-                ctrl.broadcast_sync_lifecycle("sync_start", &ws_key_lock, false);
-                let inner_sink = WebSink {
-                    evt_tx: &evt_tx_lock,
-                    ctx: ctx_lock.as_ref(),
-                };
-                let cycle_res =
-                    match check_web_server_compatibility(&active_session.server_url, inner_sink)
-                        .await
-                    {
-                        Ok(info) => run_web_sync_cycle(&mut active_session, &batch, &info).await,
-                        Err(err) => Err((err, HashMap::new())),
-                    };
-
-                // Persist and broadcast rotated tokens BEFORE releasing `papercraft:cloud-sync`.
-                if tokens_rotated(
-                    &active_session,
-                    &before_access,
-                    &before_refresh,
-                    before_auth_ms,
-                ) {
-                    ctrl.persist_rotated_session_tokens(&active_session).await;
-                }
-                let had_changes = cycle_res.as_ref().is_ok_and(|o| {
-                    o.pushed_count > 0
-                        || o.pulled_count > 0
-                        || o.updated_prefs.is_some()
-                        || !o.downloaded_folders.is_empty()
-                });
-                ctrl.broadcast_sync_lifecycle("sync_done", &ws_key_lock, had_changes);
-
-                match cycle_res {
-                    Ok(outcome) => SyncWorkerEvent::SyncOk {
-                        session_generation,
-                        outcome: Box::new(outcome),
-                    },
-                    Err((err, attempted_push_bases)) => {
-                        web_sync_err_event(
-                            &active_session.server_url,
-                            session_generation,
-                            &err,
-                            attempted_push_bases,
-                        )
-                        .await
-                    }
-                }
-            },
-        )
-        .await;
+            }
+        },
+    )
+    .await;
 
     locked_result.unwrap_or(SyncWorkerEvent::SyncDeferredByPeer { session_generation })
 }
@@ -570,6 +749,8 @@ async fn exec_web_login(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWorker
             session_generation,
             auth,
             initial_pull: Box::new(pull_resp),
+            unlocked_key_ctx: None,
+            key_bundle: None,
         },
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
@@ -642,6 +823,8 @@ async fn exec_web_complete_password_reset(
             session_generation,
             auth,
             initial_pull: Box::new(pull_resp),
+            unlocked_key_ctx: None,
+            key_bundle: None,
         },
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
@@ -664,6 +847,8 @@ async fn exec_web_convert_local_account(
         password,
         device_name,
         upload_batch,
+        dek,
+        recovery_key,
     } = cmd
     else {
         return SyncWorkerEvent::ConvertLocalErr {
@@ -673,6 +858,7 @@ async fn exec_web_convert_local_account(
             message: "Invalid conversion command.".to_string(),
         };
     };
+    let pw_for_bundle = password.clone();
     let req =
         match build_register_request(&email, None, password, Some(source_nickname), &device_name) {
             Ok(req) => req,
@@ -723,13 +909,57 @@ async fn exec_web_convert_local_account(
         }
     };
 
+    let bundle = match create_key_bundle(
+        &auth.user.user_id,
+        1,
+        &dek,
+        &pw_for_bundle,
+        &recovery_key,
+        E2eeKdfParams::default(),
+    ) {
+        Ok(b) => b,
+        Err(err) => {
+            return SyncWorkerEvent::ConvertLocalErr {
+                session_generation,
+                source_profile_id,
+                offline: false,
+                message: format!("Could not initialize encryption keys: {err}"),
+            };
+        }
+    };
+    let upsert_req = UpsertE2eeBundleRequest {
+        bundle: bundle.clone(),
+    };
+    let b_url = format!("{}/api/v1/e2ee/bundle", auth.server_url);
+    match fetch_json::<UpsertE2eeBundleRequest, E2eeBundleResponse>(
+        &b_url,
+        "POST",
+        Some(&auth.access_token),
+        Some(&upsert_req),
+    )
+    .await
+    {
+        Ok(b_resp) => auth.user.e2ee_state = b_resp.e2ee_state,
+        Err(err) => {
+            return web_convert_err_event(
+                session_generation,
+                &auth.server_url,
+                source_profile_id,
+                &err,
+                false,
+            )
+            .await;
+        }
+    }
+    let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
+
     emit_web_progress(
         sink.evt_tx,
         sink.ctx,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
-            stage: format!("Uploading notebooks (0/{total_docs})..."),
+            stage: format!("Encrypting & uploading notebooks (0/{total_docs})..."),
             completed: 1,
             total: total_steps,
         },
@@ -739,7 +969,18 @@ async fn exec_web_convert_local_account(
     let mut uploaded_docs = 0usize;
     while let Some(push_req) = driver.next_push_request(&upload_batch) {
         let chunk_docs = push_req.changes.len();
-        let resp = match push_with_refresh(&mut auth, &push_req).await {
+        let (enc_req, enc_meta) = match encrypt_push_request(&key_ctx, push_req) {
+            Ok(pair) => pair,
+            Err(err) => {
+                return SyncWorkerEvent::ConvertLocalErr {
+                    session_generation,
+                    source_profile_id,
+                    offline: false,
+                    message: format!("Could not encrypt notebook upload: {err}"),
+                };
+            }
+        };
+        let resp = match push_with_refresh(&mut auth, &enc_req).await {
             Ok(resp) => resp,
             Err(err) => {
                 return web_convert_err_event(
@@ -752,7 +993,18 @@ async fn exec_web_convert_local_account(
                 .await;
             }
         };
-        driver.record_push_chunk_response(resp, &upload_batch);
+        let dec_resp = match decrypt_push_response(&key_ctx, resp, &enc_meta) {
+            Ok(d) => d,
+            Err(err) => {
+                return SyncWorkerEvent::ConvertLocalErr {
+                    session_generation,
+                    source_profile_id,
+                    offline: false,
+                    message: format!("Could not decrypt server acknowledgement: {err}"),
+                };
+            }
+        };
+        driver.record_push_chunk_response(dec_resp, &upload_batch);
         uploaded_docs = uploaded_docs.saturating_add(chunk_docs).min(total_docs);
         let done_step = if total_docs == 0 {
             2
@@ -765,7 +1017,9 @@ async fn exec_web_convert_local_account(
             SyncWorkerEvent::ConvertLocalProgress {
                 session_generation,
                 source_profile_id: source_profile_id.clone(),
-                stage: format!("Uploading notebooks ({uploaded_docs}/{total_docs})..."),
+                stage: format!(
+                    "Encrypting & uploading notebooks ({uploaded_docs}/{total_docs})..."
+                ),
                 completed: done_step,
                 total: total_steps,
             },
@@ -789,6 +1043,8 @@ async fn exec_web_convert_local_account(
             source_profile_id,
             auth,
             initial_pull: Box::new(pull_resp),
+            unlocked_key_ctx: Some(key_ctx),
+            key_bundle: Some(bundle),
         },
         Err(err) => {
             web_convert_err_event(
@@ -843,8 +1099,11 @@ async fn exec_web_change_password(
     session: &mut ActiveAccountSession,
     current_password: String,
     new_password: String,
+    key_ctx: Option<AccountKeyContext>,
+    existing_bundle: Option<E2eeKeyBundle>,
 ) -> SyncWorkerEvent {
-    let req = match build_change_password_request(current_password, new_password) {
+    let new_pw_wrap = new_password.clone();
+    let mut req = match build_change_password_request(current_password, new_password) {
         Ok(req) => req,
         Err(message) => {
             return SyncWorkerEvent::PasswordChangeErr {
@@ -855,6 +1114,29 @@ async fn exec_web_change_password(
             };
         }
     };
+    let updated_bundle = if let (Some(kctx), Some(bundle)) = (key_ctx, existing_bundle) {
+        match rewrap_bundle_with_new_password(
+            &session.user.user_id,
+            &bundle,
+            kctx.dek(),
+            &new_pw_wrap,
+        ) {
+            Ok(b) => {
+                req.updated_key_bundle = Some(b.clone());
+                Some(b)
+            }
+            Err(err) => {
+                return SyncWorkerEvent::PasswordChangeErr {
+                    session_generation,
+                    offline: false,
+                    unauthorized: false,
+                    message: format!("Could not re-wrap encryption key: {err}"),
+                };
+            }
+        }
+    } else {
+        None
+    };
     let server_url = session.server_url.clone();
     match web_post_profile_with_refresh(session, "/api/v1/auth/change-password", &req).await {
         Ok(profile) => {
@@ -862,6 +1144,7 @@ async fn exec_web_change_password(
             SyncWorkerEvent::PasswordChanged {
                 session_generation,
                 updated_session: session.clone(),
+                updated_bundle,
             }
         }
         Err(err) => SyncWorkerEvent::PasswordChangeErr {
@@ -988,6 +1271,7 @@ async fn run_web_sync_cycle(
     session: &mut ActiveAccountSession,
     batch: &SyncBatch,
     server_info: &ServerInfoResponse,
+    key_ctx: Option<&AccountKeyContext>,
 ) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
     let compat = ServerCompatibilityStatus::evaluate(server_info, env!("CARGO_PKG_VERSION"));
     if compat.is_blocked() {
@@ -999,9 +1283,14 @@ async fn run_web_sync_cycle(
     let mut did_pre_pull = false;
 
     if !batch.force_overwrite {
-        let (pre_pull, _) = pull_with_refresh(session, batch.client_cursor)
+        let (raw_pull, _) = pull_with_refresh(session, batch.client_cursor)
             .await
             .map_err(|err| (err, driver.attempted_push_bases()))?;
+        let pre_pull = match key_ctx {
+            Some(ctx) => decrypt_pull_response(ctx, raw_pull)
+                .map_err(|e| (SyncError::Crypto(e.to_string()), HashMap::new()))?,
+            None => raw_pull,
+        };
         driver.apply_pre_pull(pre_pull, batch);
         did_pre_pull = true;
         yield_to_browser().await;
@@ -1009,12 +1298,46 @@ async fn run_web_sync_cycle(
 
     while let Some(req) = driver.next_push_request(batch) {
         driver.note_push_dispatched();
-        match push_with_refresh(session, &req).await {
-            Ok(resp) => driver.record_push_chunk_response(resp, batch),
+        let (wire_req, enc_meta) = match key_ctx {
+            Some(ctx) => {
+                let (enc, meta) = encrypt_push_request(ctx, req).map_err(|e| {
+                    (
+                        SyncError::Crypto(e.to_string()),
+                        driver.attempted_push_bases(),
+                    )
+                })?;
+                (enc, Some(meta))
+            }
+            None => (req, None),
+        };
+        match push_with_refresh(session, &wire_req).await {
+            Ok(raw_resp) => {
+                let resp = match (key_ctx, enc_meta.as_ref()) {
+                    (Some(ctx), Some(meta)) => {
+                        decrypt_push_response(ctx, raw_resp, meta).map_err(|e| {
+                            (
+                                SyncError::Crypto(e.to_string()),
+                                driver.attempted_push_bases(),
+                            )
+                        })?
+                    }
+                    _ => raw_resp,
+                };
+                driver.record_push_chunk_response(resp, batch);
+            }
             Err(SyncError::Server { status: 409, .. }) if driver.can_retry_http_conflict() => {
-                let (pull_resp, _) = pull_with_refresh(session, driver.pull_since_cursor())
+                let (raw_pull, _) = pull_with_refresh(session, driver.pull_since_cursor())
                     .await
                     .map_err(|err| (err, driver.attempted_push_bases()))?;
+                let pull_resp = match key_ctx {
+                    Some(ctx) => decrypt_pull_response(ctx, raw_pull).map_err(|e| {
+                        (
+                            SyncError::Crypto(e.to_string()),
+                            driver.attempted_push_bases(),
+                        )
+                    })?,
+                    None => raw_pull,
+                };
                 if !driver.apply_http_conflict_pull(pull_resp, batch) {
                     break;
                 }
@@ -1025,9 +1348,18 @@ async fn run_web_sync_cycle(
     }
 
     if !did_pre_pull || driver.needs_final_pull() {
-        let (pull_resp, refreshed_on_pull) = pull_with_refresh(session, driver.pull_since_cursor())
+        let (raw_pull, refreshed_on_pull) = pull_with_refresh(session, driver.pull_since_cursor())
             .await
             .map_err(|err| (err, driver.attempted_push_bases()))?;
+        let pull_resp = match key_ctx {
+            Some(ctx) => decrypt_pull_response(ctx, raw_pull).map_err(|e| {
+                (
+                    SyncError::Crypto(e.to_string()),
+                    driver.attempted_push_bases(),
+                )
+            })?,
+            None => raw_pull,
+        };
         let token_changed = refreshed_on_pull || session.access_token != initial_access;
         Ok(driver.finish(pull_resp, token_changed.then(|| session.clone())))
     } else {
@@ -1262,5 +1594,10 @@ fn friendly_web_error(err: &SyncError) -> String {
         SyncError::Protocol(p) => p.to_string(),
         SyncError::IncompatibleServer(status) => status.to_string(),
         SyncError::Io(msg) | SyncError::InvalidResponse(msg) => msg.clone(),
+        SyncError::Crypto(msg) => format!("Encryption error: {msg}"),
+        SyncError::EncryptionLocked => {
+            "Unlock this synced account with your password or recovery key to resume syncing."
+                .to_string()
+        }
     }
 }

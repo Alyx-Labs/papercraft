@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 papercraft-tablet.workspace = true
+papercraft-sync.workspace = true
 papercraft-engine.workspace = true
 papercraft-ui-egui.workspace = true
 papercraft-updater.workspace = true

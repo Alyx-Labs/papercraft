@@ -559,7 +559,6 @@ impl FontPreviewCache {
         #[cfg(target_arch = "wasm32")]
         {
             paint_fallback_preview_label(ui.painter(), family, rect, font_size, fg);
-            return;
         }
 
         #[cfg(not(target_arch = "wasm32"))]

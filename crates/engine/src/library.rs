@@ -49,6 +49,8 @@ pub struct LocalStorageStatus {
     pub has_unsaved_write_error: bool,
     pub last_write_error: Option<String>,
     pub corrupt_notebook_files: Vec<String>,
+    pub wrong_account_notebook_files: Vec<String>,
+    pub encrypted_foreign_files: Vec<String>,
     pub newer_version_notebook_files: Vec<String>,
     pub corrupt_trash_files: Vec<String>,
     pub truncated_notebook_count: usize,
@@ -59,6 +61,8 @@ impl LocalStorageStatus {
     pub fn total_decode_issue_count(&self) -> usize {
         self.corrupt_notebook_files
             .len()
+            .saturating_add(self.wrong_account_notebook_files.len())
+            .saturating_add(self.encrypted_foreign_files.len())
             .saturating_add(self.newer_version_notebook_files.len())
             .saturating_add(self.corrupt_trash_files.len())
             .saturating_add(usize::from(self.truncated_notebook_count > 0))
@@ -1024,6 +1028,8 @@ pub(crate) fn count_ncraft_files_in_dir(dir: &Path) -> usize {
 #[derive(Default)]
 struct LibraryDecodeReport {
     corrupt_notebook_files: Vec<String>,
+    wrong_account_notebook_files: Vec<String>,
+    encrypted_foreign_files: Vec<String>,
     newer_version_notebook_files: Vec<String>,
     truncated_notebook_count: usize,
 }
@@ -1301,12 +1307,28 @@ fn read_library_entries_from_repo(
         }
         let raw = match repo.read_bytes(RepositoryArea::Root, &entry.name) {
             Ok(bytes) => bytes,
+            Err(StorageError::WrongAccount(_)) => {
+                log::warn!(
+                    "Isolating wrong-account encrypted notebook `{}`",
+                    entry.name
+                );
+                push_bounded_file_name(&mut report.wrong_account_notebook_files, &path);
+                continue;
+            }
             Err(err) => {
                 log::warn!("Failed reading notebook `{}`: {err}", entry.name);
                 push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
                 continue;
             }
         };
+        if !repo.is_encrypted() && papercraft_sync::is_pce1_envelope(&raw) {
+            log::warn!(
+                "Isolating encrypted notebook `{}` in unencrypted profile",
+                entry.name
+            );
+            push_bounded_file_name(&mut report.encrypted_foreign_files, &path);
+            continue;
+        }
         let doc = match decode_validated_notebook_bytes(&entry.name, entry.stamp, &raw) {
             Ok(doc) => doc,
             Err(FormatError::UnsupportedVersion(ver)) => {
@@ -1639,6 +1661,8 @@ impl Session {
             has_unsaved_write_error: false,
             last_write_error: None,
             corrupt_notebook_files: decode_report.corrupt_notebook_files,
+            wrong_account_notebook_files: decode_report.wrong_account_notebook_files,
+            encrypted_foreign_files: decode_report.encrypted_foreign_files,
             newer_version_notebook_files: decode_report.newer_version_notebook_files,
             corrupt_trash_files,
             truncated_notebook_count: decode_report.truncated_notebook_count,
@@ -2547,11 +2571,31 @@ impl Session {
         }
         let raw = match repo.read_bytes(RepositoryArea::Root, name) {
             Ok(bytes) => bytes,
+            Err(StorageError::WrongAccount(_)) => {
+                push_bounded_file_name(
+                    &mut self.library.storage_status.wrong_account_notebook_files,
+                    &path,
+                );
+                if !was_corrupt {
+                    report.newly_corrupt = report.newly_corrupt.saturating_add(1);
+                }
+                return;
+            }
             Err(_) => {
                 self.record_rescan_corrupt(&path, false, was_corrupt, report);
                 return;
             }
         };
+        if !repo.is_encrypted() && papercraft_sync::is_pce1_envelope(&raw) {
+            push_bounded_file_name(
+                &mut self.library.storage_status.encrypted_foreign_files,
+                &path,
+            );
+            if !was_corrupt {
+                report.newly_corrupt = report.newly_corrupt.saturating_add(1);
+            }
+            return;
+        }
         let mut doc = match decode_validated_notebook_bytes(name, stamp, &raw) {
             Ok(doc) => doc,
             Err(FormatError::UnsupportedVersion(_)) => {

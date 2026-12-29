@@ -9573,6 +9573,12 @@ fn cmd_package_export(
     id: &str,
     params: &Value,
 ) -> Result<Value, EngineError> {
+    if session.is_cloud_e2ee_locked() {
+        return Err(invalid(
+            id,
+            "Unlock this synced account before exporting a backup archive.",
+        ));
+    }
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
     let bytes = session.export_package_bytes()?;
     if p.in_memory == Some(true) {
@@ -9602,6 +9608,12 @@ fn cmd_package_import(
     id: &str,
     params: &Value,
 ) -> Result<Value, EngineError> {
+    if session.is_cloud_e2ee_locked() {
+        return Err(invalid(
+            id,
+            "Unlock this synced account before importing a backup archive.",
+        ));
+    }
     let p: ImportPackageParams = parse_params(id, params)?;
     let clean = sanitize_io_path(id, &p.path)?;
     let raw = std::fs::read(&clean)
@@ -9818,6 +9830,12 @@ fn parse_conflict_policy(
 
 fn cmd_storage_status(session: &Session) -> Result<Value, EngineError> {
     let summary = session.account_storage_summary();
+    let e2ee_status = match session.e2ee_status() {
+        crate::AccountE2eeStatus::NotApplicableLocal => "local_unencrypted",
+        crate::AccountE2eeStatus::Unlocked => "unlocked",
+        crate::AccountE2eeStatus::Locked => "locked",
+        crate::AccountE2eeStatus::UpgradeRequired => "upgrade_required",
+    };
     Ok(json!({
         "ownerId": summary.owner_id,
         "serverUrl": summary.server_url,
@@ -9831,6 +9849,9 @@ fn cmd_storage_status(session: &Session) -> Result<Value, EngineError> {
         "lockReason": summary.lock_reason,
         "corruptNotebookCount": summary.corrupt_notebook_count,
         "newerVersionNotebookCount": summary.newer_version_notebook_count,
+        "e2eeStatus": e2ee_status,
+        "keyStoreBackend": session.key_store_backend_name(),
+        "keyStorePersistent": session.is_key_store_persistent(),
     }))
 }
 

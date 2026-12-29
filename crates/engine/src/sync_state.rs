@@ -134,6 +134,10 @@ pub(crate) struct SessionSyncState {
     pub(crate) root_lock_reason: Option<String>,
     pub(crate) disk_space_probe: Option<DiskSpaceProbeFn>,
     pub(crate) repository_factory: Option<RepositoryFactory>,
+    pub(crate) key_store: Option<Arc<dyn papercraft_sync::SecureKeyStore>>,
+    pub(crate) active_key_ctx: Option<papercraft_sync::AccountKeyContext>,
+    pub(crate) cloud_e2ee_locked: bool,
+    pub(crate) cloud_e2ee_key_bundle: Option<papercraft_sync_protocol::E2eeKeyBundle>,
     pub(crate) track_manifest: bool,
     pub(crate) web_cache_enabled: bool,
     pub(crate) web_local_bundles: HashMap<String, CachedLibraryBundle>,
@@ -185,6 +189,10 @@ impl Default for SessionSyncState {
             root_lock_reason: None,
             disk_space_probe: None,
             repository_factory: None,
+            key_store: None,
+            active_key_ctx: None,
+            cloud_e2ee_locked: false,
+            cloud_e2ee_key_bundle: None,
             track_manifest: false,
             web_cache_enabled: false,
             web_local_bundles: HashMap::new(),
@@ -481,6 +489,13 @@ impl Session {
         let (locked, reason, last_trash_wall_ms) = match &manifest_outcome {
             StoreLoadOutcome::Loaded(m) => (root_locked, root_reason, m.last_trash_wall_ms),
             StoreLoadOutcome::Missing => (root_locked, root_reason, 0),
+            StoreLoadOutcome::Encrypted { .. } => (
+                true,
+                root_reason.or_else(|| {
+                    Some("Unlock this synced account with your password or Recovery Key.".to_string())
+                }),
+                0,
+            ),
             StoreLoadOutcome::Corrupt(err) => (
                 true,
                 root_reason.or_else(|| {
@@ -519,7 +534,7 @@ impl Session {
         (session, is_placeholder, manifest_outcome)
     }
 
-    fn resolve_owner_repository_with_adapters(
+    pub(crate) fn resolve_owner_repository_with_adapters(
         desktop_root: &Path,
         global: &GlobalSyncState,
         owner: &OwnerId,
@@ -688,6 +703,15 @@ impl Session {
         let mut global = match global_outcome {
             StoreLoadOutcome::Loaded(parsed) => parsed,
             StoreLoadOutcome::Missing => GlobalSyncState::with_defaults(default_device_name()),
+            StoreLoadOutcome::Encrypted { .. } => {
+                root_locked = true;
+                root_reason.get_or_insert_with(|| {
+                    format!(
+                        "`{GLOBAL_SYNC_FILE}` is unexpectedly encrypted; original file preserved untouched."
+                    )
+                });
+                GlobalSyncState::with_defaults(default_device_name())
+            }
             StoreLoadOutcome::Corrupt(err) => {
                 root_locked = true;
                 root_reason.get_or_insert_with(|| {
@@ -739,6 +763,45 @@ impl Session {
         {
             let uid = cached_acct.user.user_id.clone();
             let owner = OwnerId::CloudUser(uid);
+            let raw_repo_res = Self::resolve_owner_repository_with_adapters(
+                &root_dir,
+                &global,
+                &owner,
+                Some(&cached_acct.server_url),
+                &disk_space_probe,
+                &repository_factory,
+            );
+            let needs_unlock = cached_acct.user.e2ee_state
+                == papercraft_sync_protocol::E2eeAccountState::Active
+                || raw_repo_res
+                    .as_ref()
+                    .is_ok_and(|r| crate::e2ee::repo_has_encrypted_data(r.as_ref()));
+            if needs_unlock {
+                let mut session = Self::default();
+                session.notebooks.clear();
+                let mut blank = Document::default();
+                blank.sync_active_to_pages();
+                session.doc = Arc::new(blank);
+                session.library.write_frozen = true;
+                session.sync.desktop_root = Some(root_dir);
+                session.sync.desktop_lock = desktop_lock;
+                session.sync.root_storage_locked = root_locked;
+                session.sync.root_lock_reason = root_reason;
+                session.sync.disk_space_probe = disk_space_probe;
+                session.sync.repository_factory = repository_factory;
+                session.sync.track_manifest = true;
+                session.sync.global = global;
+                session.sync.active_server_session = Some(cached_acct);
+                session.sync.connection = SyncConnectionState::Offline;
+                session.sync.cloud_e2ee_locked = true;
+                if let Some(err) = initial_global_write_err {
+                    session.record_local_write_error(err);
+                }
+                if session.deduplicate_server_accounts() {
+                    session.sync_persist_global_state();
+                }
+                return session;
+            }
             let (mut session, is_placeholder, manifest_outcome) =
                 Self::open_desktop_workspace_for_owner(
                     &root_dir,
@@ -2167,6 +2230,21 @@ impl Session {
             self.sync.pending_web_delta.merge(del);
         }
 
+        let removed_server_id = self
+            .sync
+            .global
+            .cached_server_session(&norm_url, &clean_uid)
+            .and_then(|s| s.server_id.clone())
+            .or_else(|| {
+                self.sync
+                    .active_server_session
+                    .as_ref()
+                    .filter(|s| {
+                        s.user.user_id == clean_uid
+                            && server_urls_equivalent(&s.server_url, &norm_url)
+                    })
+                    .and_then(|s| s.server_id.clone())
+            });
         let removed_shortcut = self
             .sync
             .global
@@ -2188,8 +2266,10 @@ impl Session {
         }
         let any_removed =
             removed_shortcut || removed_binding.is_some() || had_disk_cache || had_web_cache;
+        self.delete_dek_for_account(removed_server_id.as_deref(), &norm_url, &clean_uid);
 
         if was_active {
+            self.clear_active_account_key_context(false);
             self.exit_active_cloud_workspace_to_local();
         } else {
             self.sync_persist_global_state();
@@ -2323,6 +2403,9 @@ impl Session {
         }
         self.flush_active_workspace_to_storage();
         self.sync.active_server_session = None;
+        self.sync.active_key_ctx = None;
+        self.sync.cloud_e2ee_locked = false;
+        self.sync.cloud_e2ee_key_bundle = None;
         self.sync.last_error = None;
         self.sync.last_conflict_notice = None;
         self.sync.sync_in_flight = false;
@@ -2383,6 +2466,52 @@ impl Session {
         };
         self.sync_persist_global_state();
 
+        let is_e2ee_active =
+            cached.user.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active;
+        let encrypted_on_disk = self.sync.desktop_root.as_ref().is_some_and(|root| {
+            let owner = OwnerId::CloudUser(cached.user.user_id.clone());
+            Self::resolve_owner_repository_with_adapters(
+                root,
+                &self.sync.global,
+                &owner,
+                Some(&cached.server_url),
+                &self.sync.disk_space_probe,
+                &self.sync.repository_factory,
+            )
+            .is_ok_and(|r| crate::e2ee::repo_has_encrypted_data(r.as_ref()))
+        });
+        if is_e2ee_active || encrypted_on_disk {
+            let mut next = Self::default();
+            next.notebooks.clear();
+            let mut blank = Document::default();
+            blank.sync_active_to_pages();
+            next.doc = Arc::new(blank);
+            next.library.write_frozen = true;
+            next.sync.desktop_root = self.sync.desktop_root.clone();
+            next.sync.desktop_lock = self.sync.desktop_lock.clone();
+            next.sync.lock_released_for_handoff = self.sync.lock_released_for_handoff;
+            next.sync.root_storage_locked = self.sync.root_storage_locked;
+            next.sync.root_lock_reason = self.sync.root_lock_reason.clone();
+            next.sync.disk_space_probe = self.sync.disk_space_probe.clone();
+            next.sync.repository_factory = self.sync.repository_factory.clone();
+            next.sync.key_store = self.sync.key_store.clone();
+            next.sync.web_cache_enabled = self.sync.web_cache_enabled;
+            next.sync.web_local_bundles = self.sync.web_local_bundles.clone();
+            next.sync.web_cloud_bundles = self.sync.web_cloud_bundles.clone();
+            next.sync.web_tracker = self.sync.web_tracker.clone();
+            next.sync.pending_web_delta = self.sync.pending_web_delta.clone();
+            next.sync.global = self.sync.global.clone();
+            next.sync.track_manifest = true;
+            next.sync.active_server_session = Some(cached);
+            next.sync.connection = SyncConnectionState::Offline;
+            next.sync.network_probed_offline = self.sync.network_probed_offline;
+            next.sync.cloud_e2ee_locked = true;
+            *self = next;
+            let _ = self.try_auto_unlock_active_cloud_account();
+            self.bump_revision();
+            return Ok(());
+        }
+
         let mut next = self.init_cloud_session_from_storage(&cached);
         next.sync.active_server_session = Some(cached);
         next.sync.connection = SyncConnectionState::Offline;
@@ -2434,7 +2563,72 @@ impl Session {
         };
         self.sync_persist_global_state();
 
+        if initial_pull.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active {
+            auth.user.e2ee_state = papercraft_sync_protocol::E2eeAccountState::Active;
+            self.sync.global.upsert_cached_server_session(auth.clone());
+            self.sync_persist_global_state();
+        }
+        let has_matching_key = self
+            .sync
+            .active_key_ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.account_id == auth.user.user_id);
+        let encrypted_on_disk = self.sync.desktop_root.as_ref().is_some_and(|root| {
+            let owner = OwnerId::CloudUser(auth.user.user_id.clone());
+            Self::resolve_owner_repository_with_adapters(
+                root,
+                &self.sync.global,
+                &owner,
+                Some(&auth.server_url),
+                &self.sync.disk_space_probe,
+                &self.sync.repository_factory,
+            )
+            .is_ok_and(|r| crate::e2ee::repo_has_encrypted_data(r.as_ref()))
+        });
+        let must_lock = !has_matching_key
+            && (auth.user.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active
+                || initial_pull.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active
+                || encrypted_on_disk);
+        if must_lock {
+            let bundle = initial_pull
+                .e2ee_key_bundle
+                .clone()
+                .or_else(|| self.sync.cloud_e2ee_key_bundle.clone());
+            let mut next = Self::default();
+            next.notebooks.clear();
+            let mut blank = Document::default();
+            blank.sync_active_to_pages();
+            next.doc = Arc::new(blank);
+            next.library.write_frozen = true;
+            next.sync.desktop_root = self.sync.desktop_root.clone();
+            next.sync.desktop_lock = self.sync.desktop_lock.clone();
+            next.sync.lock_released_for_handoff = self.sync.lock_released_for_handoff;
+            next.sync.root_storage_locked = self.sync.root_storage_locked;
+            next.sync.root_lock_reason = self.sync.root_lock_reason.clone();
+            next.sync.disk_space_probe = self.sync.disk_space_probe.clone();
+            next.sync.repository_factory = self.sync.repository_factory.clone();
+            next.sync.key_store = self.sync.key_store.clone();
+            next.sync.web_cache_enabled = self.sync.web_cache_enabled;
+            next.sync.web_local_bundles = self.sync.web_local_bundles.clone();
+            next.sync.web_cloud_bundles = self.sync.web_cloud_bundles.clone();
+            next.sync.web_tracker = self.sync.web_tracker.clone();
+            next.sync.pending_web_delta = self.sync.pending_web_delta.clone();
+            next.sync.global = self.sync.global.clone();
+            next.sync.track_manifest = true;
+            next.sync.active_server_session = Some(auth);
+            next.sync.connection = SyncConnectionState::Offline;
+            next.sync.cloud_e2ee_locked = true;
+            next.sync.cloud_e2ee_key_bundle = bundle;
+            *self = next;
+            let _ = self.try_auto_unlock_active_cloud_account();
+            self.bump_revision();
+            return;
+        }
+
         let mut next = self.init_cloud_session_from_storage(&auth);
+        if let Some(bundle) = initial_pull.e2ee_key_bundle.clone() {
+            next.sync.cloud_e2ee_key_bundle = Some(bundle);
+        }
         let was_empty = next.notebooks.is_empty() && next.sync.manifest.last_server_cursor == 0;
         let had_saved_active =
             !sanitize_notebook_id(&next.sync.manifest.active_notebook_id).is_empty();
@@ -2443,8 +2637,10 @@ impl Session {
             && next.sync.manifest.last_server_cursor == 0
             && next.notebooks.is_empty()
         {
-            if let Some(ref rp) = outcome.updated_prefs {
-                let clean_rp = rp.prefs.clone().sanitized();
+            if let Some(ref rp) = outcome.updated_prefs
+                && let Some(ref raw_p) = rp.prefs
+            {
+                let clean_rp = raw_p.sanitized();
                 next.sync.manifest.record_remote_prefs(&clean_rp);
                 next.apply_remote_prefs_preserving_folders_with_policy(&clean_rp, true);
                 next.sync.manifest.prefs_version = rp.version;
@@ -2486,6 +2682,17 @@ impl Session {
         let keep_root_reason = self.sync.root_lock_reason.clone();
         let keep_disk_probe = self.sync.disk_space_probe.clone();
         let keep_repo_factory = self.sync.repository_factory.clone();
+        let keep_key_store = self.sync.key_store.clone();
+        let keep_key_ctx = self
+            .sync
+            .active_key_ctx
+            .clone()
+            .filter(|ctx| ctx.account_id == auth.user.user_id);
+        let keep_key_bundle = if keep_key_ctx.is_some() {
+            self.sync.cloud_e2ee_key_bundle.clone()
+        } else {
+            None
+        };
         let keep_web_enabled = self.sync.web_cache_enabled;
         let keep_web_locals = self.sync.web_local_bundles.clone();
         let keep_web_clouds = self.sync.web_cloud_bundles.clone();
@@ -2496,7 +2703,29 @@ impl Session {
         let owner = OwnerId::CloudUser(uid.clone());
 
         if let Some(ref root) = keep_root {
-            let (mut next, is_placeholder, manifest_outcome) =
+            let (mut next, is_placeholder, manifest_outcome) = if let Some(ref ctx) = keep_key_ctx
+                && let Ok(raw_repo) = Self::resolve_owner_repository_with_adapters(
+                    root,
+                    &keep_global,
+                    &owner,
+                    Some(&auth.server_url),
+                    &keep_disk_probe,
+                    &keep_repo_factory,
+                ) {
+                let repo: Arc<dyn LocalNotebookRepository> =
+                    if crate::e2ee::repo_has_encrypted_data(raw_repo.as_ref())
+                        || auth.user.e2ee_state
+                            == papercraft_sync_protocol::E2eeAccountState::Active
+                    {
+                        Arc::new(papercraft_sync::EncryptedNotebookRepository::new(
+                            raw_repo,
+                            ctx.clone(),
+                        ))
+                    } else {
+                        raw_repo
+                    };
+                Self::open_desktop_workspace_repo(repo, keep_root_locked, keep_root_reason.clone())
+            } else {
                 Self::open_desktop_workspace_for_owner(
                     root,
                     &keep_global,
@@ -2506,7 +2735,8 @@ impl Session {
                     &keep_repo_factory,
                     keep_root_locked,
                     keep_root_reason.clone(),
-                );
+                )
+            };
             next.sync.desktop_root = Some(root.clone());
             next.sync.desktop_lock = keep_lock;
             next.sync.lock_released_for_handoff = keep_handoff;
@@ -2514,6 +2744,9 @@ impl Session {
             next.sync.root_lock_reason = keep_root_reason;
             next.sync.disk_space_probe = keep_disk_probe;
             next.sync.repository_factory = keep_repo_factory;
+            next.sync.key_store = keep_key_store;
+            next.sync.active_key_ctx = keep_key_ctx;
+            next.sync.cloud_e2ee_key_bundle = keep_key_bundle;
             next.sync.web_cache_enabled = keep_web_enabled;
             next.sync.web_local_bundles = keep_web_locals;
             next.sync.web_cloud_bundles = keep_web_clouds;
@@ -2548,6 +2781,9 @@ impl Session {
                 empty
             };
             next.sync.desktop_root = None;
+            next.sync.key_store = keep_key_store;
+            next.sync.active_key_ctx = keep_key_ctx;
+            next.sync.cloud_e2ee_key_bundle = keep_key_bundle;
             next.sync.web_cache_enabled = true;
             next.sync.web_local_bundles = keep_web_locals;
             next.sync.web_cloud_bundles = keep_web_clouds;
@@ -2572,6 +2808,9 @@ impl Session {
         blank.sync_active_to_pages();
         next.doc = Arc::new(blank);
         next.sync.global = keep_global;
+        next.sync.key_store = keep_key_store;
+        next.sync.active_key_ctx = keep_key_ctx;
+        next.sync.cloud_e2ee_key_bundle = keep_key_bundle;
         next.sync.track_manifest = true;
         next.sync.manifest.owner_id = Some(owner);
         next.sync.slot_ids.clear();
@@ -2587,6 +2826,11 @@ impl Session {
     pub fn sign_out_from_server_session(&mut self) -> bool {
         if let Some(acct) = self.sync.active_server_session.clone() {
             self.flush_active_workspace_to_storage();
+            self.delete_dek_for_account(
+                acct.server_id.as_deref(),
+                &acct.server_url,
+                &acct.user.user_id,
+            );
             self.sync
                 .global
                 .remove_cached_server_session(&acct.server_url, &acct.user.user_id);
@@ -2614,6 +2858,7 @@ impl Session {
         let keep_root_reason = self.sync.root_lock_reason.clone();
         let keep_disk_probe = self.sync.disk_space_probe.clone();
         let keep_repo_factory = self.sync.repository_factory.clone();
+        let keep_key_store = self.sync.key_store.clone();
         let keep_web_enabled = self.sync.web_cache_enabled;
         let keep_web_bundles = self.sync.web_local_bundles.clone();
         let keep_web_clouds = self.sync.web_cloud_bundles.clone();
@@ -2643,6 +2888,10 @@ impl Session {
         next.sync.root_lock_reason = keep_root_reason;
         next.sync.disk_space_probe = keep_disk_probe;
         next.sync.repository_factory = keep_repo_factory;
+        next.sync.key_store = keep_key_store;
+        next.sync.active_key_ctx = None;
+        next.sync.cloud_e2ee_locked = false;
+        next.sync.cloud_e2ee_key_bundle = None;
         next.sync.web_cache_enabled = keep_web_enabled;
         next.sync.web_local_bundles = keep_web_bundles;
         next.sync.web_cloud_bundles = keep_web_clouds;
@@ -2735,13 +2984,17 @@ impl Session {
                 deleted: false,
                 updated_at_ms: now,
                 deleted_at_ms: None,
+                encrypted_payload_b64: None,
+                ciphertext_sha256: None,
             })
             .collect();
 
         let prefs_push = Some(LocalPrefsPush {
             base_version: 0,
             content_hash: canonical_prefs_hash(&clean_prefs),
-            prefs: clean_prefs,
+            prefs: Some(clean_prefs),
+            encrypted_prefs_b64: None,
+            ciphertext_sha256: None,
         });
 
         Ok((
@@ -3006,6 +3259,7 @@ impl Session {
             let keep_root_reason = self.sync.root_lock_reason.clone();
             let keep_disk_probe = self.sync.disk_space_probe.clone();
             let keep_repo_factory = self.sync.repository_factory.clone();
+            let keep_key_store = self.sync.key_store.clone();
             let keep_global = self.sync.global.clone();
             let keep_web_enabled = self.sync.web_cache_enabled;
             let keep_web_locals = self.sync.web_local_bundles.clone();
@@ -3031,6 +3285,10 @@ impl Session {
             self.sync.root_lock_reason = keep_root_reason;
             self.sync.disk_space_probe = keep_disk_probe;
             self.sync.repository_factory = keep_repo_factory;
+            self.sync.key_store = keep_key_store;
+            self.sync.active_key_ctx = None;
+            self.sync.cloud_e2ee_locked = false;
+            self.sync.cloud_e2ee_key_bundle = None;
             self.sync.web_cache_enabled = keep_web_enabled;
             self.sync.web_local_bundles = keep_web_locals;
             self.sync.web_cloud_bundles = keep_web_clouds;
@@ -3053,6 +3311,10 @@ impl Session {
                 .unwrap_or_else(starter_web_bundle);
             let mut next = restore_web_bundle(&bundle);
             next.sync.global = self.sync.global.clone();
+            next.sync.key_store = self.sync.key_store.clone();
+            next.sync.active_key_ctx = None;
+            next.sync.cloud_e2ee_locked = false;
+            next.sync.cloud_e2ee_key_bundle = None;
             next.sync.active_server_session = None;
             next.sync.web_cache_enabled = true;
             next.sync.track_manifest = true;
@@ -3273,6 +3535,8 @@ impl Session {
                 deleted: f.deleted_at_ms.is_some(),
                 updated_at_ms: f.updated_at_ms,
                 deleted_at_ms: f.deleted_at_ms,
+                encrypted_payload_b64: None,
+                ciphertext_sha256: None,
             })
             .collect();
 
@@ -3296,7 +3560,9 @@ impl Session {
             Some(LocalPrefsPush {
                 base_version: self.sync.manifest.prefs_version,
                 content_hash,
-                prefs: syncable,
+                prefs: Some(syncable),
+                encrypted_prefs_b64: None,
+                ciphertext_sha256: None,
             })
         } else {
             self.sync.in_flight_pushed_prefs = None;
@@ -3500,7 +3766,10 @@ impl Session {
             return false;
         }
 
-        let clean_rp = rp.prefs.clone().sanitized();
+        let Some(ref raw_p) = rp.prefs else {
+            return false;
+        };
+        let clean_rp = raw_p.sanitized();
         self.sync.manifest.record_remote_prefs(&clean_rp);
         if !self.sync.manifest.prefs_dirty && !self.sync.prefs_dirty_pending {
             let prev_prefs = self.prefs.clone();
@@ -3769,9 +4038,9 @@ impl Session {
         self.sync.manifest = match manifest_outcome {
             StoreLoadOutcome::Loaded(m) => m,
             StoreLoadOutcome::Missing => SyncManifest::default(),
-            StoreLoadOutcome::Corrupt(_) | StoreLoadOutcome::NewerSchema { .. } => {
-                SyncManifest::default()
-            }
+            StoreLoadOutcome::Corrupt(_)
+            | StoreLoadOutcome::NewerSchema { .. }
+            | StoreLoadOutcome::Encrypted { .. } => SyncManifest::default(),
         };
         if !owner.is_cloud()
             && self
@@ -4184,7 +4453,7 @@ impl Session {
         Ok(())
     }
 
-    fn sync_persist_global_state(&mut self) {
+    pub(crate) fn sync_persist_global_state(&mut self) {
         if self.is_local_storage_locked() {
             return;
         }
@@ -5573,6 +5842,7 @@ mod tests {
                 display_name: username.to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc-secret-token".to_string(),
             refresh_token: "ref-secret-token".to_string(),
@@ -5591,6 +5861,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         }
     }
 
@@ -5713,9 +5985,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&remote_doc),
                 meta_updated_at_ms: 2000,
                 document: Some(remote_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
 
         session.enter_online_server_session(acct.clone(), pull);
@@ -6125,9 +6401,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&cloud_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(cloud_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
         session
@@ -6206,7 +6486,14 @@ mod tests {
         assert_eq!(batch.folder_changes.len(), 1);
         assert_eq!(batch.folder_changes[0].path, "Physics");
         assert_eq!(
-            batch.prefs_push.as_ref().unwrap().prefs.theme,
+            batch
+                .prefs_push
+                .as_ref()
+                .unwrap()
+                .prefs
+                .as_ref()
+                .unwrap()
+                .theme,
             UiTheme::Light
         );
         assert!(bruno_dir.is_dir());
@@ -6229,9 +6516,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&uploaded_doc),
                 meta_updated_at_ms: 500,
                 document: Some(uploaded_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.complete_local_account_conversion(&bruno_id, acct, pull);
 
@@ -6924,9 +7215,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&doc),
                 meta_updated_at_ms: 1000,
                 document: Some(doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
         assert_eq!(session.cloud_pending_changes_count(), 0);
@@ -7012,9 +7307,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&synced_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(synced_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
         assert_eq!(session.cloud_pending_changes_count(), 0);
@@ -7076,9 +7375,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&web_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(web_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         web.enter_online_server_session(web_acct, web_pull);
         web.execute(
@@ -7140,6 +7443,8 @@ mod tests {
             meta_hash: canonical_document_meta_hash(&synced_doc),
             meta_updated_at_ms: 1000,
             document: Some(synced_doc),
+            encrypted_blob_b64: None,
+            ciphertext_sha256: None,
         };
         let pull = SyncPullResponse {
             server_cursor: 1,
@@ -7147,6 +7452,8 @@ mod tests {
             notebooks: vec![remote_record.clone()],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
         assert_eq!(session.cloud_pending_changes_count(), 0);
@@ -7174,6 +7481,8 @@ mod tests {
             notebooks: vec![remote_record],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, reauth_pull);
 
@@ -7233,9 +7542,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&cloud_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(cloud_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
         assert!(has_notebook_title(&session, "Cloud Only Doc"));
@@ -7283,9 +7596,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&bob_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(bob_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct_b, pull_b);
 
@@ -7566,6 +7883,8 @@ mod tests {
                     meta_hash: canonical_document_meta_hash(&old_doc),
                     meta_updated_at_ms: 1_000,
                     document: Some(old_doc),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
                 },
                 RemoteNotebookRecord {
                     notebook_id: recent_doc.id.clone(),
@@ -7580,10 +7899,14 @@ mod tests {
                     meta_hash: canonical_document_meta_hash(&recent_doc),
                     meta_updated_at_ms: 9_000,
                     document: Some(recent_doc),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
                 },
             ],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
 
         session.enter_online_server_session(acct, pull);
@@ -7650,9 +7973,13 @@ mod tests {
                     meta_hash: shared_meta.clone(),
                     meta_updated_at_ms: 9_999,
                     document: Some(local_doc),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
                 }],
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: Default::default(),
+                e2ee_key_bundle: None,
             },
         );
         assert_eq!(session.notebooks[0].updated_at_ms, 9_999);
@@ -7724,8 +8051,12 @@ mod tests {
                     version: 1,
                     updated_at_ms: 1_000,
                     content_hash: initial_hash,
-                    prefs: initial_prefs,
+                    prefs: Some(initial_prefs),
+                    encrypted_prefs_b64: None,
+                    ciphertext_sha256: None,
                 }),
+                e2ee_state: Default::default(),
+                e2ee_key_bundle: None,
             },
         );
 
@@ -7763,7 +8094,9 @@ mod tests {
                 version: 2,
                 updated_at_ms: 2_000,
                 content_hash: remote_v2_hash,
-                prefs: remote_v2,
+                prefs: Some(remote_v2),
+                encrypted_prefs_b64: None,
+                ciphertext_sha256: None,
             }),
             ack_prefs: None,
             pushed_count: 0,
@@ -7871,9 +8204,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&base_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(base_doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
 
@@ -7958,9 +8295,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&base_doc),
                 meta_updated_at_ms: 1000,
                 document: Some(base_doc.clone()),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
 
@@ -8107,9 +8448,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&local),
                 meta_updated_at_ms: 1000,
                 document: Some(local.clone()),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
         session.notebooks[0] = Arc::new(local);
@@ -8330,9 +8675,13 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&base),
                 meta_updated_at_ms: 5000,
                 document: Some(base.clone()),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), initial_pull);
         assert_eq!(session.notebooks[0].texts[0].text, "Base line");
@@ -8458,7 +8807,9 @@ mod tests {
                 version,
                 updated_at_ms: version as i64 * 1_000,
                 content_hash: hash,
-                prefs,
+                prefs: Some(prefs),
+                encrypted_prefs_b64: None,
+                ciphertext_sha256: None,
             }),
             ack_prefs: None,
             pushed_count: 0,
@@ -8510,8 +8861,12 @@ mod tests {
                 version,
                 updated_at_ms: version as i64 * 1_000,
                 content_hash: hash,
-                prefs,
+                prefs: Some(prefs),
+                encrypted_prefs_b64: None,
+                ciphertext_sha256: None,
             }),
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         }
     }
 
@@ -8582,14 +8937,27 @@ mod tests {
             .prefs_push
             .expect("toolbar_auto_hide push");
         assert_appearance_toolbar_scale(
-            &push_auto_hide.prefs,
+            push_auto_hide.prefs.as_ref().unwrap(),
             UiTheme::Light,
             papercraft_doc::ToolbarPosition::Top,
             1.0,
         );
-        assert!(!push_auto_hide.prefs.infinite_theme.enabled);
-        assert!(!push_auto_hide.prefs.auto_contrast_with_theme);
-        assert!(push_auto_hide.prefs.toolbar_auto_hide);
+        assert!(
+            !push_auto_hide
+                .prefs
+                .as_ref()
+                .unwrap()
+                .infinite_theme
+                .enabled
+        );
+        assert!(
+            !push_auto_hide
+                .prefs
+                .as_ref()
+                .unwrap()
+                .auto_contrast_with_theme
+        );
+        assert!(push_auto_hide.prefs.as_ref().unwrap().toolbar_auto_hide);
         dev_a
             .apply_sync_outcome(make_ack_prefs_outcome(
                 acct.user,
@@ -8621,15 +8989,15 @@ mod tests {
             .expect("enabling sync must push Device A prefs");
         assert_eq!(push_on.base_version, 2);
         assert_appearance_toolbar_scale(
-            &push_on.prefs,
+            push_on.prefs.as_ref().unwrap(),
             UiTheme::Dark,
             papercraft_doc::ToolbarPosition::Bottom,
             1.25,
         );
-        assert!(push_on.prefs.infinite_theme.enabled);
-        assert!((push_on.prefs.infinite_theme.hue_degrees - 140.0).abs() < 1e-4);
-        assert!(push_on.prefs.auto_contrast_with_theme);
-        assert!(push_on.prefs.toolbar_position_customized);
+        assert!(push_on.prefs.as_ref().unwrap().infinite_theme.enabled);
+        assert!((push_on.prefs.as_ref().unwrap().infinite_theme.hue_degrees - 140.0).abs() < 1e-4);
+        assert!(push_on.prefs.as_ref().unwrap().auto_contrast_with_theme);
+        assert!(push_on.prefs.as_ref().unwrap().toolbar_position_customized);
     }
 
     fn verify_infinite_preset_and_partial_disable_sync(
@@ -8650,10 +9018,20 @@ mod tests {
             .unwrap()
             .prefs_push
             .expect("infinite preset push when sync_theme is enabled");
-        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 1);
         assert_eq!(
             dev_c_preset_push
                 .prefs
+                .as_ref()
+                .unwrap()
+                .infinite_theme_presets
+                .len(),
+            1
+        );
+        assert_eq!(
+            dev_c_preset_push
+                .prefs
+                .as_ref()
+                .unwrap()
                 .infinite_theme_presets
                 .last()
                 .map(|p| p.name.as_str()),
@@ -8699,8 +9077,9 @@ mod tests {
             .unwrap()
             .prefs_push
             .expect("theme and ui_scale change pushes");
+        let v4_prefs = dev_c_push.prefs.clone().unwrap();
         assert_appearance_toolbar_scale(
-            &dev_c_push.prefs,
+            &v4_prefs,
             UiTheme::Dark,
             papercraft_doc::ToolbarPosition::Bottom,
             1.4,
@@ -8708,7 +9087,6 @@ mod tests {
 
         // Device A pulls v4 from Device C: Device A updates theme to Dark and ui_scale to 1.4 while
         // keeping Bottom, whereas Device B (all switches OFF) still stays Dark + Left + 1.5 scale.
-        let v4_prefs = dev_c_push.prefs;
         dev_a
             .apply_sync_outcome(make_remote_prefs_outcome(
                 user.clone(),
@@ -8800,14 +9178,14 @@ mod tests {
             .prefs_push
             .expect("snap setting push");
         assert_appearance_toolbar_scale(
-            &dev_b_push.prefs,
+            dev_b_push.prefs.as_ref().unwrap(),
             UiTheme::Light,
             papercraft_doc::ToolbarPosition::Bottom,
             1.25,
         );
-        assert!(dev_b_push.prefs.infinite_theme.enabled);
-        assert!(dev_b_push.prefs.auto_contrast_with_theme);
-        assert!(!dev_b_push.prefs.snap_to_grid);
+        assert!(dev_b_push.prefs.as_ref().unwrap().infinite_theme.enabled);
+        assert!(dev_b_push.prefs.as_ref().unwrap().auto_contrast_with_theme);
+        assert!(!dev_b_push.prefs.as_ref().unwrap().snap_to_grid);
         dev_b
             .apply_sync_outcome(make_ack_prefs_outcome(
                 acct.user.clone(),
@@ -8879,6 +9257,8 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: Default::default(),
+                e2ee_key_bundle: None,
             },
         );
         session
@@ -9346,7 +9726,9 @@ mod tests {
             version: 5,
             updated_at_ms: 5_000,
             content_hash: papercraft_sync_protocol::canonical_prefs_hash(&v5_prefs),
-            prefs: v5_prefs.clone(),
+            prefs: Some(v5_prefs.clone()),
+            encrypted_prefs_b64: None,
+            ciphertext_sha256: None,
         });
         session.apply_sync_outcome(ack_and_stale).unwrap();
         assert_eq!(session.synced_prefs_version(), 6);
@@ -9385,7 +9767,7 @@ mod tests {
             .apply_sync_outcome(make_remote_prefs_outcome(
                 acct.user.clone(),
                 6,
-                push_v6.prefs.clone(),
+                push_v6.prefs.clone().unwrap(),
                 6,
             ))
             .unwrap();
@@ -9406,7 +9788,7 @@ mod tests {
             .expect("grid push");
         assert_eq!(grid_push.base_version, 6);
         assert_eq!(
-            grid_push.prefs.library_view_mode,
+            grid_push.prefs.as_ref().unwrap().library_view_mode,
             papercraft_doc::LibraryViewMode::Grid
         );
 
@@ -9447,7 +9829,7 @@ mod tests {
             .expect("follow-up push for toggled-back List");
         assert_eq!(follow_up.base_version, 7);
         assert_eq!(
-            follow_up.prefs.library_view_mode,
+            follow_up.prefs.as_ref().unwrap().library_view_mode,
             papercraft_doc::LibraryViewMode::List
         );
     }

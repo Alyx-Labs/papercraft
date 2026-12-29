@@ -2456,6 +2456,158 @@ fn draw_account_storage_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
     }
 }
 
+fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let e2ee = app.session.e2ee_status();
+    let backend = app.session.key_store_backend_name();
+    let persistent = app.session.is_key_store_persistent();
+    let busy = app.is_blocking_transfer_active();
+    let server_url = app
+        .session
+        .active_account_session()
+        .map(|s| s.server_url.clone())
+        .unwrap_or_default();
+
+    let (badge, badge_color, badge_icon, desc) = match e2ee {
+        papercraft_engine::AccountE2eeStatus::NotApplicableLocal => (
+            "Local Only",
+            t.text_muted,
+            Icon::LockOpen,
+            "Local profiles save unencrypted .pcraft v2 files for simple manual transfer.",
+        ),
+        papercraft_engine::AccountE2eeStatus::Unlocked => (
+            "Encrypted (E2EE)",
+            t.success_fg,
+            Icon::Lock,
+            "Notebooks, trash, preferences, and synced server blobs are encrypted with XChaCha20-Poly1305.",
+        ),
+        papercraft_engine::AccountE2eeStatus::Locked => (
+            "Locked",
+            t.warning_fg,
+            Icon::Lock,
+            "Enter your account password or recovery key to decrypt this synced account on this device.",
+        ),
+        papercraft_engine::AccountE2eeStatus::UpgradeRequired => (
+            "Unencrypted",
+            t.warning_fg,
+            Icon::LockOpen,
+            "This synced account has not yet enabled end-to-end encryption.",
+        ),
+    };
+
+    let mut open_unlock = false;
+    let mut open_enable = false;
+    let mut open_rotate = false;
+    let mut lock_now = false;
+
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            badge_icon,
+            "Encryption & Privacy",
+            "How account notebooks are protected at rest and during sync.",
+            t,
+        );
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Status").size(12.5).color(t.text_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::squircle::SquircleFrame::new()
+                    .fill(badge_color.gamma_multiply(0.14))
+                    .stroke(Stroke::new(1.0, badge_color.gamma_multiply(0.45)))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(crate::theme::ui_label_strong(badge, 11.5, badge_color));
+                    });
+            });
+        });
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(desc).size(11.8).color(t.text_muted)).wrap());
+
+        if e2ee != papercraft_engine::AccountE2eeStatus::NotApplicableLocal {
+            ui.add_space(6.0);
+            let ks_note = if persistent {
+                format!("Device key store: {backend} (never stored inside your notebook folder).")
+            } else {
+                format!("Device key store: {backend} (password requested again on launch).")
+            };
+            ui.add(egui::Label::new(crate::theme::ui_caption(&ks_note, t.text_muted)).wrap());
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                match e2ee {
+                    papercraft_engine::AccountE2eeStatus::Locked => {
+                        if compact_icon_button(ui, Icon::LockOpen, Some("Unlock…"), true, !busy, t)
+                            .clicked()
+                            && !busy
+                        {
+                            open_unlock = true;
+                        }
+                    }
+                    papercraft_engine::AccountE2eeStatus::UpgradeRequired => {
+                        if compact_icon_button(
+                            ui,
+                            Icon::Lock,
+                            Some("Enable Encryption…"),
+                            true,
+                            !busy,
+                            t,
+                        )
+                        .clicked()
+                            && !busy
+                        {
+                            open_enable = true;
+                        }
+                    }
+                    papercraft_engine::AccountE2eeStatus::Unlocked => {
+                        if compact_icon_button(
+                            ui,
+                            Icon::Duplicate,
+                            Some("Rotate Recovery Key…"),
+                            false,
+                            !busy,
+                            t,
+                        )
+                        .clicked()
+                            && !busy
+                        {
+                            open_rotate = true;
+                        }
+                        if compact_icon_button(ui, Icon::Lock, Some("Lock Now"), false, !busy, t)
+                            .clicked()
+                            && !busy
+                        {
+                            lock_now = true;
+                        }
+                    }
+                    papercraft_engine::AccountE2eeStatus::NotApplicableLocal => {}
+                }
+            });
+        }
+    });
+
+    if open_unlock {
+        crate::e2ee_modal::open_unlock_modal(app);
+    } else if open_enable {
+        if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(
+            app,
+            crate::e2ee_modal::PendingE2eeAction::UpgradeExistingAccount { server_url },
+        ) {
+            app.view.storage_status_feedback = Some((true, err));
+        }
+    } else if open_rotate {
+        if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(
+            app,
+            crate::e2ee_modal::PendingE2eeAction::RotateRecoveryKey { server_url },
+        ) {
+            app.view.storage_status_feedback = Some((true, err));
+        }
+    } else if lock_now {
+        app.session.clear_active_account_key_context(false);
+        crate::e2ee_modal::open_unlock_modal(app);
+    }
+}
+
 pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_account_storage_card(app, ui, t);
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -2465,6 +2617,8 @@ pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::U
     }
     ui.add_space(8.0);
     draw_system_info_card(app, ui, t);
+    ui.add_space(8.0);
+    draw_account_e2ee_card(app, ui, t);
 }
 
 fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -5203,6 +5357,7 @@ mod tests {
                 display_name: "Alex Sync".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -5218,6 +5373,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
     }

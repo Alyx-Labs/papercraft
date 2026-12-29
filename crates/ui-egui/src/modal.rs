@@ -44,6 +44,8 @@ pub enum ActiveModal {
     AboutLicenses,
     CustomizeToolbar,
     StorageFolderConflict,
+    E2eeRecoveryKey,
+    E2eeUnlock,
 }
 
 struct DialogSpec {
@@ -88,6 +90,8 @@ impl ActiveModal {
             Self::AboutLicenses => 26,
             Self::CustomizeToolbar => 28,
             Self::StorageFolderConflict => 29,
+            Self::E2eeRecoveryKey => 30,
+            Self::E2eeUnlock => 31,
         }
     }
 
@@ -289,6 +293,20 @@ impl ActiveModal {
                 width: 480.0,
                 min_body_height: 0.0,
             },
+            Self::E2eeRecoveryKey => DialogSpec {
+                icon: Icon::Lock,
+                title: "Save Your Recovery Key",
+                subtitle: "Store this key safely to protect and recover your encrypted notebooks.",
+                width: 500.0,
+                min_body_height: 0.0,
+            },
+            Self::E2eeUnlock => DialogSpec {
+                icon: Icon::Lock,
+                title: "Unlock Synced Account",
+                subtitle: "Decrypt your notebooks on this device.",
+                width: 460.0,
+                min_body_height: 0.0,
+            },
         }
     }
 }
@@ -452,7 +470,9 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::InfiniteTheme
         | ActiveModal::AboutLicenses
         | ActiveModal::CustomizeToolbar
-        | ActiveModal::StorageFolderConflict => {}
+        | ActiveModal::StorageFolderConflict
+        | ActiveModal::E2eeRecoveryKey
+        | ActiveModal::E2eeUnlock => {}
         ActiveModal::InfinitePresetEditor => {
             crate::infinite_preset_modal::ensure_initialized_from_session(app);
         }
@@ -945,6 +965,22 @@ fn show_inner_with_motion(
             motion,
             crate::transfer_overlay::render_conflict_modal_body,
             crate::transfer_overlay::render_conflict_modal_footer,
+        ),
+        ActiveModal::E2eeRecoveryKey => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::e2ee_modal::render_recovery_body,
+            crate::e2ee_modal::render_recovery_footer,
+        ),
+        ActiveModal::E2eeUnlock => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::e2ee_modal::render_unlock_body,
+            crate::e2ee_modal::render_unlock_footer,
         ),
     }
 }

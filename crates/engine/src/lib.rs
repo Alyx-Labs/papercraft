@@ -11,6 +11,7 @@
 )]
 
 pub mod commands;
+pub mod e2ee;
 pub mod library;
 pub mod storage_migration;
 pub mod sync_state;
@@ -20,6 +21,7 @@ pub use commands::{
     PackageImportSummary, PdfExportJob, PdfImportMode, PreparedPdfImport,
     prepare_pdf_import_from_bytes, prepare_pdf_import_from_path,
 };
+pub use e2ee::{AccountE2eeStatus, CompletedE2eeUpgrade, PreparedE2eeUpgrade};
 pub use library::{
     AutosaveJob, LocalStorageStatus, PathIoCoordinator, RescanReport, TrashedNotebook,
     default_library_dir, default_library_dir_for_mode, os_user_library_dir,
@@ -47,8 +49,12 @@ pub use papercraft_format::{
     WorkspacePackage, looks_like_package_bytes, looks_like_sticker_pack_bytes,
 };
 pub use papercraft_sync::{
-    DiskSpaceProbeFn, FileDiskStamp, LocalNotebookRepository, RepositoryArea, RepositoryFileEntry,
-    StorageError, StorageLocation, validate_repo_filename,
+    AccountDek, AccountKeyContext, ArtifactKind, CryptoError, DiskSpaceProbeFn,
+    EncryptedNotebookRepository, FileDiskStamp, KeyStoreError, LocalNotebookRepository,
+    MemoryOnlyKeyStore, RecoveryKey, RepositoryArea, RepositoryFileEntry, SecureKeyStore,
+    StorageError, StorageLocation, account_keystore_id, create_key_bundle, is_pce1_envelope,
+    rewrap_bundle_with_new_password, rotate_recovery_key_in_bundle, unwrap_dek_with_password,
+    unwrap_dek_with_recovery_key, validate_repo_filename,
 };
 pub use storage_migration::{
     AccountStorageSummary, CompletedStorageMigration, PreparedPackageExport,

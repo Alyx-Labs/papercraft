@@ -416,8 +416,8 @@ pub fn fill_random_bytes(dest: &mut [u8]) -> Result<(), CryptoError> {
     }
     #[cfg(target_arch = "wasm32")]
     {
+        use js_sys::wasm_bindgen::JsCast;
         use js_sys::{Function, Reflect, Uint8Array, global};
-        use wasm_bindgen::JsCast;
         let crypto = Reflect::get(&global(), &"crypto".into())
             .map_err(|_| CryptoError::Rng("Web Crypto API is unavailable".to_string()))?;
         let get_random_val = Reflect::get(&crypto, &"getRandomValues".into())
@@ -887,7 +887,8 @@ mod tests {
         assert_eq!(formatted.len(), 56 + 7);
         assert_eq!(formatted.split('-').count(), 8);
 
-        let parsed = RecoveryKey::parse(&formatted.to_ascii_lowercase().replace('-', "  ")).unwrap();
+        let parsed =
+            RecoveryKey::parse(&formatted.to_ascii_lowercase().replace('-', "  ")).unwrap();
         assert!(bool::from(rk.as_bytes().ct_eq(parsed.as_bytes())));
 
         // Flip one character -> checksum must reject immediately.
@@ -907,8 +908,9 @@ mod tests {
         let rk = RecoveryKey::generate().unwrap();
         let acct = "user-alice-123";
 
-        let bundle = create_key_bundle(acct, 1, &dek, "CorrectHorseBattery1!", &rk, fast_test_kdf())
-            .unwrap();
+        let bundle =
+            create_key_bundle(acct, 1, &dek, "CorrectHorseBattery1!", &rk, fast_test_kdf())
+                .unwrap();
         assert!(bundle.validate().is_ok());
 
         let via_pw = unwrap_dek_with_password(acct, &bundle, "CorrectHorseBattery1!").unwrap();
@@ -940,10 +942,18 @@ mod tests {
         let other_ctx = AccountKeyContext::new("acct-2", 1, dek);
 
         let pt = b"Secret handwritten calculus notes";
-        let env1 = ctx.seal(ArtifactKind::ServerNotebookBlob, "nb-1", pt).unwrap();
-        let env2 = ctx.seal(ArtifactKind::ServerNotebookBlob, "nb-1", pt).unwrap();
+        let env1 = ctx
+            .seal(ArtifactKind::ServerNotebookBlob, "nb-1", pt)
+            .unwrap();
+        let env2 = ctx
+            .seal(ArtifactKind::ServerNotebookBlob, "nb-1", pt)
+            .unwrap();
         assert!(is_pce1_envelope(&env1));
-        assert_ne!(&env1[20..44], &env2[20..44], "nonces must be unique per write");
+        assert_ne!(
+            &env1[20..44],
+            &env2[20..44],
+            "nonces must be unique per write"
+        );
         assert_ne!(env1, env2);
         assert_eq!(
             ctx.open(ArtifactKind::ServerNotebookBlob, "nb-1", &env1)

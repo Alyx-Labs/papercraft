@@ -601,6 +601,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&doc),
                         meta_updated_at_ms: 1000,
                         document: Some(doc.clone()),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -641,6 +643,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&meta_v2),
                         meta_updated_at_ms: 2000,
                         document: Some(meta_v2),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -671,6 +675,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&meta_newer),
                         meta_updated_at_ms: 3000,
                         document: Some(meta_newer),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -711,6 +717,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&stale_doc),
                         meta_updated_at_ms: 4000,
                         document: Some(stale_doc),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -741,6 +749,8 @@ mod tests {
                         meta_hash: String::new(),
                         meta_updated_at_ms: 0,
                         document: None,
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -873,6 +883,7 @@ mod tests {
                     password: "vault-password-123".to_string(),
                     display_name: Some("Maya".to_string()),
                     device_name: Some("WinPC".to_string()),
+                    e2ee_key_bundle: None,
                 })
                 .unwrap();
             assert_eq!(reg_resp.status().as_u16(), 201);
@@ -907,6 +918,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&doc),
                         meta_updated_at_ms: now_unix_ms(),
                         document: Some(doc.clone()),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -1103,6 +1116,7 @@ mod tests {
                     password: "tunnel-secret-pass".to_string(),
                     display_name: Some(nick),
                     device_name: Some("PC1".to_string()),
+                    e2ee_key_bundle: None,
                 },
                 "PC1",
             )
@@ -1269,6 +1283,8 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&doc),
                 meta_updated_at_ms: now_unix_ms(),
                 document: Some(doc),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
@@ -1437,6 +1453,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&keep_server_side),
                         meta_updated_at_ms: 100,
                         document: Some(keep_server_side),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     },
                     LocalNotebookChange {
                         notebook_id: "nb-extra-server".to_string(),
@@ -1449,6 +1467,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&extra_server_only),
                         meta_updated_at_ms: 100,
                         document: Some(extra_server_only),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     },
                 ],
                 folders: Vec::new(),
@@ -1482,6 +1502,8 @@ mod tests {
                         meta_hash: canonical_document_meta_hash(&local_win),
                         meta_updated_at_ms: 200,
                         document: Some(local_win),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -1536,6 +1558,7 @@ mod tests {
                 password: "initial-strong-pw".to_string(),
                 display_name: Some("Nina".to_string()),
                 device_name: Some("Desk".to_string()),
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1550,6 +1573,7 @@ mod tests {
                 password: "bob-password-123".to_string(),
                 display_name: Some("Bob".to_string()),
                 device_name: Some("Desk".to_string()),
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(other_resp.status().as_u16(), 201);
@@ -1619,6 +1643,7 @@ mod tests {
             .send_json(ChangePasswordRequest {
                 current_password: "wrong-password".to_string(),
                 new_password: "changed-strong-pw".to_string(),
+                updated_key_bundle: None,
             })
             .unwrap();
         assert_eq!(bad_pw_resp.status().as_u16(), 400);
@@ -1629,6 +1654,7 @@ mod tests {
             .send_json(ChangePasswordRequest {
                 current_password: "initial-strong-pw".to_string(),
                 new_password: "changed-strong-pw".to_string(),
+                updated_key_bundle: None,
             })
             .unwrap();
         assert_eq!(ok_pw_resp.status().as_u16(), 200);
@@ -1659,6 +1685,7 @@ mod tests {
                 password: "changed-strong-pw".to_string(),
                 display_name: Some("Nina".to_string()),
                 device_name: Some("Desk".to_string()),
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1685,6 +1712,8 @@ mod tests {
                     meta_hash: canonical_document_meta_hash(&doc),
                     meta_updated_at_ms: now_unix_ms(),
                     document: Some(doc),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
                 }],
                 folders: Vec::new(),
                 studio_prefs: None,
@@ -1870,6 +1899,7 @@ mod tests {
                 password: "strong-password-1".to_string(),
                 display_name: Some("Nina".to_string()),
                 device_name: Some("Desk".to_string()),
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1896,6 +1926,8 @@ mod tests {
                     meta_hash: canonical_document_meta_hash(&doc),
                     meta_updated_at_ms: now_unix_ms(),
                     document: Some(doc),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
                 }],
                 folders: Vec::new(),
                 studio_prefs: None,
@@ -1959,6 +1991,7 @@ mod tests {
                 password: "brand-new-password-1".to_string(),
                 display_name: None,
                 device_name: None,
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(conflict_reg.status().as_u16(), 409);
@@ -2101,6 +2134,8 @@ mod tests {
                         meta_hash: shared_meta.clone(),
                         meta_updated_at_ms: doc.meta_updated_at_ms.max(1_000),
                         document: Some(doc),
+                        encrypted_blob_b64: None,
+                        ciphertext_sha256: None,
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
@@ -2186,6 +2221,7 @@ mod tests {
                     password: "strong-password-1".to_string(),
                     display_name: Some(nick),
                     device_name: Some("D1".to_string()),
+                    e2ee_key_bundle: None,
                 },
                 "D1",
             )
@@ -2334,6 +2370,7 @@ mod tests {
                     password: "strong-password-1".to_string(),
                     display_name: Some(nick),
                     device_name: Some("D1".to_string()),
+                    e2ee_key_bundle: None,
                 },
                 "D1",
             )
@@ -2443,6 +2480,7 @@ mod tests {
                     password: "strong-password-1".to_string(),
                     display_name: Some("Watcher".to_string()),
                     device_name: Some("D1".to_string()),
+                    e2ee_key_bundle: None,
                 },
                 "D1",
             )
@@ -2480,6 +2518,8 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&doc1),
                 meta_updated_at_ms: 1_000,
                 document: Some(doc1.clone()),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
@@ -2516,6 +2556,8 @@ mod tests {
                 meta_hash: canonical_document_meta_hash(&doc1),
                 meta_updated_at_ms: 2_000,
                 document: Some(doc1),
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             }],
             folders: Vec::new(),
             studio_prefs: None,
@@ -2570,6 +2612,7 @@ mod tests {
                     password: "secret-prefs-pass".to_string(),
                     display_name: Some("Alex".to_string()),
                     device_name: Some("PC1".to_string()),
+                    e2ee_key_bundle: None,
                 },
                 "PC1",
             )
@@ -2751,6 +2794,7 @@ mod tests {
                 password: "strong-password-1".to_string(),
                 display_name: Some("Sid".to_string()),
                 device_name: Some("Desk".to_string()),
+                e2ee_key_bundle: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -2795,6 +2839,7 @@ mod tests {
                     password: "strong-password-1".to_string(),
                     display_name: Some("PingPong".to_string()),
                     device_name: Some("Dev1".to_string()),
+                    e2ee_key_bundle: None,
                 },
                 "Dev1",
             )

@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use papercraft_sync::{inspect_local_accounts_in_library, sanitize_client_id};
 use papercraft_sync_protocol::{
-    ApiErrorBody, ERR_CODE_ACCOUNT_IN_TRASH, ERR_CODE_EMAIL_IN_TRASH,
+    ApiErrorBody, ERR_CODE_ACCOUNT_IN_TRASH, ERR_CODE_E2EE_REQUIRED, ERR_CODE_EMAIL_IN_TRASH,
     ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED,
     ERR_CODE_USERNAME_IN_TRASH, LocalDiscoveryReport, LocalDiscoverySummary,
 };
@@ -383,6 +383,11 @@ impl From<DbError> for ApiError {
                     ),
                 )
             }
+            DbError::E2eeRequired => Self::new(
+                StatusCode::CONFLICT,
+                ERR_CODE_E2EE_REQUIRED,
+                "End-to-end encryption is enabled for this account. Update your PaperCraft app and unlock your account before syncing.",
+            ),
             DbError::Storage(msg) => {
                 log::error!("Database error: {msg}");
                 Self::internal("Internal server database error.")
@@ -454,6 +459,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/sync/prune-to-local",
             post(sync_routes::sync_prune_to_local),
+        )
+        .route(
+            "/api/v1/e2ee/bundle",
+            get(sync_routes::get_e2ee_bundle).post(sync_routes::upsert_e2ee_bundle),
+        )
+        .route(
+            "/api/v1/e2ee/finalize-upgrade",
+            post(sync_routes::finalize_e2ee_upgrade),
         )
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(middleware::from_fn(cors_middleware))

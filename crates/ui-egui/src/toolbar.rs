@@ -19440,6 +19440,7 @@ mod tests {
                 display_name: "Alex".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -19455,6 +19456,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         let t = Tokens::for_prefs(&app.session.prefs);

@@ -4228,6 +4228,9 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadOut
 
     let mut notebooks_by_ws: HashMap<String, HashMap<String, Document>> = HashMap::new();
     for (scoped, bytes) in nb_entries {
+        if papercraft_engine::web_storage::is_encrypted_web_bytes(&bytes) {
+            continue;
+        }
         let Some((ws_key, nb_id)) = split_scoped_item_key(&scoped) else {
             decode_errors.push(format!("invalid notebook key `{scoped}`"));
             continue;
@@ -4258,6 +4261,9 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadOut
         let mut ts_buf = [0u8; 8];
         ts_buf.copy_from_slice(&bytes[0..8]);
         let deleted_at_ms = i64::from_le_bytes(ts_buf);
+        if papercraft_engine::web_storage::is_encrypted_web_bytes(&bytes[8..]) {
+            continue;
+        }
         match decode_detached_notebook(&bytes[8..], &blob_map) {
             Ok(doc) => {
                 trash_by_ws
@@ -4273,6 +4279,9 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadOut
 
     let mut loaded_workspaces = Vec::new();
     for (ws_key, ws_json) in ws_entries {
+        if papercraft_engine::web_storage::is_encrypted_web_workspace_json(&ws_json) {
+            continue;
+        }
         let meta = match decode_detached_workspace(&ws_json, &blob_map) {
             Ok(meta) => meta,
             Err(err) => {
@@ -4326,32 +4335,42 @@ fn collect_live_blob_hashes(
     ws_vals: &JsValue,
     nb_vals: &JsValue,
     tr_vals: &JsValue,
-) -> HashSet<String> {
+) -> Option<HashSet<String>> {
     let mut live_hashes = HashSet::new();
     let ws_arr = Array::from(ws_vals);
     for idx in 0..ws_arr.length() {
         if let Some(json) = ws_arr.get(idx).as_string() {
+            if papercraft_engine::web_storage::is_encrypted_web_workspace_json(&json) {
+                return None;
+            }
             live_hashes.extend(extract_detached_workspace_blob_hashes(&json));
         }
     }
     let nb_arr = Array::from(nb_vals);
     for idx in 0..nb_arr.length() {
-        if let Some(bytes) = js_value_to_bytes(&nb_arr.get(idx))
-            && bytes.starts_with(DETACHED_DOC_MAGIC)
-        {
-            live_hashes.extend(extract_detached_notebook_blob_hashes(&bytes));
+        if let Some(bytes) = js_value_to_bytes(&nb_arr.get(idx)) {
+            if papercraft_engine::web_storage::is_encrypted_web_bytes(&bytes) {
+                return None;
+            }
+            if bytes.starts_with(DETACHED_DOC_MAGIC) {
+                live_hashes.extend(extract_detached_notebook_blob_hashes(&bytes));
+            }
         }
     }
     let tr_arr = Array::from(tr_vals);
     for idx in 0..tr_arr.length() {
         if let Some(bytes) = js_value_to_bytes(&tr_arr.get(idx))
             && bytes.len() > 8
-            && bytes[8..].starts_with(DETACHED_DOC_MAGIC)
         {
-            live_hashes.extend(extract_detached_notebook_blob_hashes(&bytes[8..]));
+            if papercraft_engine::web_storage::is_encrypted_web_bytes(&bytes[8..]) {
+                return None;
+            }
+            if bytes[8..].starts_with(DETACHED_DOC_MAGIC) {
+                live_hashes.extend(extract_detached_notebook_blob_hashes(&bytes[8..]));
+            }
         }
     }
-    live_hashes
+    Some(live_hashes)
 }
 
 #[derive(Clone)]
@@ -4399,7 +4418,9 @@ fn finalize_gc_deletes_in_active_tx(barrier: &mut GcBarrierState, ctx: &GcTxCont
         return;
     };
 
-    let mut live_hashes = collect_live_blob_hashes(ws_vals, nb_vals, tr_vals);
+    let Some(mut live_hashes) = collect_live_blob_hashes(ws_vals, nb_vals, tr_vals) else {
+        return;
+    };
     live_hashes.extend(ctx.protected_hashes.iter().cloned());
     let key_arr = Array::from(bl_keys);
     let mut surviving_blobs = HashSet::with_capacity(key_arr.length() as usize);

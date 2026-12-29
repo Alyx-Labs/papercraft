@@ -1,0 +1,3 @@
+- Added end-to-end encryption (E2EE) for synced accounts with XChaCha20-Poly1305, Argon2id key wrapping, checksummed recovery keys, and device keystores (Android Keystore, Windows, macOS, Linux, Web Crypto).
+- Added configurable per-account local storage folders with safe migration, rollback, duplicate/corrupt recovery, and blurred transfer progress overlay.
+- Kept .pcraftpkg backups and exports uniform and password-free across all account modes.

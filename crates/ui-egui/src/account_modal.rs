@@ -2439,7 +2439,7 @@ pub(crate) fn render_convert_local_account_footer(
     should_close
 }
 
-fn submit_convert_local_account(app: &mut PaperCraftApp, ctx: &egui::Context) {
+fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
     if !app.session.is_server_configured() {
         app.view.account.convert_error = Some(
             "No sync server configured yet. Configure your server URL in Profile → Sync first."
@@ -2483,17 +2483,10 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, ctx: &egui::Context) {
     };
 
     let device_name = app.session.device_name().to_string();
-    let password = app.view.account.convert_password.clone();
+    let password = zeroize::Zeroizing::new(app.view.account.convert_password.clone());
     app.view.account.server_url = url.clone();
-    app.view.account.convert_busy = true;
-    app.view.account.convert_progress_stage = "Creating server account...".to_string();
-    app.view.account.convert_progress_completed = 0;
-    app.view.account.convert_progress_total = batch.local_docs.len().max(1) + 2;
     app.view.account.convert_error = None;
-    let _ = app.session.set_server_url_preference(&url);
-
-    let cmd = SyncWorkerCommand::ConvertLocalAccount {
-        session_generation: app.sync_worker.current_session_generation(),
+    let action = crate::e2ee_modal::PendingE2eeAction::ConvertLocalAccount {
         server_url: url,
         source_profile_id,
         source_nickname,
@@ -2502,13 +2495,8 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, ctx: &egui::Context) {
         device_name,
         upload_batch: Box::new(batch),
     };
-    if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
-        app.view.account.convert_busy = false;
-        app.view.account.convert_progress_stage.clear();
-        app.view.account.convert_progress_completed = 0;
-        app.view.account.convert_progress_total = 0;
-        app.view.account.convert_error =
-            Some("Background network worker is unavailable.".to_string());
+    if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(app, action) {
+        app.view.account.convert_error = Some(err);
     }
 }
 
@@ -6406,6 +6394,12 @@ fn validate_and_build_auth_form_command(
                     .map_err(|e| e.to_string())?;
                 Some(clean)
             };
+            let dek = std::sync::Arc::new(
+                papercraft_sync::AccountDek::generate().map_err(|e| e.to_string())?,
+            );
+            let recovery_key = std::sync::Arc::new(
+                papercraft_sync::RecoveryKey::generate().map_err(|e| e.to_string())?,
+            );
             let cmd = SyncWorkerCommand::Register {
                 session_generation: session_gen,
                 server_url: url.clone(),
@@ -6414,6 +6408,8 @@ fn validate_and_build_auth_form_command(
                 password,
                 display_name,
                 device_name,
+                dek,
+                recovery_key,
             };
             Ok((url, email, cmd))
         }
@@ -6446,6 +6442,59 @@ fn submit_auth_request(app: &mut PaperCraftApp, ctx: &egui::Context) {
 }
 
 fn dispatch_auth_form_now(app: &mut PaperCraftApp, ctx: &egui::Context) {
+    if app.view.account.tab == AuthTab::CreateAccount {
+        let url = match ensure_server_configured_url(app) {
+            Ok(u) => u,
+            Err(msg) => {
+                app.view.account.status_message = None;
+                app.view.account.error_message = Some(msg);
+                return;
+            }
+        };
+        if app.view.account.is_registration_closed() {
+            app.view.account.error_message =
+                Some("Registration is closed on this server.".to_string());
+            return;
+        }
+        if let Err(msg) = validate_password(&app.view.account.password) {
+            app.view.account.error_message = Some(msg.to_string());
+            return;
+        }
+        let (email, _) = match normalize_email(&app.view.account.email_or_username) {
+            Ok(p) => p,
+            Err(msg) => {
+                app.view.account.error_message = Some(msg.to_string());
+                return;
+            }
+        };
+        let username = if app.view.account.signup_username.trim().is_empty() {
+            None
+        } else {
+            match normalize_username(&app.view.account.signup_username) {
+                Ok((clean, _)) => Some(clean),
+                Err(msg) => {
+                    app.view.account.error_message = Some(msg.to_string());
+                    return;
+                }
+            }
+        };
+        let disp_raw = app.view.account.display_name.trim().to_string();
+        let display_name = (!disp_raw.is_empty()).then_some(disp_raw);
+        let action = crate::e2ee_modal::PendingE2eeAction::Register {
+            server_url: url,
+            email,
+            username,
+            password: zeroize::Zeroizing::new(app.view.account.password.clone()),
+            display_name,
+            device_name: app.session.device_name().to_string(),
+        };
+        app.view.account.clear_pending_unsynced_switch();
+        app.view.account.error_message = None;
+        if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(app, action) {
+            app.view.account.error_message = Some(err);
+        }
+        return;
+    }
     let (url, _, cmd) = match validate_and_build_auth_form_command(app) {
         Ok(parts) => parts,
         Err(msg) => {
@@ -6628,11 +6677,15 @@ fn submit_change_password(app: &mut PaperCraftApp, ctx: &egui::Context) {
 
     app.view.account.change_password_busy = true;
     app.view.account.error_message = None;
+    let key_ctx = app.session.active_account_key_context();
+    let existing_bundle = app.session.active_e2ee_key_bundle().cloned();
     let cmd = SyncWorkerCommand::ChangePassword {
         session_generation: app.sync_worker.current_session_generation(),
         session,
         current_password: app.view.account.current_password_draft.clone(),
         new_password: app.view.account.new_password_draft.clone(),
+        key_ctx,
+        existing_bundle,
     };
     if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
         app.view.account.change_password_busy = false;
@@ -7619,6 +7672,7 @@ mod tests {
                 display_name: "Alex".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -7679,6 +7733,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         let signed_in_text = render_modal_settled(&ctx, &mut app);
@@ -7848,6 +7904,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         assert!(app.session.sign_out_from_server_session());
@@ -7900,6 +7958,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session
             .enter_online_server_session(cached_acct, cached_pull);
@@ -8055,6 +8115,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         crate::sync_worker::complete_sign_out(&mut app, &ctx);
@@ -8493,6 +8555,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         crate::open_profile_drawer(&mut app);
@@ -8826,6 +8890,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         app.session
@@ -8983,6 +9049,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct_a, pull_a);
         app.session
@@ -9108,6 +9176,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         app.session.sign_out_from_server_session();
@@ -9954,10 +10024,12 @@ mod tests {
         );
 
         // 3. Server >= min and < client -> allowed with warning banner & Update Server pill.
+        let min_ver = papercraft_sync_protocol::MIN_COMPATIBLE_SERVER_VERSION;
+        let min_ver_tag = format!("v{min_ver}");
         app.view.account.apply_health_ok_for_client_version(
             DEFAULT_SERVER_URL.to_string(),
-            mk_info("0.11.0", PROTOCOL_VERSION),
-            "0.12.0",
+            mk_info(min_ver, PROTOCOL_VERSION),
+            "0.99.0",
         );
         assert!(!app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
         assert!(matches!(
@@ -9969,7 +10041,7 @@ mod tests {
             &warn_text,
             &[
                 "Update Server",
-                "v0.11.0",
+                min_ver_tag.as_str(),
                 "Registration",
                 "Open",
                 "updating papercraft-server is recommended",
@@ -9979,8 +10051,8 @@ mod tests {
         // 4. Matching or newer server -> clean Connected pill with no warning banner.
         app.view.account.apply_health_ok_for_client_version(
             DEFAULT_SERVER_URL.to_string(),
-            mk_info("0.12.0", PROTOCOL_VERSION),
-            "0.12.0",
+            mk_info(min_ver, PROTOCOL_VERSION),
+            min_ver,
         );
         assert!(!app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
         assert!(matches!(
@@ -9990,7 +10062,13 @@ mod tests {
         let ok_text = render_probe_text(&mut app);
         assert_contains_all(
             &ok_text,
-            &["Connected", "v0.12.0", "Registration", "Open", "1.0 MB"],
+            &[
+                "Connected",
+                min_ver_tag.as_str(),
+                "Registration",
+                "Open",
+                "1.0 MB",
+            ],
         );
         assert!(!ok_text.contains("Sync blocked"), "{ok_text}");
     }

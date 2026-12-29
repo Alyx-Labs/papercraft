@@ -1282,8 +1282,11 @@ fn draw_page_scope_pills(
 pub(crate) fn draw_options_divider(ui: &mut egui::Ui, t: &Tokens) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.hairline()));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, t.hairline()),
+    );
 }
 
 fn draw_page_range_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32) {

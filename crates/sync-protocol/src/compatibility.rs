@@ -384,21 +384,21 @@ mod tests {
 
     #[test]
     fn defaults_match_initial_protocol_and_min_server_version() {
-        assert_eq!(PROTOCOL_VERSION, 17);
-        assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.11.0");
+        assert_eq!(PROTOCOL_VERSION, 18);
+        assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.17.6");
     }
 
     #[test]
-    fn v16_server_is_blocked_by_v17_client() {
-        let info = info_with("0.17.2", 16);
-        let status = ServerCompatibilityStatus::evaluate(&info, "0.17.3");
+    fn v17_server_is_blocked_by_v18_client() {
+        let info = info_with("0.17.5", 17);
+        let status = ServerCompatibilityStatus::evaluate(&info, "0.17.6");
         assert!(status.is_blocked());
         assert_eq!(
             status,
             ServerCompatibilityStatus::ServerProtocolOutdated {
-                server_version: "0.17.2".to_string(),
-                server_protocol: 16,
-                client_protocol: 17,
+                server_version: "0.17.5".to_string(),
+                server_protocol: 17,
+                client_protocol: 18,
             }
         );
     }
@@ -480,9 +480,10 @@ mod tests {
 
     #[test]
     fn server_semver_below_minimum_blocks_and_instructs_server_update_with_backup() {
-        for old_ver in ["0.1.0", "0.10.9", "0.11.0-rc.1", "v0.10.0+build.3"] {
+        let min_tag = format!("v{MIN_COMPATIBLE_SERVER_VERSION}");
+        for old_ver in ["0.1.0", "0.17.5", "0.17.6-rc.1", "v0.10.0+build.3"] {
             let info = info_with(old_ver, PROTOCOL_VERSION);
-            let status = ServerCompatibilityStatus::evaluate(&info, "0.11.1");
+            let status = ServerCompatibilityStatus::evaluate(&info, "0.17.7");
             assert!(
                 matches!(
                     status,
@@ -497,7 +498,7 @@ mod tests {
 
             let msg = status.user_message().unwrap();
             assert!(msg.contains("papercraft-server"), "{msg}");
-            assert!(msg.contains("v0.11.0"), "{msg}");
+            assert!(msg.contains(&min_tag), "{msg}");
             assert!(msg.contains(".pcraftpkg"), "{msg}");
         }
     }
@@ -505,11 +506,11 @@ mod tests {
     #[test]
     fn server_semver_between_minimum_and_client_warns_without_blocking() {
         let cases = [
-            ("0.11.0", "0.11.1-rc.1"),
-            ("0.11.0", "0.11.1"),
-            ("0.11.1-rc.1", "0.11.1"),
-            ("0.11.1-rc.2", "0.11.1-rc.10"),
-            ("v0.11.0+git1", "0.12.0"),
+            ("0.17.6", "0.17.7-rc.1"),
+            ("0.17.6", "0.17.7"),
+            ("0.17.7-rc.1", "0.17.7"),
+            ("0.17.7-rc.2", "0.17.7-rc.10"),
+            ("v0.17.6+git1", "0.18.0"),
         ];
         for (srv, cli) in cases {
             let info = info_with(srv, PROTOCOL_VERSION);
@@ -537,13 +538,13 @@ mod tests {
     #[test]
     fn server_semver_equal_or_above_client_is_fully_compatible() {
         let cases = [
-            ("0.11.0", "0.11.0"),
-            ("0.11.1-rc.1", "0.11.1-rc.1"),
-            ("0.11.1", "0.11.1-rc.1"),
-            ("0.11.2", "0.11.1"),
-            ("0.12.0", "0.11.1"),
-            ("1.0.0", "0.11.1"),
-            ("v0.11.1+meta", "0.11.1"),
+            ("0.17.6", "0.17.6"),
+            ("0.17.7-rc.1", "0.17.7-rc.1"),
+            ("0.17.7", "0.17.7-rc.1"),
+            ("0.17.8", "0.17.7"),
+            ("0.18.0", "0.17.7"),
+            ("1.0.0", "0.17.7"),
+            ("v0.17.7+meta", "0.17.7"),
         ];
         for (srv, cli) in cases {
             let info = info_with(srv, PROTOCOL_VERSION);

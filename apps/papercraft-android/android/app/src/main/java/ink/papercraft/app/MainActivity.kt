@@ -23,7 +23,10 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.text.InputType
+import android.util.Base64
 import android.util.Log
 import android.view.Display
 import android.view.InputDevice
@@ -51,10 +54,15 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.security.KeyStore
 import java.util.Collections
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.max
 import kotlin.math.min
 
@@ -2742,6 +2750,81 @@ class MainActivity : GameActivity() {
             } catch (t: Throwable) {
                 callback.onWriteFailed(t.message ?: "Failed writing print PDF stream")
             }
+        }
+    }
+
+    private fun getOrCreateE2eeWrappingKey(): SecretKey {
+        val alias = "papercraft_e2ee_wrap_v1"
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            .apply { init(spec) }
+            .generateKey()
+    }
+
+    private fun e2eePrefs() = getSharedPreferences("papercraft_e2ee_wrapped", Context.MODE_PRIVATE)
+
+    @Suppress("unused")
+    fun keystoreStoreSecret(accountKey: String, secretB64: String): String {
+        return try {
+            val cleanKey = accountKey.trim()
+            if (cleanKey.isEmpty() || secretB64.isEmpty()) {
+                return "ERR:Invalid account key or secret"
+            }
+            val plain = Base64.decode(secretB64, Base64.DEFAULT)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateE2eeWrappingKey())
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(cipher.doFinal(plain), Base64.NO_WRAP)
+            plain.fill(0)
+            val ok = e2eePrefs().edit().putString(cleanKey, "$ivB64:$ctB64").commit()
+            if (ok) "OK" else "ERR:Could not persist wrapped key"
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Keystore store failed"}"
+        }
+    }
+
+    @Suppress("unused")
+    fun keystoreLoadSecret(accountKey: String): String {
+        return try {
+            val cleanKey = accountKey.trim()
+            if (cleanKey.isEmpty()) return "NOT_FOUND"
+            val stored = e2eePrefs().getString(cleanKey, null) ?: return "NOT_FOUND"
+            val parts = stored.split(':', limit = 2)
+            if (parts.size != 2) return "NOT_FOUND"
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateE2eeWrappingKey(), GCMParameterSpec(128, iv))
+            val plain = cipher.doFinal(ct)
+            val out = Base64.encodeToString(plain, Base64.NO_WRAP)
+            plain.fill(0)
+            "OK:$out"
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Keystore load failed"}"
+        }
+    }
+
+    @Suppress("unused")
+    fun keystoreDeleteSecret(accountKey: String): String {
+        return try {
+            val cleanKey = accountKey.trim()
+            if (cleanKey.isNotEmpty()) {
+                e2eePrefs().edit().remove(cleanKey).commit()
+            }
+            "OK"
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Keystore delete failed"}"
         }
     }
 

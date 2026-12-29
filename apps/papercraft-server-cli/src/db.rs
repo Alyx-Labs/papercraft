@@ -6,11 +6,15 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use papercraft_doc::{Document, UserStudioConfig, sanitize_folder_path, sanitize_notebook_title};
 use papercraft_format::{load_document, load_document_bytes, save_document_bytes};
+use papercraft_sync::PCE1_MAGIC;
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, AuthResponse, CheckEmailResponse,
-    ConflictNotebookSync, LocalFolderChange, LocalNotebookChange, LocalPrefsPush,
+    ConflictNotebookSync, E2eeAccountState, E2eeBundleResponse, E2eeKeyBundle,
+    FinalizeE2eeUpgradeResponse, LocalFolderChange, LocalNotebookChange, LocalPrefsPush,
     MAX_PUSH_BATCH_SIZE, ProtocolError, PruneToLocalRequest, PruneToLocalResponse,
     RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord, SyncPullResponse, SyncPushRequest,
     SyncPushResponse, UserProfile, bytes_to_hex, canonical_document_body_hash,
@@ -38,6 +42,8 @@ const NOTEBOOK_BLOBS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new(
 const FOLDERS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("folders");
 const USER_PREFS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("user_prefs");
 const USER_CURSORS_TABLE: TableDefinition<&str, u64> = TableDefinition::new("user_cursors");
+const USER_E2EE_KEYS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("user_e2ee_keys");
+const PCE1_MIN_BYTES: usize = 60;
 
 pub const ACCOUNT_TRASH_RETENTION_DAYS: i64 = 30;
 pub const ACCOUNT_TRASH_RETENTION_MS: i64 = ACCOUNT_TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -81,6 +87,8 @@ pub enum DbError {
         actual_bytes: usize,
         limit_bytes: usize,
     },
+    #[error("end-to-end encryption is active for this account; encrypted payload required")]
+    E2eeRequired,
     #[error("database failure: {0}")]
     Storage(String),
 }
@@ -112,6 +120,8 @@ struct UserRow {
     updated_at_ms: i64,
     #[serde(default)]
     must_change_password: bool,
+    #[serde(default)]
+    e2ee_state: E2eeAccountState,
 }
 
 impl UserRow {
@@ -123,6 +133,7 @@ impl UserRow {
             display_name: self.display_name.clone(),
             created_at_ms: self.created_at_ms,
             must_change_password: self.must_change_password,
+            e2ee_state: self.e2ee_state,
         }
     }
 }
@@ -162,6 +173,10 @@ struct StoredNotebookRow {
     meta_hash: String,
     #[serde(default)]
     meta_updated_at_ms: i64,
+    #[serde(default)]
+    encrypted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ciphertext_sha256: Option<String>,
     /// Legacy inline JSON payload (pre-binary storage); new rows keep payloads in `NOTEBOOK_BLOBS_TABLE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ncraft_json: Option<String>,
@@ -171,6 +186,7 @@ struct StoredNotebookRow {
 struct StoredFolderRow {
     folder_id: String,
     user_id: String,
+    #[serde(default)]
     path: String,
     #[serde(default)]
     color_hex: Option<String>,
@@ -180,6 +196,10 @@ struct StoredFolderRow {
     updated_at_ms: i64,
     #[serde(default)]
     deleted_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encrypted_payload_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,7 +207,12 @@ struct StoredPrefsRow {
     version: u64,
     updated_at_ms: i64,
     content_hash: String,
-    prefs: UserStudioConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefs: Option<UserStudioConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encrypted_prefs_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -341,6 +366,7 @@ impl ServerDb {
             let _ = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
+            let _ = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             let existing = meta
                 .get(SERVER_ID_META_KEY)
                 .map_err(map_storage_err)?
@@ -482,6 +508,7 @@ impl ServerDb {
                 created_at_ms: now,
                 updated_at_ms: now,
                 must_change_password: false,
+                e2ee_state: E2eeAccountState::LegacyPlaintext,
             };
 
             let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
@@ -678,15 +705,19 @@ impl ServerDb {
         let auth = {
             let mut access = tx.open_table(ACCESS_TOKENS_TABLE).map_err(map_table_err)?;
             let mut refresh = tx.open_table(REFRESH_TOKENS_TABLE).map_err(map_table_err)?;
+            let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             prune_expired_tokens(&mut access, &mut refresh, &user_row.user_id, now)?;
-            issue_tokens(
+            let mut issued = issue_tokens(
                 &user_row,
                 &device_name,
                 now,
                 ttls,
                 &mut access,
                 &mut refresh,
-            )?
+            )?;
+            issued.e2ee_key_bundle =
+                load_user_e2ee_bundle_from_table(&e2ee_keys, &user_row.user_id)?;
+            issued
         };
         tx.commit().map_err(map_commit_err)?;
         Ok(self.with_server_id(auth))
@@ -797,8 +828,12 @@ impl ServerDb {
                 .insert(row.user_id.as_str(), encoded.as_str())
                 .map_err(map_storage_err)?;
 
+            let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             revoke_all_user_tokens(&mut access, &mut refresh, &row.user_id)?;
-            issue_tokens(&row, &device_name, now, ttls, &mut access, &mut refresh)?
+            let mut issued =
+                issue_tokens(&row, &device_name, now, ttls, &mut access, &mut refresh)?;
+            issued.e2ee_key_bundle = load_user_e2ee_bundle_from_table(&e2ee_keys, &row.user_id)?;
+            issued
         };
         tx.commit().map_err(map_commit_err)?;
         Ok(self.with_server_id(auth))
@@ -884,6 +919,16 @@ impl ServerDb {
         current_password: &str,
         new_password: &str,
     ) -> Result<UserProfile, DbError> {
+        self.change_password_with_bundle(user_id, current_password, new_password, None)
+    }
+
+    pub fn change_password_with_bundle(
+        &self,
+        user_id: &str,
+        current_password: &str,
+        new_password: &str,
+        updated_key_bundle: Option<E2eeKeyBundle>,
+    ) -> Result<UserProfile, DbError> {
         validate_password(new_password)?;
         if current_password.is_empty()
             || current_password.len() > papercraft_sync_protocol::MAX_PASSWORD_LEN
@@ -909,17 +954,47 @@ impl ServerDb {
             ));
         }
 
+        if let Some(ref bundle) = updated_key_bundle {
+            bundle.validate()?;
+        }
+
         let new_hash = hash_password(new_password)?;
         let now = now_unix_ms();
 
         let tx = self.db.begin_write().map_err(map_tx_err)?;
         let profile = {
             let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
                 return Err(DbError::Unauthorized);
             };
             let mut row: UserRow = from_json(user_guard.value())?;
             drop(user_guard);
+
+            if row.e2ee_state != E2eeAccountState::LegacyPlaintext {
+                let existing = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?;
+                let Some(next_bundle) = updated_key_bundle else {
+                    return Err(DbError::E2eeRequired);
+                };
+                if let Some(cur) = existing
+                    && (cur.account_tag_hex != next_bundle.account_tag_hex
+                        || cur.key_epoch != next_bundle.key_epoch)
+                {
+                    return Err(DbError::Validation(
+                        "Re-wrapped key bundle does not match this account's encryption key."
+                            .to_string(),
+                    ));
+                }
+                let encoded_bundle = to_json(&next_bundle)?;
+                e2ee_keys
+                    .insert(user_id, encoded_bundle.as_str())
+                    .map_err(map_storage_err)?;
+            } else if let Some(next_bundle) = updated_key_bundle {
+                let encoded_bundle = to_json(&next_bundle)?;
+                e2ee_keys
+                    .insert(user_id, encoded_bundle.as_str())
+                    .map_err(map_storage_err)?;
+            }
 
             row.password_hash = new_hash;
             row.must_change_password = false;
@@ -932,6 +1007,147 @@ impl ServerDb {
         };
         tx.commit().map_err(map_commit_err)?;
         Ok(profile)
+    }
+
+    pub fn get_e2ee_bundle(&self, user_id: &str) -> Result<E2eeBundleResponse, DbError> {
+        let rx = self.db.begin_read().map_err(map_tx_err)?;
+        let users = rx.open_table(USERS_TABLE).map_err(map_table_err)?;
+        let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+            return Err(DbError::Unauthorized);
+        };
+        let row: UserRow = from_json(user_guard.value())?;
+        let e2ee_keys = rx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+        let bundle = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?;
+        Ok(E2eeBundleResponse {
+            e2ee_state: row.e2ee_state,
+            bundle,
+        })
+    }
+
+    pub fn upsert_e2ee_bundle(
+        &self,
+        user_id: &str,
+        mut bundle: E2eeKeyBundle,
+    ) -> Result<E2eeBundleResponse, DbError> {
+        bundle.validate()?;
+        let expected_tag = papercraft_sync::compute_account_tag(user_id);
+        if bundle.account_tag_hex != bytes_to_hex(&expected_tag) {
+            return Err(DbError::Validation(
+                "E2EE key bundle account tag does not match authenticated user.".to_string(),
+            ));
+        }
+        bundle.updated_at_ms = now_unix_ms();
+
+        let tx = self.db.begin_write().map_err(map_tx_err)?;
+        let resp = {
+            let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let notebooks = tx.open_table(NOTEBOOKS_TABLE).map_err(map_table_err)?;
+            let folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
+            let prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+
+            let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+                return Err(DbError::Unauthorized);
+            };
+            let mut user_row: UserRow = from_json(user_guard.value())?;
+            drop(user_guard);
+
+            if let Some(existing) = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?
+                && (existing.account_tag_hex != bundle.account_tag_hex
+                    || existing.key_epoch != bundle.key_epoch)
+            {
+                return Err(DbError::Validation(
+                    "Cannot replace an existing E2EE key bundle with a different key epoch or tag."
+                        .to_string(),
+                ));
+            }
+
+            let encoded_bundle = to_json(&bundle)?;
+            e2ee_keys
+                .insert(user_id, encoded_bundle.as_str())
+                .map_err(map_storage_err)?;
+
+            if user_row.e2ee_state == E2eeAccountState::LegacyPlaintext {
+                let has_plaintext =
+                    user_has_plaintext_records(user_id, &notebooks, &folders, &prefs)?;
+                user_row.e2ee_state = if has_plaintext {
+                    E2eeAccountState::Upgrading
+                } else {
+                    E2eeAccountState::Active
+                };
+                user_row.updated_at_ms = now_unix_ms();
+                let encoded_user = to_json(&user_row)?;
+                users
+                    .insert(user_id, encoded_user.as_str())
+                    .map_err(map_storage_err)?;
+            }
+
+            E2eeBundleResponse {
+                e2ee_state: user_row.e2ee_state,
+                bundle: Some(bundle),
+            }
+        };
+        tx.commit().map_err(map_commit_err)?;
+        Ok(resp)
+    }
+
+    pub fn finalize_e2ee_upgrade(
+        &self,
+        user_id: &str,
+        key_epoch: u32,
+    ) -> Result<FinalizeE2eeUpgradeResponse, DbError> {
+        let tx = self.db.begin_write().map_err(map_tx_err)?;
+        let resp = {
+            let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let mut notebooks = tx.open_table(NOTEBOOKS_TABLE).map_err(map_table_err)?;
+            let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
+            let prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+            let cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
+
+            let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+                return Err(DbError::Unauthorized);
+            };
+            let mut user_row: UserRow = from_json(user_guard.value())?;
+            drop(user_guard);
+
+            let Some(bundle) = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)? else {
+                return Err(DbError::Validation(
+                    "Register an E2EE key bundle before finalizing encryption upgrade.".to_string(),
+                ));
+            };
+            if bundle.key_epoch != key_epoch {
+                return Err(DbError::Validation(
+                    "E2EE key_epoch mismatch during upgrade finalization.".to_string(),
+                ));
+            }
+            if user_has_plaintext_records(user_id, &notebooks, &folders, &prefs)? {
+                return Err(DbError::Validation(
+                    "Cannot finalize E2EE upgrade while unencrypted server records remain."
+                        .to_string(),
+                ));
+            }
+
+            scrub_deleted_metadata_for_e2ee(user_id, &mut notebooks, &mut folders)?;
+
+            user_row.e2ee_state = E2eeAccountState::Active;
+            user_row.updated_at_ms = now_unix_ms();
+            let encoded_user = to_json(&user_row)?;
+            users
+                .insert(user_id, encoded_user.as_str())
+                .map_err(map_storage_err)?;
+
+            let server_cursor = cursors
+                .get(user_id)
+                .map_err(map_storage_err)?
+                .map_or(0, |g| g.value());
+            FinalizeE2eeUpgradeResponse {
+                e2ee_state: E2eeAccountState::Active,
+                server_cursor,
+            }
+        };
+        tx.commit().map_err(map_commit_err)?;
+        Ok(resp)
     }
 
     pub fn refresh_session(
@@ -974,15 +1190,19 @@ impl ServerDb {
             if user_row.must_change_password {
                 return Err(DbError::Unauthorized);
             }
+            let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             prune_expired_tokens(&mut access, &mut refresh, &user_row.user_id, now)?;
-            issue_tokens(
+            let mut issued = issue_tokens(
                 &user_row,
                 &old_row.device_name,
                 now,
                 ttls,
                 &mut access,
                 &mut refresh,
-            )?
+            )?;
+            issued.e2ee_key_bundle =
+                load_user_e2ee_bundle_from_table(&e2ee_keys, &user_row.user_id)?;
+            issued
         };
         tx.commit().map_err(map_commit_err)?;
         Ok(self.with_server_id(auth))
@@ -1118,13 +1338,19 @@ impl ServerDb {
                     updated_at_ms: row.updated_at_ms,
                     content_hash: row.content_hash,
                     prefs: row.prefs,
+                    encrypted_prefs_b64: row.encrypted_prefs_b64,
+                    ciphertext_sha256: row.ciphertext_sha256,
                 })
             }
             None => None,
         };
+        let e2ee_keys = rx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+        let e2ee_key_bundle = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?;
 
         Ok(SyncPullResponse {
             server_cursor,
+            e2ee_state: user_row.e2ee_state,
+            e2ee_key_bundle,
             user: user_row.to_profile(),
             notebooks,
             folders,
@@ -1148,6 +1374,16 @@ impl ServerDb {
                 "folder push batch exceeds maximum library folder count".to_string(),
             ));
         }
+        let e2ee_state = {
+            let rx = self.db.begin_read().map_err(map_tx_err)?;
+            let users = rx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+                return Err(DbError::Unauthorized);
+            };
+            let row: UserRow = from_json(user_guard.value())?;
+            row.e2ee_state
+        };
+
         let mut seen_ids = HashSet::with_capacity(req.changes.len());
         let mut validated_changes = Vec::with_capacity(req.changes.len());
         for change in req.changes {
@@ -1157,7 +1393,12 @@ impl ServerDb {
                     "duplicate notebook ID `{clean_id}` in push batch"
                 )));
             }
-            validated_changes.push(prepare_push_change(clean_id, change, max_notebook_bytes)?);
+            validated_changes.push(prepare_push_change(
+                clean_id,
+                change,
+                max_notebook_bytes,
+                e2ee_state,
+            )?);
         }
         let mut seen_folders = HashSet::with_capacity(req.folders.len());
         let mut validated_folders = Vec::with_capacity(req.folders.len());
@@ -1224,6 +1465,7 @@ impl ServerDb {
                     &clean_id,
                     folder,
                     req.force_overwrite,
+                    e2ee_state,
                     now,
                     &mut current_cursor,
                     &mut folders_table,
@@ -1236,6 +1478,7 @@ impl ServerDb {
                 user_id,
                 req.studio_prefs,
                 req.force_overwrite,
+                e2ee_state,
                 now,
                 &mut prefs_table,
             )?;
@@ -1315,6 +1558,7 @@ impl ServerDb {
                 row.content_hash = "deleted".to_string();
                 row.body_hash.clear();
                 row.meta_hash.clear();
+                row.ciphertext_sha256 = None;
                 row.ncraft_json = None;
                 let encoded = to_json(&row)?;
                 notebooks
@@ -1605,6 +1849,7 @@ impl ServerDb {
             let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let mut prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
+            let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
 
             let mut expired_ids = Vec::new();
             for item in trashed.iter().map_err(map_storage_err)? {
@@ -1626,6 +1871,7 @@ impl ServerDb {
                     &mut folders,
                     &mut prefs,
                     &mut cursors,
+                    &mut e2ee_keys,
                 )?;
             }
             count
@@ -1833,6 +2079,7 @@ impl ServerDb {
             let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let mut prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
+            let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
 
             let user_row: UserRow = if let Some(user_guard) =
                 users.remove(user_id.as_str()).map_err(map_storage_err)?
@@ -1869,6 +2116,7 @@ impl ServerDb {
                 &mut folders,
                 &mut prefs,
                 &mut cursors,
+                &mut e2ee_keys,
             )?;
 
             DeletedUserSummary {
@@ -1894,6 +2142,8 @@ struct PreparedPushChange {
     body_hash: String,
     meta_hash: String,
     meta_updated_at_ms: i64,
+    encrypted: bool,
+    ciphertext_sha256: Option<String>,
     doc: Option<Document>,
     ncraft_bytes: Option<Vec<u8>>,
 }
@@ -1915,6 +2165,7 @@ fn prepare_push_change(
     notebook_id: String,
     change: LocalNotebookChange,
     max_notebook_bytes: usize,
+    e2ee_state: E2eeAccountState,
 ) -> Result<PreparedPushChange, DbError> {
     if change.deleted {
         return Ok(PreparedPushChange {
@@ -1927,9 +2178,38 @@ fn prepare_push_change(
             body_hash: String::new(),
             meta_hash: String::new(),
             meta_updated_at_ms: change.meta_updated_at_ms,
+            encrypted: false,
+            ciphertext_sha256: None,
             doc: None,
             ncraft_bytes: None,
         });
+    }
+    if let Some(ref b64) = change.encrypted_blob_b64 {
+        let sealed = decode_and_verify_pce1_b64(
+            b64,
+            change.ciphertext_sha256.as_deref(),
+            max_notebook_bytes,
+            &notebook_id,
+        )?;
+        let ct_sha = sha256_hex(&sealed);
+        return Ok(PreparedPushChange {
+            notebook_id,
+            base_version: change.base_version,
+            deleted: false,
+            deleted_at_ms: None,
+            title: String::new(),
+            content_hash: ct_sha.clone(),
+            body_hash: String::new(),
+            meta_hash: String::new(),
+            meta_updated_at_ms: 0,
+            encrypted: true,
+            ciphertext_sha256: Some(ct_sha),
+            doc: None,
+            ncraft_bytes: Some(sealed),
+        });
+    }
+    if e2ee_state == E2eeAccountState::Active {
+        return Err(DbError::E2eeRequired);
     }
     let Some(mut doc) = change.document else {
         return Err(DbError::Validation(format!(
@@ -1968,6 +2248,8 @@ fn prepare_push_change(
         body_hash,
         meta_hash,
         meta_updated_at_ms,
+        encrypted: false,
+        ciphertext_sha256: None,
         doc: Some(doc),
         ncraft_bytes: Some(ncraft_bytes),
     })
@@ -2001,10 +2283,12 @@ fn apply_single_notebook_push(
         // Idempotent retry or identical state across devices; still propagate strictly
         // newer document timestamps since timestamps are excluded from `content_hash`.
         if row.deleted == prepared.deleted
+            && row.encrypted == prepared.encrypted
             && (row.deleted || row.content_hash == prepared.content_hash)
         {
             let mut timestamp_updated = false;
             if !row.deleted
+                && !prepared.encrypted
                 && let Some(ref client_doc) = prepared.doc
             {
                 let blob = ctx
@@ -2057,6 +2341,8 @@ fn apply_single_notebook_push(
         if !skip_version_check && !ctx.force_overwrite && prepared.base_version != row.version {
             let same_body = !row.deleted
                 && !prepared.deleted
+                && !row.encrypted
+                && !prepared.encrypted
                 && !row.body_hash.is_empty()
                 && row.body_hash == prepared.body_hash;
             if same_body && prepared.meta_updated_at_ms > row.meta_updated_at_ms {
@@ -2098,11 +2384,33 @@ fn apply_single_notebook_push(
         deleted: prepared.deleted,
         updated_at_ms: ctx.now,
         deleted_at_ms: prepared.deleted_at_ms,
-        title: prepared.title,
+        title: if prepared.encrypted || prepared.deleted {
+            String::new()
+        } else {
+            prepared.title
+        },
         content_hash: prepared.content_hash.clone(),
-        body_hash: prepared.body_hash.clone(),
-        meta_hash: prepared.meta_hash.clone(),
-        meta_updated_at_ms: prepared.meta_updated_at_ms,
+        body_hash: if prepared.encrypted {
+            String::new()
+        } else {
+            prepared.body_hash.clone()
+        },
+        meta_hash: if prepared.encrypted {
+            String::new()
+        } else {
+            prepared.meta_hash.clone()
+        },
+        meta_updated_at_ms: if prepared.encrypted {
+            0
+        } else {
+            prepared.meta_updated_at_ms
+        },
+        encrypted: prepared.encrypted && !prepared.deleted,
+        ciphertext_sha256: if prepared.encrypted && !prepared.deleted {
+            prepared.ciphertext_sha256
+        } else {
+            None
+        },
         ncraft_json: None,
     };
     let encoded = to_json(&next_row)?;
@@ -2184,6 +2492,7 @@ fn apply_prefs_push(
     user_id: &str,
     push: Option<LocalPrefsPush>,
     force_overwrite: bool,
+    e2ee_state: E2eeAccountState,
     now: i64,
     prefs_table: &mut redb::Table<&str, &str>,
 ) -> Result<(u64, Option<RemotePrefsRecord>), DbError> {
@@ -2198,10 +2507,60 @@ fn apply_prefs_push(
         return Ok((existing_ver, None));
     };
 
-    let clean_prefs = req_prefs.prefs.sanitized();
+    if let Some(ref b64) = req_prefs.encrypted_prefs_b64 {
+        let sealed = decode_and_verify_pce1_b64(
+            b64,
+            req_prefs.ciphertext_sha256.as_deref(),
+            16 * 1024 * 1024,
+            "studio_prefs",
+        )?;
+        let ct_sha = sha256_hex(&sealed);
+        if let Some(ref row) = existing {
+            if row.encrypted_prefs_b64.is_some() && row.content_hash == ct_sha {
+                return Ok((row.version, None));
+            }
+            if !force_overwrite && req_prefs.base_version != row.version {
+                return Ok((
+                    row.version,
+                    Some(RemotePrefsRecord {
+                        version: row.version,
+                        updated_at_ms: row.updated_at_ms,
+                        content_hash: row.content_hash.clone(),
+                        prefs: row.prefs.clone(),
+                        encrypted_prefs_b64: row.encrypted_prefs_b64.clone(),
+                        ciphertext_sha256: row.ciphertext_sha256.clone(),
+                    }),
+                ));
+            }
+        }
+        let next_ver = existing_ver.saturating_add(1);
+        let next_row = StoredPrefsRow {
+            version: next_ver,
+            updated_at_ms: now,
+            content_hash: ct_sha.clone(),
+            prefs: None,
+            encrypted_prefs_b64: Some(b64.clone()),
+            ciphertext_sha256: Some(ct_sha),
+        };
+        let encoded = to_json(&next_row)?;
+        prefs_table
+            .insert(user_id, encoded.as_str())
+            .map_err(map_storage_err)?;
+        return Ok((next_ver, None));
+    }
+
+    if e2ee_state == E2eeAccountState::Active {
+        return Err(DbError::E2eeRequired);
+    }
+    let Some(raw_prefs) = req_prefs.prefs else {
+        return Err(DbError::Validation(
+            "studio_prefs push must include prefs or encrypted_prefs_b64".to_string(),
+        ));
+    };
+    let clean_prefs = raw_prefs.sanitized();
     let hash = canonical_prefs_hash(&clean_prefs);
     if let Some(ref row) = existing {
-        if row.content_hash == hash {
+        if row.encrypted_prefs_b64.is_none() && row.content_hash == hash {
             return Ok((row.version, None));
         }
         if !force_overwrite && req_prefs.base_version != row.version {
@@ -2212,6 +2571,8 @@ fn apply_prefs_push(
                     updated_at_ms: row.updated_at_ms,
                     content_hash: row.content_hash.clone(),
                     prefs: row.prefs.clone(),
+                    encrypted_prefs_b64: row.encrypted_prefs_b64.clone(),
+                    ciphertext_sha256: row.ciphertext_sha256.clone(),
                 }),
             ));
         }
@@ -2222,7 +2583,9 @@ fn apply_prefs_push(
         version: next_ver,
         updated_at_ms: now,
         content_hash: hash,
-        prefs: clean_prefs,
+        prefs: Some(clean_prefs),
+        encrypted_prefs_b64: None,
+        ciphertext_sha256: None,
     };
     let encoded = to_json(&next_row)?;
     prefs_table
@@ -2235,6 +2598,30 @@ fn stored_row_to_remote(
     row: &StoredNotebookRow,
     blob: Option<&[u8]>,
 ) -> Result<RemoteNotebookRecord, DbError> {
+    if !row.deleted && row.encrypted {
+        let Some(bytes) = blob else {
+            return Err(DbError::Storage(format!(
+                "missing encrypted blob for notebook `{}`",
+                row.notebook_id
+            )));
+        };
+        return Ok(RemoteNotebookRecord {
+            notebook_id: row.notebook_id.clone(),
+            version: row.version,
+            cursor: row.cursor,
+            deleted: false,
+            updated_at_ms: row.updated_at_ms,
+            deleted_at_ms: None,
+            title: String::new(),
+            content_hash: row.content_hash.clone(),
+            body_hash: String::new(),
+            meta_hash: String::new(),
+            meta_updated_at_ms: 0,
+            document: None,
+            encrypted_blob_b64: Some(BASE64_STD.encode(bytes)),
+            ciphertext_sha256: row.ciphertext_sha256.clone(),
+        });
+    }
     let corrupted = |e: papercraft_format::FormatError| {
         DbError::Storage(format!(
             "corrupted stored notebook `{}`: {e}",
@@ -2268,6 +2655,8 @@ fn stored_row_to_remote(
         meta_hash: row.meta_hash.clone(),
         meta_updated_at_ms: row.meta_updated_at_ms,
         document,
+        encrypted_blob_b64: None,
+        ciphertext_sha256: None,
     })
 }
 
@@ -2373,6 +2762,7 @@ fn purge_user_data_in_tx(
     folders: &mut redb::Table<&str, &str>,
     prefs: &mut redb::Table<&str, &str>,
     cursors: &mut redb::Table<&str, u64>,
+    e2ee_keys: &mut redb::Table<&str, &str>,
 ) -> Result<usize, DbError> {
     let prefix = user_notebook_prefix(user_id);
     revoke_all_user_tokens(access, refresh, user_id)?;
@@ -2419,6 +2809,7 @@ fn purge_user_data_in_tx(
 
     let _ = prefs.remove(user_id).map_err(map_storage_err)?;
     let _ = cursors.remove(user_id).map_err(map_storage_err)?;
+    let _ = e2ee_keys.remove(user_id).map_err(map_storage_err)?;
     Ok(deleted_notebooks)
 }
 
@@ -2564,6 +2955,8 @@ fn load_pulled_folders(
             deleted: row.deleted,
             updated_at_ms: row.updated_at_ms,
             deleted_at_ms: row.deleted_at_ms,
+            encrypted_payload_b64: row.encrypted_payload_b64,
+            ciphertext_sha256: row.ciphertext_sha256,
         });
     }
     out.sort_by_key(|r| r.cursor);
@@ -2576,6 +2969,7 @@ fn apply_single_folder_push(
     folder_id: &str,
     change: LocalFolderChange,
     force_overwrite: bool,
+    e2ee_state: E2eeAccountState,
     now: i64,
     current_cursor: &mut u64,
     folders: &mut redb::Table<&str, &str>,
@@ -2583,7 +2977,27 @@ fn apply_single_folder_push(
     conflicts: &mut Vec<RemoteFolderRecord>,
 ) -> Result<(), DbError> {
     let key = notebook_key(user_id, folder_id);
-    let clean_path = sanitize_folder_path(&change.path);
+    let (clean_path, clean_color, enc_b64, enc_sha) = if change.deleted {
+        (String::new(), None, None, None)
+    } else if let Some(ref b64) = change.encrypted_payload_b64 {
+        let sealed = decode_and_verify_pce1_b64(
+            b64,
+            change.ciphertext_sha256.as_deref(),
+            64 * 1024,
+            folder_id,
+        )?;
+        let sha = sha256_hex(&sealed);
+        (String::new(), None, Some(b64.clone()), Some(sha))
+    } else if e2ee_state == E2eeAccountState::Active {
+        return Err(DbError::E2eeRequired);
+    } else {
+        (
+            sanitize_folder_path(&change.path),
+            change.color_hex,
+            None,
+            None,
+        )
+    };
     let existing = folders
         .get(key.as_str())
         .map_err(map_storage_err)?
@@ -2593,7 +3007,14 @@ fn apply_single_folder_push(
 
     if let Some(ref row) = existing {
         let same_state = row.deleted == change.deleted
-            && (row.deleted || (row.path == clean_path && row.color_hex == change.color_hex));
+            && (row.deleted
+                || (enc_b64.is_some()
+                    && row.encrypted_payload_b64.is_some()
+                    && row.ciphertext_sha256 == enc_sha)
+                || (enc_b64.is_none()
+                    && row.encrypted_payload_b64.is_none()
+                    && row.path == clean_path
+                    && row.color_hex == clean_color));
         if same_state {
             accepted.push(AcceptedFolderSync {
                 folder_id: folder_id.to_string(),
@@ -2616,6 +3037,8 @@ fn apply_single_folder_push(
                 deleted: row.deleted,
                 updated_at_ms: row.updated_at_ms,
                 deleted_at_ms: row.deleted_at_ms,
+                encrypted_payload_b64: row.encrypted_payload_b64.clone(),
+                ciphertext_sha256: row.ciphertext_sha256.clone(),
             });
             return Ok(());
         }
@@ -2635,7 +3058,7 @@ fn apply_single_folder_push(
         folder_id: folder_id.to_string(),
         user_id: user_id.to_string(),
         path: clean_path,
-        color_hex: change.color_hex,
+        color_hex: clean_color,
         version: new_ver,
         cursor: *current_cursor,
         deleted: change.deleted,
@@ -2645,6 +3068,8 @@ fn apply_single_folder_push(
         } else {
             None
         },
+        encrypted_payload_b64: enc_b64,
+        ciphertext_sha256: enc_sha,
     };
     let encoded = to_json(&next)?;
     folders
@@ -2705,7 +3130,143 @@ fn issue_tokens(
         refresh_expires_at_ms,
         user: user.to_profile(),
         server_id: None,
+        e2ee_key_bundle: None,
     })
+}
+
+fn load_user_e2ee_bundle_from_table(
+    table: &impl ReadableTable<&'static str, &'static str>,
+    user_id: &str,
+) -> Result<Option<E2eeKeyBundle>, DbError> {
+    table
+        .get(user_id)
+        .map_err(map_storage_err)?
+        .map(|g| from_json::<E2eeKeyBundle>(g.value()))
+        .transpose()
+}
+
+fn decode_and_verify_pce1_b64(
+    b64: &str,
+    expected_sha256: Option<&str>,
+    max_bytes: usize,
+    entity_label: &str,
+) -> Result<Vec<u8>, DbError> {
+    let raw = BASE64_STD.decode(b64.as_bytes()).map_err(|_| {
+        DbError::Validation(format!(
+            "invalid encrypted base64 payload for `{entity_label}`"
+        ))
+    })?;
+    if raw.len() < PCE1_MIN_BYTES || !raw.starts_with(PCE1_MAGIC) {
+        return Err(DbError::Validation(format!(
+            "invalid encrypted envelope header for `{entity_label}`"
+        )));
+    }
+    if raw.len() > max_bytes {
+        return Err(DbError::PayloadTooLarge {
+            title: entity_label.to_string(),
+            actual_bytes: raw.len(),
+            limit_bytes: max_bytes,
+        });
+    }
+    if let Some(expected) = expected_sha256 {
+        let actual = sha256_hex(&raw);
+        if !actual.eq_ignore_ascii_case(expected.trim()) {
+            return Err(DbError::Validation(format!(
+                "ciphertext checksum mismatch for `{entity_label}`"
+            )));
+        }
+    }
+    Ok(raw)
+}
+
+fn user_has_plaintext_records(
+    user_id: &str,
+    notebooks: &impl ReadableTable<&'static str, &'static str>,
+    folders: &impl ReadableTable<&'static str, &'static str>,
+    prefs: &impl ReadableTable<&'static str, &'static str>,
+) -> Result<bool, DbError> {
+    let prefix = user_notebook_prefix(user_id);
+    for item in notebooks.iter().map_err(map_storage_err)? {
+        let (k, v) = item.map_err(map_storage_err)?;
+        if !k.value().starts_with(&prefix) {
+            continue;
+        }
+        let row: StoredNotebookRow = from_json(v.value())?;
+        if !row.deleted && !row.encrypted {
+            return Ok(true);
+        }
+    }
+    for item in folders.iter().map_err(map_storage_err)? {
+        let (k, v) = item.map_err(map_storage_err)?;
+        if !k.value().starts_with(&prefix) {
+            continue;
+        }
+        let row: StoredFolderRow = from_json(v.value())?;
+        if !row.deleted && row.encrypted_payload_b64.is_none() {
+            return Ok(true);
+        }
+    }
+    if let Some(guard) = prefs.get(user_id).map_err(map_storage_err)? {
+        let row: StoredPrefsRow = from_json(guard.value())?;
+        if row.encrypted_prefs_b64.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn scrub_deleted_metadata_for_e2ee(
+    user_id: &str,
+    notebooks: &mut redb::Table<&str, &str>,
+    folders: &mut redb::Table<&str, &str>,
+) -> Result<(), DbError> {
+    let prefix = user_notebook_prefix(user_id);
+    let mut nb_updates: Vec<(String, String)> = Vec::new();
+    for item in notebooks.iter().map_err(map_storage_err)? {
+        let (k, v) = item.map_err(map_storage_err)?;
+        if !k.value().starts_with(&prefix) {
+            continue;
+        }
+        let mut row: StoredNotebookRow = from_json(v.value())?;
+        if row.deleted
+            && (!row.title.is_empty()
+                || !row.body_hash.is_empty()
+                || !row.meta_hash.is_empty()
+                || row.ncraft_json.is_some())
+        {
+            row.title.clear();
+            row.body_hash.clear();
+            row.meta_hash.clear();
+            row.ncraft_json = None;
+            row.meta_updated_at_ms = 0;
+            nb_updates.push((k.value().to_string(), to_json(&row)?));
+        }
+    }
+    for (k, encoded) in nb_updates {
+        notebooks
+            .insert(k.as_str(), encoded.as_str())
+            .map_err(map_storage_err)?;
+    }
+
+    let mut folder_updates: Vec<(String, String)> = Vec::new();
+    for item in folders.iter().map_err(map_storage_err)? {
+        let (k, v) = item.map_err(map_storage_err)?;
+        if !k.value().starts_with(&prefix) {
+            continue;
+        }
+        let mut row: StoredFolderRow = from_json(v.value())?;
+        if row.deleted && (!row.path.is_empty() || row.color_hex.is_some()) {
+            row.path.clear();
+            row.color_hex = None;
+            folder_updates.push((k.value().to_string(), to_json(&row)?));
+        }
+    }
+    for (k, encoded) in folder_updates {
+        folders
+            .insert(k.as_str(), encoded.as_str())
+            .map_err(map_storage_err)?;
+    }
+    Ok(())
 }
 
 fn prune_expired_tokens(
@@ -2892,9 +3453,10 @@ mod tests {
         .to_string();
         let legacy_row: StoredPrefsRow =
             from_json(&legacy_row_json).expect("legacy StoredPrefsRow should deserialize");
-        assert_eq!(legacy_row.prefs.pen_pointer_style, PenPointerStyle::NibRing);
-        assert!((legacy_row.prefs.pen_pointer_scale - 1.0).abs() < 1e-6);
-        assert!(!legacy_row.prefs.hide_pointer_while_writing);
+        let legacy_prefs = legacy_row.prefs.as_ref().expect("legacy prefs present");
+        assert_eq!(legacy_prefs.pen_pointer_style, PenPointerStyle::NibRing);
+        assert!((legacy_prefs.pen_pointer_scale - 1.0).abs() < 1e-6);
+        assert!(!legacy_prefs.hide_pointer_while_writing);
 
         let temp = TempDbDir::new("pointer_style_prefs");
         let db = ServerDb::open(&temp.0.join("sync.redb")).expect("open temp db");
@@ -2929,7 +3491,9 @@ mod tests {
                     studio_prefs: Some(LocalPrefsPush {
                         base_version: 0,
                         content_hash: canonical_prefs_hash(&custom_prefs),
-                        prefs: custom_prefs,
+                        prefs: Some(custom_prefs),
+                        encrypted_prefs_b64: None,
+                        ciphertext_sha256: None,
                     }),
                     force_overwrite: false,
                 },
@@ -2943,13 +3507,11 @@ mod tests {
             .pull_changes(&auth.user.user_id, 0)
             .expect("pull studio prefs");
         let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
+        let inner_prefs = remote_prefs.prefs.expect("plaintext prefs present");
         assert_eq!(remote_prefs.version, 1);
-        assert_eq!(
-            remote_prefs.prefs.pen_pointer_style,
-            PenPointerStyle::Crosshair
-        );
-        assert!((remote_prefs.prefs.pen_pointer_scale - 1.8).abs() < 1e-6);
-        assert!(remote_prefs.prefs.hide_pointer_while_writing);
+        assert_eq!(inner_prefs.pen_pointer_style, PenPointerStyle::Crosshair);
+        assert!((inner_prefs.pen_pointer_scale - 1.8).abs() < 1e-6);
+        assert!(inner_prefs.hide_pointer_while_writing);
     }
 
     #[test]
@@ -2965,8 +3527,9 @@ mod tests {
         .to_string();
         let legacy_row: StoredPrefsRow =
             from_json(&legacy_row_json).expect("legacy StoredPrefsRow should deserialize");
-        assert!(legacy_row.prefs.infinite_theme.toolbar_color.is_none());
-        assert!(legacy_row.prefs.infinite_theme.background_color.is_none());
+        let legacy_prefs = legacy_row.prefs.expect("legacy prefs present");
+        assert!(legacy_prefs.infinite_theme.toolbar_color.is_none());
+        assert!(legacy_prefs.infinite_theme.background_color.is_none());
 
         let temp = TempDbDir::new("infinite_background_prefs");
         let db = ServerDb::open(&temp.0.join("sync.redb")).expect("open temp db");
@@ -3050,7 +3613,9 @@ mod tests {
                     studio_prefs: Some(LocalPrefsPush {
                         base_version: 0,
                         content_hash: canonical_prefs_hash(&custom_prefs),
-                        prefs: custom_prefs,
+                        prefs: Some(custom_prefs),
+                        encrypted_prefs_b64: None,
+                        ciphertext_sha256: None,
                     }),
                     force_overwrite: false,
                 },
@@ -3064,18 +3629,16 @@ mod tests {
             .pull_changes(&auth.user.user_id, 0)
             .expect("pull studio prefs");
         let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
-        assert_eq!(remote_prefs.prefs.infinite_theme.toolbar_color, Some(navy));
+        let inner_prefs = remote_prefs.prefs.expect("plaintext prefs present");
+        assert_eq!(inner_prefs.infinite_theme.toolbar_color, Some(navy));
+        assert_eq!(inner_prefs.infinite_theme.background_color, Some(blush));
+        assert_eq!(inner_prefs.infinite_theme_presets.len(), 1);
         assert_eq!(
-            remote_prefs.prefs.infinite_theme.background_color,
-            Some(blush)
-        );
-        assert_eq!(remote_prefs.prefs.infinite_theme_presets.len(), 1);
-        assert_eq!(
-            remote_prefs.prefs.infinite_theme_presets[0].toolbar_color,
+            inner_prefs.infinite_theme_presets[0].toolbar_color,
             Some(teal)
         );
         assert_eq!(
-            remote_prefs.prefs.infinite_theme_presets[0].background_color,
+            inner_prefs.infinite_theme_presets[0].background_color,
             Some(cream)
         );
     }
@@ -3137,7 +3700,9 @@ mod tests {
                     studio_prefs: Some(LocalPrefsPush {
                         base_version: 0,
                         content_hash: canonical_prefs_hash(&custom_prefs),
-                        prefs: custom_prefs,
+                        prefs: Some(custom_prefs),
+                        encrypted_prefs_b64: None,
+                        ciphertext_sha256: None,
                     }),
                     force_overwrite: false,
                 },
@@ -3151,10 +3716,11 @@ mod tests {
             .pull_changes(&auth.user.user_id, 0)
             .expect("pull studio prefs");
         let remote_prefs = pulled.studio_prefs.expect("remote studio prefs present");
-        assert_eq!(remote_prefs.prefs.saved_elements.len(), 65);
-        assert_eq!(remote_prefs.prefs.sticker_folders.len(), 140);
+        let inner_prefs = remote_prefs.prefs.expect("plaintext prefs present");
+        assert_eq!(inner_prefs.saved_elements.len(), 65);
+        assert_eq!(inner_prefs.sticker_folders.len(), 140);
         assert_eq!(
-            remote_prefs.prefs.saved_elements[64].folder_path.as_deref(),
+            inner_prefs.saved_elements[64].folder_path.as_deref(),
             Some("Collection 64")
         );
     }

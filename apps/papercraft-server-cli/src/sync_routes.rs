@@ -3,9 +3,10 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Query, State};
 use papercraft_sync_protocol::{
+    E2eeBundleResponse, FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse,
     LocalDiscoveryReport, LocalDiscoverySummary, PROTOCOL_VERSION, PruneToLocalRequest,
     PruneToLocalResponse, ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse,
-    SyncWaitResponse,
+    SyncWaitResponse, UpsertE2eeBundleRequest,
 };
 use serde::Deserialize;
 
@@ -180,4 +181,54 @@ pub async fn sync_prune_to_local(
         },
     );
     Ok(Json(res))
+}
+
+pub async fn get_e2ee_bundle(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+) -> Result<Json<E2eeBundleResponse>, ApiError> {
+    let db = state.db.clone();
+    let user_id = user.profile.user_id;
+    let resp = tokio::task::spawn_blocking(move || db.get_e2ee_bundle(&user_id))
+        .await
+        .map_err(|e| ApiError::internal(format!("e2ee bundle read failed: {e}")))?
+        .map_err(ApiError::from)?;
+    Ok(Json(resp))
+}
+
+pub async fn upsert_e2ee_bundle(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Json(req): Json<UpsertE2eeBundleRequest>,
+) -> Result<Json<E2eeBundleResponse>, ApiError> {
+    let db = state.db.clone();
+    let user_id = user.profile.user_id;
+    let resp = tokio::task::spawn_blocking(move || db.upsert_e2ee_bundle(&user_id, req.bundle))
+        .await
+        .map_err(|e| ApiError::internal(format!("e2ee bundle update failed: {e}")))?
+        .map_err(ApiError::from)?;
+    Ok(Json(resp))
+}
+
+pub async fn finalize_e2ee_upgrade(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Json(req): Json<FinalizeE2eeUpgradeRequest>,
+) -> Result<Json<FinalizeE2eeUpgradeResponse>, ApiError> {
+    let db = state.db.clone();
+    let user_id = user.profile.user_id;
+    let notify_uid = user_id.clone();
+    let resp =
+        tokio::task::spawn_blocking(move || db.finalize_e2ee_upgrade(&user_id, req.key_epoch))
+            .await
+            .map_err(|e| ApiError::internal(format!("e2ee finalize failed: {e}")))?
+            .map_err(ApiError::from)?;
+    state.sync_notifier.notify(
+        &notify_uid,
+        UserSyncWatermark {
+            cursor: resp.server_cursor,
+            prefs_version: 0,
+        },
+    );
+    Ok(Json(resp))
 }

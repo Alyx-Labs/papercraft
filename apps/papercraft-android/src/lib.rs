@@ -563,6 +563,54 @@ mod android_entry {
         }
     }
 
+    struct AndroidKeyStore;
+
+    impl papercraft_sync::SecureKeyStore for AndroidKeyStore {
+        fn backend_name(&self) -> &'static str {
+            "Android Keystore"
+        }
+
+        fn is_persistent(&self) -> bool {
+            true
+        }
+
+        fn store_dek(
+            &self,
+            account_key: &str,
+            dek: &papercraft_sync::AccountDek,
+        ) -> Result<(), papercraft_sync::KeyStoreError> {
+            use base64::Engine as _;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(dek.as_bytes());
+            papercraft_tablet::android::keystore_store_secret(account_key, &b64)
+                .map_err(papercraft_sync::KeyStoreError::Io)
+        }
+
+        fn load_dek(
+            &self,
+            account_key: &str,
+        ) -> Result<Option<papercraft_sync::AccountDek>, papercraft_sync::KeyStoreError> {
+            use base64::Engine as _;
+            match papercraft_tablet::android::keystore_load_secret(account_key)
+                .map_err(papercraft_sync::KeyStoreError::Io)?
+            {
+                Some(b64) => {
+                    let raw = base64::engine::general_purpose::STANDARD
+                        .decode(b64.trim())
+                        .map_err(|_| papercraft_sync::KeyStoreError::Corrupt)?;
+                    papercraft_sync::AccountDek::from_bytes(&raw)
+                        .map(Some)
+                        .map_err(|_| papercraft_sync::KeyStoreError::Corrupt)
+                }
+                None => Ok(None),
+            }
+        }
+
+        fn delete_dek(&self, account_key: &str) -> Result<(), papercraft_sync::KeyStoreError> {
+            papercraft_tablet::android::keystore_delete_secret(account_key)
+                .map_err(papercraft_sync::KeyStoreError::Io)
+        }
+    }
+
     fn build_android_repository_factory(stage_dir: PathBuf) -> RepositoryFactory {
         Arc::new(move |loc: &StorageLocation| match loc {
             StorageLocation::CustomUri { uri, display_label } => Ok(Arc::new(
@@ -813,7 +861,7 @@ mod android_entry {
             .map(android_saf_stage_dir)
             .unwrap_or_else(std::env::temp_dir);
         let repo_factory = build_android_repository_factory(saf_stage_dir);
-        let session = match storage_dir.clone() {
+        let mut session = match storage_dir.clone() {
             Some(dir) => Session::open_desktop_library_with_adapters(
                 dir,
                 Duration::ZERO,
@@ -822,6 +870,8 @@ mod android_entry {
             ),
             None => Session::default(),
         };
+        session.configure_key_store(std::sync::Arc::new(AndroidKeyStore));
+        let _ = session.try_auto_unlock_active_cloud_account();
         let hooks = build_platform_hooks(app.clone(), export_staging_dir);
         let mut native_options = eframe::NativeOptions {
             android_app: Some(app),

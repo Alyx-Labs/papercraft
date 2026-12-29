@@ -273,6 +273,8 @@ fn handle_http_connection(mut stream: TcpStream, state: &Arc<Mutex<MockState>>) 
                 notebooks,
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: Default::default(),
+                e2ee_key_bundle: None,
             }
         };
         send_json_response(&mut stream, &resp);
@@ -329,6 +331,8 @@ fn apply_mock_push(state: &Arc<Mutex<MockState>>, req: SyncPushRequest) -> SyncP
             meta_hash: change.meta_hash.clone(),
             meta_updated_at_ms: change.meta_updated_at_ms,
             document: doc,
+            encrypted_blob_b64: None,
+            ciphertext_sha256: None,
         };
         if let Some(idx) = existing_pos {
             guard.notebooks[idx] = record;
@@ -366,6 +370,7 @@ fn sample_user() -> UserProfile {
         display_name: "Alex".to_string(),
         created_at_ms: 1_000,
         must_change_password: false,
+        e2ee_state: Default::default(),
     }
 }
 
@@ -397,6 +402,8 @@ fn make_remote_record(doc: &Document, version: u64, cursor: u64) -> RemoteNotebo
         meta_hash: canonical_document_meta_hash(doc),
         meta_updated_at_ms: doc.meta_updated_at_ms,
         document: Some(doc.clone()),
+        encrypted_blob_b64: None,
+        ciphertext_sha256: None,
     }
 }
 
@@ -535,7 +542,7 @@ fn run_scenario_2_recommended_update(
     server.set_server_identity(MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION);
     server.reset_counters();
     let (health_info, probe_compat) = client
-        .check_server_compatibility(&server.base_url(), "0.12.0")
+        .check_server_compatibility(&server.base_url(), "0.99.0")
         .unwrap();
     assert!(matches!(
         probe_compat,
@@ -551,7 +558,7 @@ fn run_scenario_2_recommended_update(
     let mut acct = session.active_account_session().unwrap().clone();
     let batch = session.prepare_sync_batch().unwrap();
     let outcome =
-        run_sync_cycle_with_recovery_and_info(client, &mut acct, &batch, &health_info, "0.12.0")
+        run_sync_cycle_with_recovery_and_info(client, &mut acct, &batch, &health_info, "0.99.0")
             .unwrap();
     session.apply_sync_outcome(outcome).unwrap();
     print_http_counts("2 ServerUpdateRecommended", server.counters());
@@ -607,7 +614,7 @@ fn run_scenario_3_conflict_vs_block(
     );
 
     print_banner("SCENARIO 3B: Server upgraded to compatible version -> conflict resolves safely");
-    server.set_server_identity(env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION);
+    server.set_server_identity(MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION);
     server.reset_counters();
     let mut acct_ok = session.active_account_session().unwrap().clone();
     let batch_ok = session.prepare_sync_batch().unwrap();
@@ -673,6 +680,8 @@ fn simulate_server_compatibility_and_notebook_conflicts() {
         notebooks: vec![make_remote_record(&initial_doc, 1, 1)],
         folders: Vec::new(),
         studio_prefs: None,
+        e2ee_state: Default::default(),
+        e2ee_key_bundle: None,
     };
 
     let mut session = Session::open_web_cache(None);
@@ -712,7 +721,7 @@ fn simulate_server_compatibility_and_notebook_conflicts() {
 
 #[test]
 fn legacy_v0_11_0_server_without_server_id_works_end_to_end() {
-    let server = MockSyncServer::start("0.11.0", PROTOCOL_VERSION, Vec::new());
+    let server = MockSyncServer::start(MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION, Vec::new());
     let client = SyncHttpClient::new();
     let info = client.health(&server.base_url()).unwrap();
     assert_eq!(info.server_id, None);

@@ -647,8 +647,13 @@ pub fn run_e2ee_sync_cycle_with_recovery_and_info(
         driver.note_push_dispatched();
         let (wire_req, push_meta) = match key_ctx {
             Some(ctx) => {
-                let (enc, meta) = crate::e2ee_sync::encrypt_push_request(ctx, plain_req)
-                    .map_err(|e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()))?;
+                let (enc, meta) =
+                    crate::e2ee_sync::encrypt_push_request(ctx, plain_req).map_err(|e| {
+                        (
+                            SyncError::Crypto(e.to_string()),
+                            driver.attempted_push_bases(),
+                        )
+                    })?;
                 (enc, Some(meta))
             }
             None => (plain_req, None),
@@ -656,11 +661,15 @@ pub fn run_e2ee_sync_cycle_with_recovery_and_info(
         match client.push_with_refresh(session, &wire_req) {
             Ok((raw_resp, _)) => {
                 let resp = match (key_ctx, push_meta.as_ref()) {
-                    (Some(ctx), Some(meta)) => {
-                        crate::e2ee_sync::decrypt_push_response(ctx, raw_resp, meta).map_err(
-                            |e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()),
-                        )?
-                    }
+                    (Some(ctx), Some(meta)) => crate::e2ee_sync::decrypt_push_response(
+                        ctx, raw_resp, meta,
+                    )
+                    .map_err(|e| {
+                        (
+                            SyncError::Crypto(e.to_string()),
+                            driver.attempted_push_bases(),
+                        )
+                    })?,
                     _ => raw_resp,
                 };
                 driver.record_push_chunk_response(resp, batch);
@@ -670,9 +679,14 @@ pub fn run_e2ee_sync_cycle_with_recovery_and_info(
                     .pull_with_refresh(session, driver.pull_since_cursor())
                     .map_err(|err| (err, driver.attempted_push_bases()))?;
                 let pull_resp = match key_ctx {
-                    Some(ctx) => crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull).map_err(
-                        |e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()),
-                    )?,
+                    Some(ctx) => {
+                        crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull).map_err(|e| {
+                            (
+                                SyncError::Crypto(e.to_string()),
+                                driver.attempted_push_bases(),
+                            )
+                        })?
+                    }
                     None => raw_pull,
                 };
                 if !driver.apply_http_conflict_pull(pull_resp, batch) {
@@ -688,8 +702,12 @@ pub fn run_e2ee_sync_cycle_with_recovery_and_info(
             .pull_with_refresh(session, driver.pull_since_cursor())
             .map_err(|err| (err, driver.attempted_push_bases()))?;
         let pull_resp = match key_ctx {
-            Some(ctx) => crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull)
-                .map_err(|e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()))?,
+            Some(ctx) => crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull).map_err(|e| {
+                (
+                    SyncError::Crypto(e.to_string()),
+                    driver.attempted_push_bases(),
+                )
+            })?,
             None => raw_pull,
         };
         let token_changed = refreshed_on_pull || session.access_token != initial_refresh;
@@ -1762,7 +1780,8 @@ mod tests {
                     ServerInfoResponse {
                         status: "ok".to_string(),
                         service: "papercraft-server".to_string(),
-                        version: "0.11.0".to_string(),
+                        version: papercraft_sync_protocol::MIN_COMPATIBLE_SERVER_VERSION
+                            .to_string(),
                         protocol_version: PROTOCOL_VERSION,
                         registration_open: true,
                         storage_engine: "redb".to_string(),
@@ -1822,7 +1841,7 @@ mod tests {
         ));
 
         let (_, warn_status) = client
-            .check_server_compatibility(&base_url, "0.12.0")
+            .check_server_compatibility(&base_url, "0.99.0")
             .unwrap();
         assert!(matches!(
             warn_status,

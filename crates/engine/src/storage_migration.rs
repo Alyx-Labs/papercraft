@@ -230,15 +230,19 @@ impl Session {
         match location {
             StorageLocation::Default => {
                 let dir = AccountDirectoryManager::default_fs_dir(desktop_root, owner, server_url);
-                Ok(Arc::new(
+                let raw: Arc<dyn LocalNotebookRepository> = Arc::new(
                     FsNotebookRepository::new(dir, StorageLocation::Default)
                         .with_disk_space_probe(self.sync.disk_space_probe.clone()),
-                ))
+                );
+                Ok(self.wrap_repo_if_unlocked(raw, owner))
             }
-            StorageLocation::CustomPath { path } => Ok(Arc::new(
-                FsNotebookRepository::new(path.clone(), location.clone())
-                    .with_disk_space_probe(self.sync.disk_space_probe.clone()),
-            )),
+            StorageLocation::CustomPath { path } => {
+                let raw: Arc<dyn LocalNotebookRepository> = Arc::new(
+                    FsNotebookRepository::new(path.clone(), location.clone())
+                        .with_disk_space_probe(self.sync.disk_space_probe.clone()),
+                );
+                Ok(self.wrap_repo_if_unlocked(raw, owner))
+            }
             StorageLocation::CustomUri { .. } | StorageLocation::SecurityScopedBookmark { .. } => {
                 let Some(ref factory) = self.sync.repository_factory else {
                     return Err(StorageError::InvalidLocation(
@@ -246,7 +250,8 @@ impl Session {
                             .to_string(),
                     ));
                 };
-                factory(location)
+                let raw = factory(location)?;
+                Ok(self.wrap_repo_if_unlocked(raw, owner))
             }
         }
     }
@@ -613,6 +618,9 @@ impl Session {
     }
 
     /// Captures a complete `.pcraftpkg` backup payload from the active session for off-thread encoding.
+    /// When the active account is an unlocked encrypted synced account, notebooks are already
+    /// decrypted in memory via `EncryptedNotebookRepository`, producing a standard unencrypted
+    /// `.pcraftpkg` archive with no password prompt.
     pub fn prepare_package_export_payload(&mut self) -> PreparedPackageExport {
         self.sync_active_notebook_slot();
         let mut notebooks = Vec::new();

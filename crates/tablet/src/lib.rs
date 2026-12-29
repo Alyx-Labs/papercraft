@@ -18,6 +18,7 @@ pub mod android_motion;
 pub mod appkit;
 pub mod input;
 pub mod ios_bookmarks;
+pub mod ios_keychain;
 pub mod ios_uikit;
 pub mod linux;
 pub mod wayland_tablet;

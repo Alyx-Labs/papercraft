@@ -281,7 +281,12 @@ pub async fn change_password(
     let db = state.db.clone();
     let user_id = user.profile.user_id;
     let updated = tokio::task::spawn_blocking(move || {
-        db.change_password(&user_id, &req.current_password, &req.new_password)
+        db.change_password_with_bundle(
+            &user_id,
+            &req.current_password,
+            &req.new_password,
+            req.updated_key_bundle,
+        )
     })
     .await
     .map_err(|e| ApiError::internal(format!("change password task failed: {e}")))?

@@ -8120,6 +8120,7 @@ mod tests {
                 display_name: "Alex".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -8135,6 +8136,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
         app.session
@@ -8971,6 +8974,7 @@ mod tests {
                 display_name: "Alex".to_string(),
                 created_at_ms: 1000,
                 must_change_password: false,
+                e2ee_state: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -8986,6 +8990,8 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: Default::default(),
+            e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
         for (idx, pressed) in [true, false].into_iter().enumerate() {
@@ -11863,7 +11869,10 @@ mod tests {
             out
         }
 
-        for theme in [papercraft_doc::UiTheme::Light, papercraft_doc::UiTheme::Dark] {
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
             let ctx = egui::Context::default();
             let mut app = PaperCraftApp::default();
             app.session.prefs.theme = theme;

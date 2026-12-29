@@ -50,8 +50,10 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 
 | Crate | Locked Version(s) | Authors / Contributors | License | Used By | Repository |
 |---|---|---|---|---|---|
-| `argon2` | `0.6.0` | RustCrypto Developers | `MIT OR Apache-2.0` | `papercraft-server-cli`, `workspace` | [github.com/RustCrypto/password-hashes](https://github.com/RustCrypto/password-hashes) |
+| `argon2` | `0.6.0` | RustCrypto Developers | `MIT OR Apache-2.0` | `papercraft-server-cli`, `papercraft-sync`, `workspace` | [github.com/RustCrypto/password-hashes](https://github.com/RustCrypto/password-hashes) |
 | `axum` | `0.8.9` | Upstream contributors | `MIT` | `papercraft-server-cli`, `workspace` | [github.com/tokio-rs/axum](https://github.com/tokio-rs/axum) |
+| `base64` | `0.22.1`, `0.23.1` | Marshall Pierce | `MIT OR Apache-2.0` | `papercraft-android`, `papercraft-engine`, `papercraft-server-cli`, `papercraft-sync`, `workspace` | [github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
+| `chacha20poly1305` | `0.11.0` | RustCrypto Developers | `Apache-2.0 OR MIT` | `papercraft-sync`, `workspace` | [github.com/RustCrypto/AEADs](https://github.com/RustCrypto/AEADs) |
 | `clap` | `4.6.7` | Upstream contributors | `MIT OR Apache-2.0` | `papercraft-cli`, `papercraft-server-cli`, `workspace` | [github.com/clap-rs/clap](https://github.com/clap-rs/clap) |
 | `color_quant` | `1.1.0` | nwin | `MIT` | `xtask` | [github.com/image-rs/color_quant.git](https://github.com/image-rs/color_quant.git) |
 | `console_error_panic_hook` | `0.1.7` | Nick Fitzgerald | `Apache-2.0/MIT` | `papercraft-web` | [github.com/rustwasm/console_error_panic_hook](https://github.com/rustwasm/console_error_panic_hook) |
@@ -62,12 +64,12 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `epaint` | `0.37.0` | Emil Ernerfeldt | `MIT OR Apache-2.0` | `papercraft-ui-egui`, `workspace` | [github.com/emilk/egui/tree/main/crates/epaint](https://github.com/emilk/egui/tree/main/crates/epaint) |
 | `flate2` | `1.1.11` | Alex Crichton, Josh Triplett | `MIT OR Apache-2.0` | `papercraft-compose`, `papercraft-format`, `papercraft-raster`, `workspace` | [github.com/rust-lang/flate2-rs](https://github.com/rust-lang/flate2-rs) |
 | `fontdue` | `0.9.5` | Joe Cumbo | `MIT OR Apache-2.0 OR Zlib` | `papercraft-compose` | [github.com/mooman219/fontdue](https://github.com/mooman219/fontdue) |
-| `getrandom` | `0.2.17`, `0.3.4`, `0.4.3` | The Rand Project Developers | `MIT OR Apache-2.0` | `papercraft-server-cli`, `workspace` | [github.com/rust-random/getrandom](https://github.com/rust-random/getrandom) |
+| `getrandom` | `0.2.17`, `0.3.4`, `0.4.3` | The Rand Project Developers | `MIT OR Apache-2.0` | `papercraft-server-cli`, `papercraft-sync`, `workspace` | [github.com/rust-random/getrandom](https://github.com/rust-random/getrandom) |
 | `hayro` | `0.9.0` | Laurenz Stampfl | `Apache-2.0 OR MIT` | `papercraft-compose`, `workspace` | [github.com/LaurenzV/hayro](https://github.com/LaurenzV/hayro) |
 | `image` | `0.25.10` | The image-rs Developers | `MIT OR Apache-2.0` | `papercraft-compose`, `papercraft-engine`, `papercraft-ui-egui`, `workspace`, `xtask` | [github.com/image-rs/image](https://github.com/image-rs/image) |
 | `jiff` | `0.2.46` | Andrew Gallant | `Unlicense OR MIT` | `papercraft-ui-egui` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jni` | `0.22.4` | jni team | `MIT OR Apache-2.0` | `papercraft-tablet` | [github.com/jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
-| `js-sys` | `0.3.107` | The wasm-bindgen Developers | `MIT OR Apache-2.0` | `papercraft-sync-protocol`, `papercraft-web` | [github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) |
+| `js-sys` | `0.3.107` | The wasm-bindgen Developers | `MIT OR Apache-2.0` | `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-web` | [github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) |
 | `log` | `0.4.35` | The Rust Project Developers | `MIT OR Apache-2.0` | `papercraft`, `papercraft-android`, `papercraft-engine`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-tablet`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace` | [github.com/rust-lang/log](https://github.com/rust-lang/log) |
 | `png` | `0.17.16`, `0.18.1` | The image-rs Developers | `MIT OR Apache-2.0` | `xtask` | [github.com/image-rs/image-png](https://github.com/image-rs/image-png) |
 | `ratex-layout` | `0.1.16` | Upstream contributors | `MIT` | `papercraft-compose`, `workspace` | [github.com/erweixin/RaTeX](https://github.com/erweixin/RaTeX) |
@@ -81,6 +83,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `serde` | `1.0.229` | Erick Tryzelaar, David Tolnay | `MIT OR Apache-2.0` | `papercraft-cli`, `papercraft-color`, `papercraft-doc`, `papercraft-engine`, `papercraft-format`, `papercraft-geom`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace` | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `1.0.157` | Upstream contributors | `MIT OR Apache-2.0` | `papercraft-cli`, `papercraft-engine`, `papercraft-format`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace`, `xtask` | [github.com/serde-rs/json](https://github.com/serde-rs/json) |
 | `sha2` | `0.11.1` | RustCrypto Developers | `MIT OR Apache-2.0` | `papercraft-engine`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `papercraft-updater`, `workspace`, `xtask` | [github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `subtle` | `2.6.1` | Isis Lovecruft, Henry de Valence | `BSD-3-Clause` | `papercraft-sync`, `workspace` | [github.com/dalek-cryptography/subtle](https://github.com/dalek-cryptography/subtle) |
 | `thiserror` | `1.0.69`, `2.0.21` | David Tolnay | `MIT OR Apache-2.0` | `papercraft-engine`, `papercraft-format`, `papercraft-raster`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-sync-protocol`, `workspace` | [github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
 | `tokio` | `1.54.1` | Tokio Contributors | `MIT` | `papercraft-server-cli`, `workspace` | [github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
 | `tray-icon` | `0.26.1` | Upstream contributors | `MIT OR Apache-2.0` | `papercraft-server`, `workspace` | [github.com/tauri-apps/tray-icon](https://github.com/tauri-apps/tray-icon) |
@@ -96,18 +99,19 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `winres` | `0.1.12` | Max Resch | `MIT` | `papercraft (build)`, `papercraft-server (build)` | [github.com/mxre/winres](https://github.com/mxre/winres) |
 | `x11rb` | `0.13.2` | Uli Schlachter, Eduardo Sánchez Muñoz, notgull | `MIT OR Apache-2.0` | `papercraft-tablet` | [github.com/psychon/x11rb](https://github.com/psychon/x11rb) |
 | `zbus` | `5.19.0` | Zeeshan Ali Khan | `MIT` | `papercraft` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
+| `zeroize` | `1.9.1` | The RustCrypto Project Developers | `Apache-2.0 OR MIT` | `papercraft-engine`, `papercraft-sync`, `papercraft-ui-egui`, `workspace` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 
 ---
 
 ## 4. Transitive Cargo License Summary & Preserved Upstream Notices
 
-All **579** third-party Cargo packages resolved in `Cargo.lock` use permissive, OSI/FSF-compatible licenses verified against [`deny.toml`](deny.toml). No copyleft-only crates are used (dual-licensed `self_cell` `Apache-2.0 OR GPL-2.0-only` and `r-efi` `MIT OR Apache-2.0 OR LGPL-2.1-or-later` are used under `Apache-2.0` / `MIT`).
+All **587** third-party Cargo packages resolved in `Cargo.lock` use permissive, OSI/FSF-compatible licenses verified against [`deny.toml`](deny.toml). No copyleft-only crates are used (dual-licensed `self_cell` `Apache-2.0 OR GPL-2.0-only` and `r-efi` `MIT OR Apache-2.0 OR LGPL-2.1-or-later` are used under `Apache-2.0` / `MIT`).
 
 | SPDX License Expression | Package Count |
 |---|---|
-| `MIT OR Apache-2.0` | 253 |
+| `MIT OR Apache-2.0` | 258 |
 | `MIT` | 118 |
-| `Apache-2.0 OR MIT` | 70 |
+| `Apache-2.0 OR MIT` | 73 |
 | `MIT/Apache-2.0` | 19 |
 | `Unicode-3.0` | 18 |
 | `Apache-2.0` | 15 |
@@ -174,7 +178,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 
 ---
 
-## 6. Complete `Cargo.lock` Third-Party Crate Inventory (579 packages)
+## 6. Complete `Cargo.lock` Third-Party Crate Inventory (587 packages)
 
 | Crate | Version | License | Repository |
 |---|---|---|---|
@@ -182,6 +186,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `ab_glyph_rasterizer` | `0.1.10` | `Apache-2.0` | [github.com/alexheretic/ab-glyph](https://github.com/alexheretic/ab-glyph) |
 | `accesskit` | `0.25.2` | `MIT OR Apache-2.0` | [github.com/AccessKit/accesskit](https://github.com/AccessKit/accesskit) |
 | `adler2` | `2.0.1` | `0BSD OR MIT OR Apache-2.0` | [github.com/oyvindln/adler2](https://github.com/oyvindln/adler2) |
+| `aead` | `0.6.1` | `MIT OR Apache-2.0` | [github.com/RustCrypto/traits](https://github.com/RustCrypto/traits) |
 | `ahash` | `0.8.12` | `MIT OR Apache-2.0` | [github.com/tkaitchuck/ahash](https://github.com/tkaitchuck/ahash) |
 | `aho-corasick` | `1.1.5` | `Unlicense OR MIT` | [github.com/BurntSushi/aho-corasick](https://github.com/BurntSushi/aho-corasick) |
 | `alloc-no-stdlib` | `2.0.4` | `BSD-3-Clause` | [github.com/dropbox/rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib) |
@@ -243,6 +248,9 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | [github.com/rust-lang/cfg-if](https://github.com/rust-lang/cfg-if) |
 | `cfg_aliases` | `0.2.2` | `MIT` | [github.com/katharostech/cfg_aliases](https://github.com/katharostech/cfg_aliases) |
 | `cgl` | `0.3.2` | `MIT / Apache-2.0` | [github.com/servo/cgl-rs](https://github.com/servo/cgl-rs) |
+| `chacha20` | `0.10.2` | `MIT OR Apache-2.0` | [github.com/RustCrypto/stream-ciphers](https://github.com/RustCrypto/stream-ciphers) |
+| `chacha20poly1305` | `0.11.0` | `Apache-2.0 OR MIT` | [github.com/RustCrypto/AEADs](https://github.com/RustCrypto/AEADs) |
+| `cipher` | `0.5.3` | `MIT OR Apache-2.0` | [github.com/RustCrypto/traits](https://github.com/RustCrypto/traits) |
 | `clap` | `4.6.7` | `MIT OR Apache-2.0` | [github.com/clap-rs/clap](https://github.com/clap-rs/clap) |
 | `clap_builder` | `4.6.7` | `MIT OR Apache-2.0` | [github.com/clap-rs/clap](https://github.com/clap-rs/clap) |
 | `clap_derive` | `4.6.7` | `MIT OR Apache-2.0` | [github.com/clap-rs/clap](https://github.com/clap-rs/clap) |
@@ -391,6 +399,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `image-webp` | `0.2.4` | `MIT OR Apache-2.0` | [github.com/image-rs/image-webp](https://github.com/image-rs/image-webp) |
 | `imagesize` | `0.13.0` | `MIT` | [github.com/Roughsketch/imagesize](https://github.com/Roughsketch/imagesize) |
 | `indexmap` | `2.14.2` | `Apache-2.0 OR MIT` | [github.com/indexmap-rs/indexmap](https://github.com/indexmap-rs/indexmap) |
+| `inout` | `0.2.6` | `MIT OR Apache-2.0` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 | `is_terminal_polyfill` | `1.70.2` | `MIT OR Apache-2.0` | [github.com/polyfill-rs/is_terminal_polyfill](https://github.com/polyfill-rs/is_terminal_polyfill) |
 | `itertools` | `0.15.0` | `MIT OR Apache-2.0` | [github.com/rust-itertools/itertools](https://github.com/rust-itertools/itertools) |
 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | [github.com/dtolnay/itoa](https://github.com/dtolnay/itoa) |
@@ -503,6 +512,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `png` | `0.18.1` | `MIT OR Apache-2.0` | [github.com/image-rs/image-png](https://github.com/image-rs/image-png) |
 | `polling` | `3.11.0` | `Apache-2.0 OR MIT` | [github.com/smol-rs/polling](https://github.com/smol-rs/polling) |
 | `pollster` | `1.0.1` | `Apache-2.0/MIT` | [github.com/zesterer/pollster](https://github.com/zesterer/pollster) |
+| `poly1305` | `0.9.1` | `Apache-2.0 OR MIT` | [github.com/RustCrypto/universal-hashes](https://github.com/RustCrypto/universal-hashes) |
 | `polycool` | `0.4.0` | `MIT OR Apache-2.0` | [github.com/linebender/kurbo](https://github.com/linebender/kurbo) |
 | `portable-atomic` | `1.15.0` | `Apache-2.0 OR MIT` | [github.com/taiki-e/portable-atomic](https://github.com/taiki-e/portable-atomic) |
 | `portable-atomic-util` | `0.2.8` | `Apache-2.0 OR MIT` | [github.com/taiki-e/portable-atomic-util](https://github.com/taiki-e/portable-atomic-util) |
@@ -650,6 +660,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `unicode-segmentation` | `1.13.3` | `MIT OR Apache-2.0` | [github.com/unicode-rs/unicode-segmentation](https://github.com/unicode-rs/unicode-segmentation) |
 | `unicode-vo` | `0.1.0` | `MIT/Apache-2.0` | [github.com/RazrFalcon/unicode-vo](https://github.com/RazrFalcon/unicode-vo) |
 | `unicode-width` | `0.2.3` | `MIT OR Apache-2.0` | [github.com/unicode-rs/unicode-width](https://github.com/unicode-rs/unicode-width) |
+| `universal-hash` | `0.6.1` | `MIT OR Apache-2.0` | [github.com/RustCrypto/traits](https://github.com/RustCrypto/traits) |
 | `untrusted` | `0.9.0` | `ISC` | [github.com/briansmith/untrusted](https://github.com/briansmith/untrusted) |
 | `ureq` | `3.5.2` | `MIT OR Apache-2.0` | [github.com/algesten/ureq](https://github.com/algesten/ureq) |
 | `ureq-proto` | `0.7.1` | `MIT OR Apache-2.0` | [github.com/algesten/ureq-proto](https://github.com/algesten/ureq-proto) |
@@ -745,6 +756,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `zerofrom` | `0.1.8` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |
 | `zerofrom-derive` | `0.1.8` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |
 | `zeroize` | `1.9.1` | `Apache-2.0 OR MIT` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
+| `zeroize_derive` | `1.5.0` | `Apache-2.0 OR MIT` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 | `zerotrie` | `0.2.5` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |
 | `zerovec` | `0.11.9` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |
 | `zerovec-derive` | `0.11.7` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |

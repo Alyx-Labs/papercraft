@@ -12,10 +12,10 @@ use egui::{
     Color32, ColorImage, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Sense, TextFormat,
     Vec2, pos2,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use papercraft_engine::CompletedStorageMigration;
 #[cfg(target_arch = "wasm32")]
 use papercraft_engine::PreparedPackageExport;
+#[cfg(not(target_arch = "wasm32"))]
+use papercraft_engine::{CompletedE2eeUpgrade, CompletedStorageMigration};
 use papercraft_engine::{WorkspacePackage, decode_package_bytes_for_import};
 use papercraft_sync::{DestinationConflictPolicy, PopulatedFolderSummary, StorageLocation};
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,6 +56,8 @@ pub(crate) struct PendingStorageConflict {
 pub enum TransferKind {
     FolderMigration { target_label: String },
     RestoreDefault,
+    EnableAccountEncryption,
+    LocalToSyncConversion,
     PackageBackupExport { file_name: String },
     PackageBackupImport { file_name: String },
 }
@@ -65,6 +67,8 @@ impl TransferKind {
         match self {
             Self::FolderMigration { .. } => "Moving Library Folder",
             Self::RestoreDefault => "Restoring Default Folder",
+            Self::EnableAccountEncryption => "Encrypting Account Data",
+            Self::LocalToSyncConversion => "Encrypting & Converting Account",
             Self::PackageBackupExport { .. } => "Creating Backup",
             Self::PackageBackupImport { .. } => "Importing Backup",
         }
@@ -81,6 +85,8 @@ impl TransferKind {
                 }
             }
             Self::RestoreDefault => "Default PaperCraft folder",
+            Self::EnableAccountEncryption => "End-to-end encrypting local files in place",
+            Self::LocalToSyncConversion => "Protecting notebooks before syncing",
             Self::PackageBackupExport { file_name } | Self::PackageBackupImport { file_name } => {
                 let trimmed = file_name.trim();
                 if trimmed.is_empty() {
@@ -119,6 +125,12 @@ impl Default for TransferProgressView {
 enum MigrationWorkerMsg {
     Progress(MigrationProgress),
     Done(Box<Result<CompletedStorageMigration, StorageError>>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum E2eeUpgradeWorkerMsg {
+    Progress(usize, usize, String),
+    Done(Box<Result<CompletedE2eeUpgrade, StorageError>>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -170,6 +182,11 @@ enum TransferPhase {
     #[cfg(not(target_arch = "wasm32"))]
     RunningMigration {
         rx: mpsc::Receiver<MigrationWorkerMsg>,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    RunningE2eeUpgrade {
+        rx: mpsc::Receiver<E2eeUpgradeWorkerMsg>,
+        is_post_conversion: bool,
     },
     #[cfg(not(target_arch = "wasm32"))]
     RunningBackupExport {
@@ -434,6 +451,13 @@ pub(crate) fn start_storage_migration_flow(
     if app.is_blocking_transfer_active() {
         return;
     }
+    if app.session.is_cloud_e2ee_locked() {
+        app.view.export_feedback = Some((
+            true,
+            "Unlock this synced account before importing a backup.".to_string(),
+        ));
+        return;
+    }
     crate::canvas::commit_pending_text(app);
     app.session.cancel_live_stroke();
     app.session.cancel_live_eraser();
@@ -601,6 +625,13 @@ pub(crate) fn start_package_export_to_path(
     if app.is_blocking_transfer_active() {
         return;
     }
+    if app.session.is_cloud_e2ee_locked() {
+        app.view.export_feedback = Some((
+            true,
+            "Unlock this synced account before exporting a backup.".to_string(),
+        ));
+        return;
+    }
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -616,6 +647,13 @@ pub(crate) fn start_package_export_to_bytes_dialog(
     ctx: &egui::Context,
 ) {
     if app.is_blocking_transfer_active() {
+        return;
+    }
+    if app.session.is_cloud_e2ee_locked() {
+        app.view.export_feedback = Some((
+            true,
+            "Unlock this synced account before exporting a backup.".to_string(),
+        ));
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -759,6 +797,13 @@ pub(crate) fn start_package_import_overlay(
     ctx: &egui::Context,
 ) {
     if app.is_blocking_transfer_active() {
+        return;
+    }
+    if app.session.is_cloud_e2ee_locked() {
+        app.view.export_feedback = Some((
+            true,
+            "Unlock this synced account before importing a backup.".to_string(),
+        ));
         return;
     }
     crate::canvas::commit_pending_text(app);
@@ -949,6 +994,9 @@ fn poll_transfer_phase(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: 
     #[cfg(not(target_arch = "wasm32"))]
     let mut finished_migration: Option<Result<CompletedStorageMigration, StorageError>> = None;
     #[cfg(not(target_arch = "wasm32"))]
+    let mut finished_e2ee_upgrade: Option<(Result<CompletedE2eeUpgrade, StorageError>, bool)> =
+        None;
+    #[cfg(not(target_arch = "wasm32"))]
     let mut finished_export: Option<Result<BackupExportOutcome, String>> = None;
     #[cfg(not(target_arch = "wasm32"))]
     let mut finished_import: Option<Result<Box<WorkspacePackage>, String>> = None;
@@ -989,6 +1037,32 @@ fn poll_transfer_phase(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: 
                     }
                 }
                 if finished_migration.is_none() {
+                    ctx.request_repaint_after(Duration::from_millis(45));
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            TransferPhase::RunningE2eeUpgrade {
+                rx,
+                is_post_conversion,
+            } => {
+                while let Ok(msg) = rx.try_recv() {
+                    match msg {
+                        E2eeUpgradeWorkerMsg::Progress(done, total, stage) => {
+                            let frac = (done as f32 / total.max(1) as f32).clamp(0.05, 0.98);
+                            let pct = (frac * 100.0).round() as u8;
+                            transfer.progress = TransferProgressView {
+                                fraction: frac,
+                                stage_label: stage,
+                                detail_label: format!("{done} / {total} files · {pct}%"),
+                            };
+                        }
+                        E2eeUpgradeWorkerMsg::Done(res) => {
+                            finished_e2ee_upgrade = Some((*res, *is_post_conversion));
+                            break;
+                        }
+                    }
+                }
+                if finished_e2ee_upgrade.is_none() {
                     ctx.request_repaint_after(Duration::from_millis(45));
                 }
             }
@@ -1067,6 +1141,11 @@ fn poll_transfer_phase(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: 
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
+    if let Some((res, is_post_conversion)) = finished_e2ee_upgrade {
+        apply_finished_e2ee_upgrade(app, res, is_post_conversion, ctx);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(res) = finished_export {
         apply_finished_backup_export(app, res, ctx);
         return;
@@ -1103,6 +1182,128 @@ fn poll_transfer_phase(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: 
     if let Some(bytes) = wasm_import_exec {
         let res = decode_package_bytes_for_import(&bytes).map(Box::new);
         apply_finished_backup_import(app, res, ctx);
+    }
+}
+
+/// Launches the full-window blurred overlay to atomically encrypt an active synced account's
+/// local repository in place with `.e2ee_bak` rollback protection.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_e2ee_upgrade_overlay(
+    app: &mut PaperCraftApp,
+    key_ctx: papercraft_sync::AccountKeyContext,
+    is_post_conversion: bool,
+    ctx: &egui::Context,
+) {
+    if app.is_blocking_transfer_active() {
+        return;
+    }
+    crate::canvas::commit_pending_text(app);
+    let prepared = match app.session.prepare_e2ee_upgrade_job(key_ctx) {
+        Ok(job) => job,
+        Err(err) => {
+            app.view.storage_status_feedback = Some((true, err.to_string()));
+            return;
+        }
+    };
+    app.sync_worker.paused_for_migration = true;
+    let kind = if is_post_conversion {
+        TransferKind::LocalToSyncConversion
+    } else {
+        TransferKind::EnableAccountEncryption
+    };
+    let (tx, rx) = mpsc::channel();
+    let worker_ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("papercraft-e2ee-encrypt".to_string())
+        .spawn(move || {
+            let mut progress = |done: usize, total: usize, stage: &str| {
+                let _ = tx.send(E2eeUpgradeWorkerMsg::Progress(
+                    done,
+                    total,
+                    stage.to_string(),
+                ));
+                worker_ctx.request_repaint();
+            };
+            let res = prepared.execute(&mut progress);
+            let _ = tx.send(E2eeUpgradeWorkerMsg::Done(Box::new(res)));
+            worker_ctx.request_repaint();
+        });
+    match spawned {
+        Ok(_) => {
+            app.blocking_transfer = Some(BlockingTransferState::new(
+                kind,
+                TransferPhase::RunningE2eeUpgrade {
+                    rx,
+                    is_post_conversion,
+                },
+                TransferProgressView {
+                    fraction: 0.08,
+                    stage_label: "Preparing local encryption…".to_string(),
+                    detail_label: "8%".to_string(),
+                },
+            ));
+            request_blur_screenshot_if_needed(app, ctx);
+            ctx.request_repaint();
+        }
+        Err(err) => {
+            app.session.abort_e2ee_upgrade();
+            app.sync_worker.paused_for_migration = false;
+            app.view.storage_status_feedback =
+                Some((true, format!("Could not start encryption worker: {err}")));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_finished_e2ee_upgrade(
+    app: &mut PaperCraftApp,
+    res: Result<CompletedE2eeUpgrade, StorageError>,
+    is_post_conversion: bool,
+    ctx: &egui::Context,
+) {
+    match res {
+        Ok(completed) => {
+            let count = completed.encrypted_files;
+            app.session.finish_e2ee_upgrade(completed, true);
+            app.sync_worker.paused_for_migration = false;
+            app.blocking_transfer = None;
+            if is_post_conversion {
+                app.session.mark_active_cloud_e2ee_active();
+                app.view.storage_status_feedback = Some((
+                    false,
+                    format!("Account converted and encrypted ({count} files protected)."),
+                ));
+                if let Some(acct) = app.session.active_account_session().cloned() {
+                    let key_epoch = app
+                        .session
+                        .active_e2ee_key_bundle()
+                        .map_or(1, |b| b.key_epoch);
+                    let _ = crate::sync_worker::dispatch_command(
+                        app,
+                        Some(ctx),
+                        crate::sync_worker::SyncWorkerCommand::FinalizeE2eeUpgrade {
+                            session_generation: app.sync_worker.current_session_generation(),
+                            session: acct,
+                            key_epoch,
+                        },
+                    );
+                }
+            } else {
+                app.view.storage_status_feedback = Some((
+                    false,
+                    format!("Local files encrypted ({count} files). Syncing encrypted data…"),
+                ));
+                app.sync_worker.startup_sync_queued = true;
+                crate::sync_worker::trigger_manual_sync(app, ctx);
+            }
+            ctx.request_repaint();
+        }
+        Err(err) => {
+            app.session.abort_e2ee_upgrade();
+            app.sync_worker.paused_for_migration = false;
+            fail_active_transfer(app, err.to_string());
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -1882,6 +2083,7 @@ mod tests {
                 manifest_owner: None,
                 manifest_server_url: None,
                 sample_titles: vec!["Biology".to_string(), "Physics".to_string()],
+                encrypted_notebook_count: 0,
             },
             is_restore_default: false,
         });

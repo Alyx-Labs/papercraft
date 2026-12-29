@@ -26,6 +26,9 @@
     public java.lang.String safDeleteFile(java.lang.String, java.lang.String, java.lang.String);
     public java.lang.String safRenameFile(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
     public void safReleaseTreePermission(java.lang.String);
+    public java.lang.String keystoreStoreSecret(java.lang.String, java.lang.String);
+    public java.lang.String keystoreLoadSecret(java.lang.String);
+    public java.lang.String keystoreDeleteSecret(java.lang.String);
 }
 
 -keep class com.google.androidgamesdk.** { *; }
