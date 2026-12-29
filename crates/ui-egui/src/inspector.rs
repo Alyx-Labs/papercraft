@@ -2191,6 +2191,70 @@ pub(crate) fn draw_appearance_tab_contents(app: &mut PaperCraftApp, ui: &mut egu
     draw_app_scale_card(app, ui, t);
 }
 
+fn draw_quiet_text_action(
+    ui: &mut egui::Ui,
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+    t: &Tokens,
+) -> bool {
+    let font_id = crate::theme::ui_regular_font(11.5);
+    let id = ui.scope_id().with(("storage_text_action", label));
+    let hover_t = if enabled {
+        ui.ctx()
+            .data(|d| d.get_temp::<f32>(id.with("hov_t")))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let fg = if !enabled {
+        t.text_muted.gamma_multiply(0.45)
+    } else {
+        crate::motion::lerp_color(t.text_muted, t.accent, hover_t)
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
+    let galley_size = galley.size();
+    let size = Vec2::new(galley_size.x, galley_size.y.max(18.0));
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let response = if enabled {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tooltip)
+    } else {
+        response.on_hover_text(tooltip)
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let next_hover_t =
+        crate::motion::hover_factor(ui.ctx(), id.with("hov"), enabled && response.hovered());
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id.with("hov_t"), next_hover_t));
+    if ui.is_rect_visible(rect) {
+        let text_pos = pos2(rect.left(), rect.center().y - galley_size.y * 0.5);
+        ui.painter().galley(text_pos, galley, fg);
+        if next_hover_t > 0.01 {
+            ui.painter().hline(
+                rect.x_range(),
+                text_pos.y + galley_size.y - 0.5,
+                Stroke::new(1.0, t.accent.gamma_multiply(next_hover_t)),
+            );
+        }
+        if response.has_focus() {
+            crate::squircle::paint_squircle_stroke(
+                ui.painter(),
+                rect.expand2(Vec2::new(3.0, 1.0)),
+                4.0,
+                Stroke::new(1.5, t.focus_ring_color()),
+            );
+        }
+    }
+    enabled && response.clicked()
+}
+
 fn draw_account_storage_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let summary = app.session.account_storage_summary();
     let is_web =
@@ -2299,46 +2363,68 @@ fn draw_account_storage_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
         let can_reload = summary.is_desktop_or_mobile_fs && !busy;
 
         ui.add_space(8.0);
-        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 6.0), 28.0, |ui| {
-            if compact_icon_button(ui, Icon::Folder, Some("Change Folder…"), false, can_pick, t)
-                .on_hover_text(
-                    "Choose a custom local folder for this account's .pcraft notebooks and metadata",
-                )
-                .clicked()
-                && can_pick
+        if compact_icon_button(ui, Icon::Folder, Some("Change Folder…"), false, can_pick, t)
+            .on_hover_text(
+                "Choose a custom local folder for this account's .pcraft notebooks and metadata",
+            )
+            .clicked()
+            && can_pick
+        {
+            trigger_pick = true;
+        }
+
+        let can_open_folder =
+            app.hooks.open_folder_in_file_manager.is_some() && summary.fs_path.is_some();
+        ui.add_space(6.0);
+        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 2.0), 18.0, |ui| {
+            let draw_sep = |ui: &mut egui::Ui| {
+                ui.add(
+                    egui::Label::new(crate::theme::ui_label(
+                        "·",
+                        11.5,
+                        t.text_muted.gamma_multiply(0.55),
+                    ))
+                    .selectable(false),
+                );
+            };
+            let mut need_sep = false;
+            if can_open_folder
+                && let Some(ref fs_dir) = summary.fs_path
             {
-                trigger_pick = true;
-            }
-            if summary.is_custom
-                && compact_icon_button(
+                if draw_quiet_text_action(
                     ui,
-                    Icon::Reset,
-                    Some("Restore Default"),
-                    false,
-                    can_restore,
+                    "Open folder",
+                    "Open this folder in your system file manager",
+                    !busy,
                     t,
-                )
-                .on_hover_text("Move this account back to the automatic default PaperCraft folder")
-                .clicked()
-                && can_restore
-            {
-                trigger_restore = true;
+                ) {
+                    open_path = Some(fs_dir.clone());
+                }
+                need_sep = true;
             }
-            if compact_icon_button(ui, Icon::Sync, Some("Reload"), false, can_reload, t)
-                .on_hover_text("Scan this folder for externally added or updated .pcraft files")
-                .clicked()
-                && can_reload
-            {
+            if need_sep {
+                draw_sep(ui);
+            }
+            if draw_quiet_text_action(
+                ui,
+                "Reload",
+                "Scan this folder for externally added or updated .pcraft files",
+                can_reload,
+                t,
+            ) {
                 trigger_reload = true;
             }
-            if app.hooks.open_folder_in_file_manager.is_some()
-                && let Some(ref fs_dir) = summary.fs_path
-                && compact_icon_button(ui, Icon::FolderOpen, None, false, !busy, t)
-                    .on_hover_text("Open this folder in your system file manager")
-                    .clicked()
-                && !busy
-            {
-                open_path = Some(fs_dir.clone());
+            if summary.is_custom {
+                draw_sep(ui);
+                if draw_quiet_text_action(
+                    ui,
+                    "Restore default",
+                    "Move this account back to the automatic default PaperCraft folder",
+                    can_restore,
+                    t,
+                ) {
+                    trigger_restore = true;
+                }
             }
         });
 
@@ -5673,5 +5759,141 @@ mod tests {
             ],
         );
         assert!(!app.session.prefs.toolbar_auto_hide);
+    }
+
+    #[test]
+    fn account_storage_card_uses_single_button_and_quiet_text_actions() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = TempDirGuard(std::env::temp_dir().join(format!(
+            "papercraft_storage_card_ui_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<std::path::PathBuf>::new()));
+        let opened_spy = std::rc::Rc::clone(&opened);
+        let mut session = papercraft_engine::Session::open_desktop_library(dir.0.clone());
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "Alice" }),
+            )
+            .unwrap();
+        let hooks = crate::PlatformHooks {
+            storage_folder_picker_supported: true,
+            open_folder_in_file_manager: Some(Box::new(move |path: &std::path::Path| {
+                opened_spy.borrow_mut().push(path.to_path_buf());
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.active_modal = None;
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::System;
+
+        let ctx = egui::Context::default();
+        let mut time_s = 1.0_f64;
+        let run_frame = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time_s: &mut f64,
+                         events: Vec<egui::Event>| {
+            *time_s += 0.1;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1440.0, 900.0),
+                )),
+                time: Some(*time_s),
+                events,
+                ..Default::default()
+            };
+            auto_contrast_ui_tests::run_editor_frame(ctx, app, raw, time_s)
+        };
+
+        let _ = run_frame(&ctx, &mut app, &mut time_s, Vec::new());
+        let shapes = run_frame(&ctx, &mut app, &mut time_s, Vec::new());
+
+        let change_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Change Folder…")
+            .expect("Change Folder button label");
+        let open_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Open folder")
+            .expect("Open folder quiet text action");
+        let reload_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Reload")
+            .expect("Reload quiet text action");
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Restore default").is_none(),
+            "Restore default must stay hidden on default storage location"
+        );
+        assert!(
+            open_r.top() > change_r.bottom()
+                && (open_r.center().y - reload_r.center().y).abs() < 4.0
+                && open_r.right() < reload_r.left(),
+            "expected Open folder · Reload on one quiet row below Change Folder (change={change_r:?}, open={open_r:?}, reload={reload_r:?})"
+        );
+
+        let mut strokes = Vec::new();
+        fn collect_strokes(shape: &egui::Shape, out: &mut Vec<(Rect, Stroke)>) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.stroke.width > 0.0 && r.stroke.color != Color32::TRANSPARENT =>
+                {
+                    out.push((r.rect, r.stroke));
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        collect_strokes(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &shapes {
+            collect_strokes(&cs.shape, &mut strokes);
+        }
+        for (name, r) in [("Open folder", open_r), ("Reload", reload_r)] {
+            let tightly_boxed = strokes
+                .iter()
+                .any(|(sr, _)| sr.contains(r.center()) && sr.height() <= 38.0);
+            assert!(
+                !tightly_boxed,
+                "expected {name} to render as a borderless text action at rest"
+            );
+        }
+
+        let click_pos = open_r.center();
+        let _ = run_frame(
+            &ctx,
+            &mut app,
+            &mut time_s,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut app,
+            &mut time_s,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(opened.borrow().len(), 1);
     }
 }
