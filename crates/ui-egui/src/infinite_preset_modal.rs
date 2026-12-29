@@ -7,9 +7,7 @@
 //! color, canvas backdrop color outside the page sheet, and Auto-contrast toggle with instant
 //! live preview and clean cancel rollback.
 
-use egui::{
-    Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
-};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_color::Color;
 use papercraft_doc::{
     InfiniteThemeConfig, InfiniteThemePreset, MAX_INFINITE_PRESET_NAME_LEN, UiTheme,

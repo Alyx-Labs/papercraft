@@ -2025,9 +2025,7 @@ mod tests {
                 .any(|(text, _)| text == "Built-in · Light studio"
                     || text == "Built-in · Dark studio")
         );
-        assert!(
-            !appearance_rects.iter().any(|(text, _)| text == "Change")
-        );
+        assert!(!appearance_rects.iter().any(|(text, _)| text == "Change"));
         assert!(
             appearance_rects
                 .iter()

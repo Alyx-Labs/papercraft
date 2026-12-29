@@ -2257,8 +2257,7 @@ mod tests {
         let _ = run_app_frame(&ctx, &mut app);
         let editor_dark = run_app_frame(&ctx, &mut app);
         assert!(editor_dark.contains("Appearance"));
-        assert!(editor_dark.contains("Dark"));
-        assert!(editor_dark.contains("Light"));
+        assert!(editor_dark.contains("Built-in · Dark studio"));
 
         // Open Export modal in Dark mode, then toggle back to Light and re-render cleanly.
         modal::open(&mut app, modal::ActiveModal::Export);

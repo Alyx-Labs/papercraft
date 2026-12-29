@@ -2179,8 +2179,6 @@ pub struct PaperCraftApp {
     ime_focus_activated_at_s: f64,
     ime_observed_visible_in_session: bool,
     ime_output_plugin_installed: bool,
-    last_default_toolbar_check_rev: u64,
-    last_compact_phone_observed: bool,
     last_egui_copy_text: Option<String>,
     suppress_next_page_paste: bool,
     last_system_back_enabled: Option<bool>,
@@ -2271,7 +2269,7 @@ impl PaperCraftApp {
         if let Some(query) = hooks.connected_pen_devices.as_mut() {
             stylus.set_connected_devices(query());
         }
-        let mut app = Self {
+        Self {
             session,
             stylus,
             view,
@@ -2326,18 +2324,12 @@ impl PaperCraftApp {
             ime_focus_activated_at_s: -10.0,
             ime_observed_visible_in_session: false,
             ime_output_plugin_installed: false,
-            last_default_toolbar_check_rev: 0,
-            last_compact_phone_observed: false,
             last_egui_copy_text: None,
             suppress_next_page_paste: false,
             last_system_back_enabled: None,
             blocking_transfer: None,
             last_focus_rescan_ui_ms: -10_000.0,
-        };
-        app.apply_platform_default_toolbar_position_if_needed();
-        app.last_default_toolbar_check_rev = app.session.revision;
-        app.last_compact_phone_observed = app.is_compact_phone();
-        app
+        }
     }
 
     /// True when the host reports a compact smartphone form factor (`smallestScreenWidthDp < 600`).
@@ -2385,21 +2377,6 @@ impl PaperCraftApp {
         self.session.prefs.toolbar_position.is_horizontal()
             && self.is_mobile_layout(ctx)
             && !toolbar::is_compact_ime_single_bar_mode(self, ctx)
-    }
-
-    /// Applies `ToolbarPosition::Left` as the initial platform default on smartphones when the
-    /// user has not yet persisted or chosen an explicit toolbar edge.
-    pub(crate) fn apply_platform_default_toolbar_position_if_needed(&mut self) {
-        if self.is_compact_phone() && !self.session.prefs.has_explicit_toolbar_position() {
-            let _ = self.session.execute(
-                "theme.set",
-                &json!({
-                    "toolbar_position": "Left",
-                    "mark_toolbar_position_customized": false,
-                    "persist": false
-                }),
-            );
-        }
     }
 
     /// True when a hardware stylus or pen digitizer has been detected or seen in this session.
@@ -6846,14 +6823,6 @@ impl PaperCraftApp {
         }
         self.poll_web_storage_events(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
-        let compact_phone_now = self.is_compact_phone();
-        if self.session.revision != self.last_default_toolbar_check_rev
-            || (!self.last_compact_phone_observed && compact_phone_now)
-        {
-            self.apply_platform_default_toolbar_position_if_needed();
-            self.last_default_toolbar_check_rev = self.session.revision;
-        }
-        self.last_compact_phone_observed = compact_phone_now;
         if !transfer_blocking {
             self.pump_background_autosave(now_s);
         }
@@ -15687,8 +15656,13 @@ mod tests {
         let mut acct_time = 0.0;
         let mut acct_shapes = Vec::new();
         for _ in 0..8 {
-            let (_, s) =
-                step_ui_screen(&mut acct_app, &acct_ctx, screen_size, &mut acct_time, Vec::new());
+            let (_, s) = step_ui_screen(
+                &mut acct_app,
+                &acct_ctx,
+                screen_size,
+                &mut acct_time,
+                Vec::new(),
+            );
             acct_shapes = s;
         }
         let email_pos = find_lowest_text_rect_matching(&acct_shapes, "you@example.com").center();
@@ -15711,8 +15685,13 @@ mod tests {
         );
         acct_ime.set(380.0);
         for _ in 0..4 {
-            let (ime, _) =
-                step_ui_screen(&mut acct_app, &acct_ctx, screen_size, &mut acct_time, Vec::new());
+            let (ime, _) = step_ui_screen(
+                &mut acct_app,
+                &acct_ctx,
+                screen_size,
+                &mut acct_time,
+                Vec::new(),
+            );
             assert!(ime.is_some());
             assert_eq!(acct_ctx.memory(|m| m.focused()), Some(email_id));
             assert_eq!(acct_hides.get(), 0);
@@ -15913,7 +15892,8 @@ mod tests {
         queue
             .borrow_mut()
             .push(PlatformTextEditEvent::KeyboardDismissed);
-        let (ime_premature, _) = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+        let (ime_premature, _) =
+            step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
         assert_eq!(ctx.memory(|m| m.focused()), Some(email_id));
         assert!(ime_premature.is_some());
         assert_eq!(hide_kbd_calls.get(), 0);
@@ -15921,7 +15901,8 @@ mod tests {
         // Keyboard opens cleanly.
         ime_bottom.set(320.0);
         for _ in 0..3 {
-            let (ime_open, _) = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
+            let (ime_open, _) =
+                step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
             assert!(ime_open.is_some());
             assert_eq!(ctx.memory(|m| m.focused()), Some(email_id));
         }
@@ -15937,7 +15918,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_phone_defaults_toolbar_to_left_without_overriding_tablets_desktop_or_user_choice() {
+    fn compact_phone_defaults_toolbar_to_top_without_overriding_user_choice() {
         use papercraft_doc::ToolbarPosition;
 
         let step_ui = |app: &mut PaperCraftApp, ctx: &egui::Context, size: egui::Vec2, t: f64| {
@@ -15979,7 +15960,7 @@ mod tests {
         );
         assert!(!tablet_app.session.prefs.has_explicit_toolbar_position());
 
-        // Compact phone flag fallback (when dp query isn't provided) defaults to Left transiently.
+        // Compact phone flag fallback (when dp query isn't provided) also starts on Top.
         let mut flag_session = Session::default();
         flag_session.dismiss_welcome_banner();
         let flag_app = PaperCraftApp::new(
@@ -15992,11 +15973,12 @@ mod tests {
         );
         assert_eq!(
             flag_app.session.prefs.toolbar_position,
-            ToolbarPosition::Left
+            ToolbarPosition::Top
         );
         assert!(!flag_app.session.prefs.toolbar_position_customized);
+        assert!(!flag_app.session.prefs.has_explicit_toolbar_position());
 
-        // Smartphone (smallestScreenWidthDp < 600) starts with Left transiently without locking it.
+        // Smartphone (smallestScreenWidthDp < 600) starts with Top by default across rotations.
         let phone_hooks = || PlatformHooks {
             prefer_touch_layout: true,
             prefer_compact_phone_layout: true,
@@ -16011,15 +15993,26 @@ mod tests {
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
         assert_eq!(
             phone_app.session.prefs.toolbar_position,
-            ToolbarPosition::Left
+            ToolbarPosition::Top
         );
         assert!(!phone_app.session.prefs.toolbar_position_customized);
 
-        // User remains free to switch toolbar position, which marks it customized and persists across frames & reopen.
         let ctx = egui::Context::default();
         let mut time_s = 0.02;
+        for size in [egui::vec2(390.0, 844.0), egui::vec2(844.0, 390.0)] {
+            step_ui(&mut phone_app, &ctx, size, time_s);
+            time_s += 0.03;
+            assert_eq!(
+                phone_app.session.prefs.toolbar_position,
+                ToolbarPosition::Top,
+                "default phone toolbar must stay on Top across rotations"
+            );
+            assert!(!phone_app.session.prefs.toolbar_position_customized);
+        }
+
+        // User remains free to switch toolbar position, which marks it customized and persists across frames & reopen.
         for (pos_str, expected_pos) in [
-            ("Top", ToolbarPosition::Top),
+            ("Left", ToolbarPosition::Left),
             ("Bottom", ToolbarPosition::Bottom),
             ("Right", ToolbarPosition::Right),
         ] {
@@ -16036,7 +16029,7 @@ mod tests {
                 time_s += 0.03;
                 assert_eq!(
                     phone_app.session.prefs.toolbar_position, expected_pos,
-                    "user toolbar position must not revert to Left across phone rotations"
+                    "user toolbar position must persist across phone rotations"
                 );
             }
         }
@@ -16235,7 +16228,7 @@ mod tests {
             app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
             let mut t = 0.02;
 
-            // Default Left toolbar + Top & Bottom split toolbars.
+            // Left, Top & Bottom toolbar positions (Top is default on mobile too).
             for toolbar_pos in ["Left", "Top", "Bottom"] {
                 let _ = app
                     .session

@@ -3654,8 +3654,8 @@ mod auto_contrast_ui_tests {
         time_s: &mut f64,
     ) {
         // Switch to My Presets and verify custom preset stays available, then close via Done.
-        let my_tab_r2 = find_text_rect_in_shapes(shapes_canceled, "My Presets")
-            .expect("My Presets tab button");
+        let my_tab_r2 =
+            find_text_rect_in_shapes(shapes_canceled, "My Presets").expect("My Presets tab button");
         let _ = click_at(ctx, app, my_tab_r2.center(), time_s);
         let shapes_my_list = settle_frames(ctx, app, base_input, time_s, 10);
         assert!(find_text_rect_in_shapes(&shapes_my_list, "Ocean Daylight").is_some());
@@ -3668,8 +3668,7 @@ mod auto_contrast_ui_tests {
         // Appearance card now directly shows the active Dracula preview and switches below.
         assert!(find_text_rect_in_shapes(&shapes_closed, "Dracula").is_some());
         assert!(
-            find_text_rect_in_shapes(&shapes_closed, "Auto-adapt canvas colors to theme")
-                .is_some()
+            find_text_rect_in_shapes(&shapes_closed, "Auto-adapt canvas colors to theme").is_some()
         );
         assert!(find_text_rect_in_shapes(&shapes_closed, "Sync theme across devices").is_some());
     }
@@ -5395,34 +5394,33 @@ mod tests {
         );
 
         // Opening the Themes modal at 360px shows two preset cards per row cleanly.
-        let click_phone = |ctx: &egui::Context,
-                           app: &mut PaperCraftApp,
-                           pos: egui::Pos2,
-                           time_s: &mut f64| {
-            let mut down = phone_input();
-            down.events.push(egui::Event::PointerMoved(pos));
-            down.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
-            let mut up = phone_input();
-            up.events.push(egui::Event::PointerMoved(pos));
-            up.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s);
-            let mut shapes = Vec::new();
-            for _ in 0..14 {
-                shapes = auto_contrast_ui_tests::run_editor_frame(ctx, app, phone_input(), time_s);
-            }
-            shapes
-        };
+        let click_phone =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: egui::Pos2, time_s: &mut f64| {
+                let mut down = phone_input();
+                down.events.push(egui::Event::PointerMoved(pos));
+                down.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+                let mut up = phone_input();
+                up.events.push(egui::Event::PointerMoved(pos));
+                up.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s);
+                let mut shapes = Vec::new();
+                for _ in 0..14 {
+                    shapes =
+                        auto_contrast_ui_tests::run_editor_frame(ctx, app, phone_input(), time_s);
+                }
+                shapes
+            };
         let shapes_modal = click_phone(&ctx, &mut app, corner_btn_r.center(), &mut time_s);
         assert_eq!(
             app.view.active_modal,

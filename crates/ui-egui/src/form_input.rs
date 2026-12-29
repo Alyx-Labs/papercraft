@@ -378,12 +378,8 @@ fn suppress_shell_focus_surrender(
     if !ui.is_enabled() || !ui.ctx().memory(|m| m.has_focus(edit_id)) {
         return None;
     }
-    let (any_click, is_decidedly_dragging) = ui.input(|i| {
-        (
-            i.pointer.any_click(),
-            i.pointer.is_decidedly_dragging(),
-        )
-    });
+    let (any_click, is_decidedly_dragging) =
+        ui.input(|i| (i.pointer.any_click(), i.pointer.is_decidedly_dragging()));
     if !any_click || is_decidedly_dragging {
         return None;
     }
@@ -549,6 +545,7 @@ pub(crate) fn draw_text_input_in_rect(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     child.spacing_mut().item_spacing.x = spacing_x;
+    child.spacing_mut().interact_size.y = inner_rect.height().max(0.0);
     child.set_width(inner_rect.width());
 
     if let Some(icon) = spec.leading_icon {
@@ -583,15 +580,21 @@ pub(crate) fn draw_text_input_in_rect(
     } else {
         Rect::NOTHING
     };
-    let prev_surrender =
-        suppress_shell_focus_surrender(ui, box_rect, trailing_right_zone, edit_id);
+    let prev_surrender = suppress_shell_focus_surrender(ui, box_rect, trailing_right_zone, edit_id);
     let resp = child.add(edit);
     restore_shell_focus_surrender(ui, prev_surrender);
     let cleared = paint_trailing(&mut child, spec.trailing, value, &resp, t);
     preserve_shell_focus(ui, box_rect, trailing_right_zone, edit_id, &resp, cleared);
     let lost_focus = resp.lost_focus();
     let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
-    crate::record_text_edit_snapshot_with_hit_rect(child.ctx(), &resp, box_rect, value, false, false);
+    crate::record_text_edit_snapshot_with_hit_rect(
+        child.ctx(),
+        &resp,
+        box_rect,
+        value,
+        false,
+        false,
+    );
     let changed = resp.changed() || cleared;
 
     FormInputOutcome {
@@ -638,6 +641,7 @@ pub(crate) fn draw_password_input(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     child.spacing_mut().item_spacing.x = spacing_x;
+    child.spacing_mut().interact_size.y = inner_rect.height().max(0.0);
     child.set_width(inner_rect.width());
 
     if let Some(icon) = spec.leading_icon {
@@ -764,7 +768,14 @@ pub(crate) fn draw_multiline_input(
     let resp = child.add_sized(inner_rect.size(), edit);
     restore_shell_focus_surrender(ui, prev_surrender);
     preserve_shell_focus(ui, box_rect, Rect::NOTHING, edit_id, &resp, false);
-    crate::record_text_edit_snapshot_with_hit_rect(child.ctx(), &resp, box_rect, value, true, false);
+    crate::record_text_edit_snapshot_with_hit_rect(
+        child.ctx(),
+        &resp,
+        box_rect,
+        value,
+        true,
+        false,
+    );
     let lost_focus = resp.lost_focus();
     let changed = resp.changed();
 

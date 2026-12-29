@@ -2,9 +2,7 @@
 //! custom theme editor, plus shared studio preview artwork used by the Appearance settings card.
 
 use egui::emath::GuiRounding as _;
-use egui::{
-    Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
-};
+use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_doc::{
     InfiniteThemeConfig, InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, UiTheme,
 };
@@ -287,7 +285,10 @@ fn paint_preview_header(
         .clamp(40.0_f32.min(max_tab_w), max_tab_w)
         .round_ui();
     let tab_top = (header_rect.top() + if m.compact { 2.5 } else { 3.0 }).round_ui();
-    let tab_rect = Rect::from_min_max(pos2(tab_left, tab_top), pos2(tab_left + tab_w, header_rect.bottom()));
+    let tab_rect = Rect::from_min_max(
+        pos2(tab_left, tab_top),
+        pos2(tab_left + tab_w, header_rect.bottom()),
+    );
     p.rect_filled(
         tab_rect,
         CornerRadius {
@@ -319,7 +320,10 @@ fn paint_preview_toolbar(
     preview: &Tokens,
     m: PreviewMetrics,
 ) -> f32 {
-    let toolbar_bar = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + m.toolbar_h));
+    let toolbar_bar = Rect::from_min_max(
+        pos2(rect.left(), top),
+        pos2(rect.right(), top + m.toolbar_h),
+    );
     p.rect_filled(toolbar_bar, CornerRadius::ZERO, preview.header_bg);
 
     let tool_cy = toolbar_bar.center().y.round_ui();
@@ -357,7 +361,11 @@ fn paint_preview_toolbar(
             .round_ui();
         if cx - dot_r > last_tool_right + 8.0 {
             p.circle_filled(pos2(cx, tool_cy), dot_r, col);
-            p.circle_stroke(pos2(cx, tool_cy), dot_r, Stroke::new(0.8, preview.header_border));
+            p.circle_stroke(
+                pos2(cx, tool_cy),
+                dot_r,
+                Stroke::new(0.8, preview.header_border),
+            );
         }
     }
     p.hline(
@@ -399,7 +407,10 @@ fn paint_preview_sidebar(
     let cta_h = if m.compact { 13.5 } else { 16.0 };
     let cta_bottom_pad = if m.compact { 5.5 } else { 7.0 };
     let cta = Rect::from_min_size(
-        pos2((side.left() + pad).round_ui(), (rect.bottom() - cta_bottom_pad - cta_h).round_ui()),
+        pos2(
+            (side.left() + pad).round_ui(),
+            (rect.bottom() - cta_bottom_pad - cta_h).round_ui(),
+        ),
         Vec2::new((m.side_w - pad * 2.0).max(16.0).round_ui(), cta_h),
     );
     let thumb_top = (body_top + if m.compact { 6.0 } else { 7.5 }).round_ui();
@@ -408,7 +419,11 @@ fn paint_preview_sidebar(
         pos2((side.left() + pad).round_ui(), thumb_top),
         Vec2::new((m.side_w - pad * 2.0).max(16.0).round_ui(), thumb_h),
     );
-    p.rect_filled(thumb_rect, CornerRadius::same(if m.compact { 3 } else { 4 }), Color32::WHITE);
+    p.rect_filled(
+        thumb_rect,
+        CornerRadius::same(if m.compact { 3 } else { 4 }),
+        Color32::WHITE,
+    );
     p.rect_stroke(
         thumb_rect,
         CornerRadius::same(if m.compact { 3 } else { 4 }),
@@ -429,10 +444,18 @@ fn paint_preview_sidebar(
         }
     }
 
-    p.rect_filled(cta, CornerRadius::same(if m.compact { 3 } else { 4 }), preview.primary_btn_bg);
+    p.rect_filled(
+        cta,
+        CornerRadius::same(if m.compact { 3 } else { 4 }),
+        preview.primary_btn_bg,
+    );
     if cta.width() >= 48.0 {
         let font_sz = if m.compact { 8.5 } else { 9.5 };
-        let new_g = p.layout_no_wrap("New".to_string(), ui_button_font(font_sz), preview.primary_btn_fg);
+        let new_g = p.layout_no_wrap(
+            "New".to_string(),
+            ui_button_font(font_sz),
+            preview.primary_btn_fg,
+        );
         let icon_d = 9.0;
         let gap = 3.0;
         let start_x = (cta.center().x - (icon_d + gap + new_g.size().x) * 0.5).round_ui();
@@ -440,7 +463,11 @@ fn paint_preview_sidebar(
         let plus_r = Rect::from_center_size(pos2(start_x + icon_d * 0.5, cy), Vec2::splat(icon_d));
         paint_icon(p, plus_r, Icon::Plus, preview.primary_btn_fg);
         let text_y = (cy - new_g.size().y * 0.5 + 0.25).round_ui();
-        p.galley(pos2((plus_r.right() + gap).round_ui(), text_y), new_g, preview.primary_btn_fg);
+        p.galley(
+            pos2((plus_r.right() + gap).round_ui(), text_y),
+            new_g,
+            preview.primary_btn_fg,
+        );
     } else {
         paint_icon(
             p,
@@ -463,8 +490,14 @@ fn paint_preview_page(
     let pad_x = if m.compact { 7.0 } else { 11.0 };
     let pad_y = if m.compact { 6.0 } else { 8.5 };
     let page = Rect::from_min_max(
-        pos2((side_right + pad_x).round_ui(), (body_top + pad_y).round_ui()),
-        pos2((rect.right() - pad_x).round_ui(), (rect.bottom() - pad_y).round_ui()),
+        pos2(
+            (side_right + pad_x).round_ui(),
+            (body_top + pad_y).round_ui(),
+        ),
+        pos2(
+            (rect.right() - pad_x).round_ui(),
+            (rect.bottom() - pad_y).round_ui(),
+        ),
     );
     if page.width() <= 18.0 || page.height() <= 14.0 {
         return;
@@ -482,7 +515,10 @@ fn paint_preview_page(
     let lw = (page.width() - inner_pad * 2.0).max(4.0);
     p.rect_filled(
         Rect::from_min_size(
-            pos2(lx, (page.top() + if m.compact { 6.0 } else { 8.0 }).round_ui()),
+            pos2(
+                lx,
+                (page.top() + if m.compact { 6.0 } else { 8.0 }).round_ui(),
+            ),
             Vec2::new((lw * 0.58).round_ui(), if m.compact { 2.5 } else { 3.5 }),
         ),
         CornerRadius::same(1),
@@ -515,7 +551,11 @@ fn paint_preview_page(
         );
     }
     if let (Some(caption_g), Some(top)) = (caption_galley, caption_top) {
-        p.galley(pos2(lx, top), caption_g, Color32::from_rgb(0x64, 0x74, 0x8B));
+        p.galley(
+            pos2(lx, top),
+            caption_g,
+            Color32::from_rgb(0x64, 0x74, 0x8B),
+        );
     }
 }
 
@@ -958,10 +998,17 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             pos2(rail_right - 12.0, rail_top),
             pos2(rail_right, rail_bottom),
         );
-        let interactive =
-            app.view.active_modal == Some(crate::modal::ActiveModal::ThemePicker)
-                && !app.view.motion.screen.is_exiting();
-        crate::scrollbar::attach_vertical_slim(ui, app, &scroll_out, rail_rect, 1.5, interactive, t);
+        let interactive = app.view.active_modal == Some(crate::modal::ActiveModal::ThemePicker)
+            && !app.view.motion.screen.is_exiting();
+        crate::scrollbar::attach_vertical_slim(
+            ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            1.5,
+            interactive,
+            t,
+        );
     }
 
     match pending {
@@ -1050,14 +1097,15 @@ fn new_theme_pill_button(
         Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let hov_t = crate::motion::hover_factor(
-        ui.ctx(),
-        resp.id.with("hov"),
-        enabled && resp.hovered(),
-    );
+    let hov_t =
+        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), enabled && resp.hovered());
     let radius = CornerRadius::same((ACTION_BUTTON_HEIGHT * 0.5).round() as u8);
     let (bg, fg, border) = if !enabled {
-        (t.secondary_btn_bg(), t.text_muted.gamma_multiply(0.55), t.hairline())
+        (
+            t.secondary_btn_bg(),
+            t.text_muted.gamma_multiply(0.55),
+            t.hairline(),
+        )
     } else if primary {
         (
             crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, hov_t),
@@ -1079,11 +1127,16 @@ fn new_theme_pill_button(
         }
         let content_w = icon_d + gap + galley.size().x;
         let start_x = rect.center().x - content_w * 0.5;
-        let icon_r =
-            Rect::from_center_size(pos2(start_x + icon_d * 0.5, rect.center().y), Vec2::splat(icon_d));
+        let icon_r = Rect::from_center_size(
+            pos2(start_x + icon_d * 0.5, rect.center().y),
+            Vec2::splat(icon_d),
+        );
         paint_icon(p, icon_r, Icon::Plus, fg);
         p.galley(
-            pos2(icon_r.right() + gap, rect.center().y - galley.size().y * 0.5),
+            pos2(
+                icon_r.right() + gap,
+                rect.center().y - galley.size().y * 0.5,
+            ),
             galley,
             fg,
         );
@@ -1168,71 +1221,69 @@ mod tests {
         let viewport = Vec2::new(1280.0, 800.0);
         let mut time = 1.0_f64;
 
-        let click_label = |ctx: &egui::Context,
-                           app: &mut PaperCraftApp,
-                           time: &mut f64,
-                           label: &str| {
-            let find = |shapes: &[egui::epaint::ClippedShape]| -> Option<Rect> {
-                fn visit(s: &egui::Shape, label: &str, out: &mut Vec<Rect>) {
-                    match s {
-                        egui::Shape::Text(t) if t.galley.text() == label => {
-                            out.push(t.galley.rect.translate(t.pos.to_vec2()));
-                        }
-                        egui::Shape::Vec(v) => {
-                            for c in v {
-                                visit(c, label, out);
+        let click_label =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, label: &str| {
+                let find = |shapes: &[egui::epaint::ClippedShape]| -> Option<Rect> {
+                    fn visit(s: &egui::Shape, label: &str, out: &mut Vec<Rect>) {
+                        match s {
+                            egui::Shape::Text(t) if t.galley.text() == label => {
+                                out.push(t.galley.rect.translate(t.pos.to_vec2()));
                             }
+                            egui::Shape::Vec(v) => {
+                                for c in v {
+                                    visit(c, label, out);
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
+                    let mut out = Vec::new();
+                    for cs in shapes {
+                        visit(&cs.shape, label, &mut out);
+                    }
+                    out.into_iter().last()
+                };
+                let mut target = None;
+                for _ in 0..8 {
+                    *time += 0.05;
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                            time: Some(*time),
+                            predicted_dt: 0.05,
+                            ..Default::default()
+                        },
+                        |ui| app.show_ui(ui),
+                    );
+                    if target.is_none() {
+                        target = find(&out.shapes);
+                    }
+                    out.drop_without_applying_deltas();
                 }
-                let mut out = Vec::new();
-                for cs in shapes {
-                    visit(&cs.shape, label, &mut out);
+                let rect = target.unwrap_or_else(|| panic!("missing label `{label}`"));
+                for pressed in [true, false] {
+                    *time += 0.05;
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                            time: Some(*time),
+                            predicted_dt: 0.05,
+                            events: vec![
+                                egui::Event::PointerMoved(rect.center()),
+                                egui::Event::PointerButton {
+                                    pos: rect.center(),
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |ui| app.show_ui(ui),
+                    );
+                    out.drop_without_applying_deltas();
                 }
-                out.into_iter().last()
             };
-            let mut target = None;
-            for _ in 0..8 {
-                *time += 0.05;
-                let out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
-                        time: Some(*time),
-                        predicted_dt: 0.05,
-                        ..Default::default()
-                    },
-                    |ui| app.show_ui(ui),
-                );
-                if target.is_none() {
-                    target = find(&out.shapes);
-                }
-                out.drop_without_applying_deltas();
-            }
-            let rect = target.unwrap_or_else(|| panic!("missing label `{label}`"));
-            for pressed in [true, false] {
-                *time += 0.05;
-                let out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
-                        time: Some(*time),
-                        predicted_dt: 0.05,
-                        events: vec![
-                            egui::Event::PointerMoved(rect.center()),
-                            egui::Event::PointerButton {
-                                pos: rect.center(),
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                        ..Default::default()
-                    },
-                    |ui| app.show_ui(ui),
-                );
-                out.drop_without_applying_deltas();
-            }
-        };
 
         click_label(&ctx, &mut app, &mut time, "Dark");
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
@@ -1283,11 +1334,7 @@ mod tests {
         );
         let mut caption_top = None;
         let mut ruled_lines = Vec::new();
-        fn visit(
-            s: &egui::Shape,
-            caption_top: &mut Option<f32>,
-            ruled_lines: &mut Vec<Rect>,
-        ) {
+        fn visit(s: &egui::Shape, caption_top: &mut Option<f32>, ruled_lines: &mut Vec<Rect>) {
             match s {
                 egui::Shape::Text(t) if t.galley.text() == "Paper & ink unchanged" => {
                     *caption_top = Some(t.pos.y + t.galley.rect.top());

@@ -3008,8 +3008,8 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
                 {
                     app.view.flow_scroll.reset_motion();
                 }
-                let pos_can_pan = always_finger_pan
-                    || !screen_pos_hits_any_page_if_infinite_flow(app, pos);
+                let pos_can_pan =
+                    always_finger_pan || !screen_pos_hits_any_page_if_infinite_flow(app, pos);
                 if pos_can_pan
                     && app.view.finger_pan_touch_id.is_none()
                     && can_start_on_canvas(app, ui, resp, pos)
@@ -3319,9 +3319,11 @@ fn apply_multi_touch_pan_zoom(
             } else {
                 0.0
             };
-            app.view
-                .flow_scroll
-                .record_touch_delta(now_s, sample_dx, f64::from(mt.translation_delta.y));
+            app.view.flow_scroll.record_touch_delta(
+                now_s,
+                sample_dx,
+                f64::from(mt.translation_delta.y),
+            );
         } else {
             app.view.pan[0] += f64::from(mt.translation_delta.x);
             app.view.pan[1] += f64::from(mt.translation_delta.y);
@@ -33553,7 +33555,7 @@ mod tests {
 
     #[test]
     fn infinite_flow_mouse_wheel_scrolls_continuously_like_pdf_and_locks_horizontal_center_until_zoomed()
-    {
+     {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         assert_eq!(
@@ -34042,7 +34044,11 @@ mod tests {
         run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new()).drop_without_applying_deltas();
         let layout_p = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
         let bounds_p = layout_p.rest_pan_bounds(avail, app.view.zoom);
-        if bounds_p.overscroll(pan_after_pinch).iter().all(|o| o.abs() <= 0.25) {
+        if bounds_p
+            .overscroll(pan_after_pinch)
+            .iter()
+            .all(|o| o.abs() <= 0.25)
+        {
             assert!(!app.view.flow_scroll.is_active());
         }
     }
