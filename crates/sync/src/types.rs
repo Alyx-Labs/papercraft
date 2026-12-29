@@ -272,6 +272,69 @@ pub enum ActiveWorkspaceTarget {
     },
 }
 
+/// Per-account local notebook storage location mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StorageLocation {
+    /// Automatic isolated subfolder inside the application data directory.
+    #[default]
+    Default,
+    /// User-chosen filesystem folder used directly for `.pcraft` files and account metadata.
+    CustomPath { path: std::path::PathBuf },
+    /// Android Storage Access Framework persistable tree URI.
+    CustomUri {
+        uri: String,
+        #[serde(default)]
+        display_label: String,
+    },
+    /// iOS/iPadOS security-scoped folder bookmark identifier stored outside the target folder.
+    SecurityScopedBookmark {
+        bookmark_id: String,
+        #[serde(default)]
+        display_label: String,
+    },
+}
+
+impl StorageLocation {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+
+    #[must_use]
+    pub const fn is_custom(&self) -> bool {
+        !self.is_default()
+    }
+}
+
+/// Device-local association between an [`OwnerId`] and its custom local storage location.
+/// Persisted strictly in app-private storage (`active_session.json`), never inside account folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountStorageBinding {
+    pub owner_id: OwnerId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
+    pub location: StorageLocation,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+impl AccountStorageBinding {
+    #[must_use]
+    pub fn matches_owner(&self, owner: &OwnerId, server_url: Option<&str>) -> bool {
+        if &self.owner_id != owner {
+            return false;
+        }
+        match owner {
+            OwnerId::LocalProfile(_) => true,
+            OwnerId::CloudUser(_) => match (self.server_url.as_deref(), server_url) {
+                (Some(a), Some(b)) => server_urls_equivalent(a, b),
+                (None, _) | (_, None) => true,
+            },
+        }
+    }
+}
+
 fn default_skip_account_picker_on_startup() -> bool {
     true
 }
@@ -332,6 +395,8 @@ pub struct GlobalSyncState {
     pub sync_ui_scale_updated_at_ms: i64,
     #[serde(default)]
     pub client_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_storage_bindings: Vec<AccountStorageBinding>,
 }
 
 impl GlobalSyncState {
@@ -364,6 +429,7 @@ impl GlobalSyncState {
             sync_ui_scale: false,
             sync_ui_scale_updated_at_ms: 0,
             client_id: uuid::Uuid::new_v4().to_string(),
+            account_storage_bindings: Vec::new(),
         }
     }
 
@@ -628,6 +694,155 @@ impl GlobalSyncState {
             self.sync_ui_scale = other.sync_ui_scale;
             self.sync_ui_scale_updated_at_ms = other.sync_ui_scale_updated_at_ms;
         }
+    }
+
+    /// Looks up any custom local storage binding for `(owner, server_url)`.
+    #[must_use]
+    pub fn storage_binding_for(
+        &self,
+        owner: &OwnerId,
+        server_url: Option<&str>,
+    ) -> Option<&AccountStorageBinding> {
+        // Prefer an exact server-scoped match for cloud users before falling back to unscoped entries.
+        if let (OwnerId::CloudUser(_), Some(url)) = (owner, server_url)
+            && let Some(exact) = self.account_storage_bindings.iter().find(|b| {
+                &b.owner_id == owner
+                    && b.server_url
+                        .as_deref()
+                        .is_some_and(|bu| server_urls_equivalent(bu, url))
+            })
+        {
+            return Some(exact);
+        }
+        self.account_storage_bindings
+            .iter()
+            .find(|b| b.matches_owner(owner, server_url))
+    }
+
+    /// Sets or clears (`StorageLocation::Default`) the custom storage binding for `(owner, server_url)`.
+    pub fn set_storage_binding(
+        &mut self,
+        owner: OwnerId,
+        server_url: Option<String>,
+        location: StorageLocation,
+    ) {
+        let norm_url = server_url.and_then(|u| {
+            let trimmed = u.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(normalize_server_url(trimmed).unwrap_or_else(|_| trimmed.to_string()))
+            }
+        });
+        self.account_storage_bindings
+            .retain(|b| !b.matches_owner(&owner, norm_url.as_deref()));
+        if !location.is_default() {
+            self.account_storage_bindings.push(AccountStorageBinding {
+                owner_id: owner,
+                server_url: norm_url,
+                location,
+                updated_at_ms: now_unix_ms(),
+            });
+        }
+    }
+
+    /// Removes and returns any custom storage binding associated with `(owner, server_url)`.
+    pub fn remove_storage_binding(
+        &mut self,
+        owner: &OwnerId,
+        server_url: Option<&str>,
+    ) -> Option<AccountStorageBinding> {
+        let pos = self
+            .account_storage_bindings
+            .iter()
+            .position(|b| b.matches_owner(owner, server_url))?;
+        Some(self.account_storage_bindings.remove(pos))
+    }
+
+    /// Transfers an existing custom storage binding from one owner to another (e.g., local profile
+    /// converted to a synced server account). Returns `true` if a custom binding was transferred.
+    pub fn transfer_storage_binding(
+        &mut self,
+        from_owner: &OwnerId,
+        from_server: Option<&str>,
+        to_owner: OwnerId,
+        to_server: Option<String>,
+    ) -> bool {
+        let Some(existing) = self.remove_storage_binding(from_owner, from_server) else {
+            return false;
+        };
+        if existing.location.is_default() {
+            return false;
+        }
+        self.set_storage_binding(to_owner, to_server, existing.location);
+        true
+    }
+
+    /// Normalizes persisted storage bindings, dropping empty or malformed custom entries.
+    pub fn sanitize_storage_bindings(&mut self) {
+        let mut clean = Vec::with_capacity(self.account_storage_bindings.len());
+        for mut b in std::mem::take(&mut self.account_storage_bindings) {
+            b.updated_at_ms = b.updated_at_ms.max(0);
+            b.server_url = match &b.owner_id {
+                OwnerId::LocalProfile(_) => None,
+                OwnerId::CloudUser(_) => b.server_url.take().and_then(|u| {
+                    let trimmed = u.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(normalize_server_url(trimmed).unwrap_or_else(|_| trimmed.to_string()))
+                    }
+                }),
+            };
+            let valid = match &mut b.location {
+                StorageLocation::Default => false,
+                StorageLocation::CustomPath { path } => !path.as_os_str().is_empty(),
+                StorageLocation::CustomUri { uri, display_label } => {
+                    *uri = uri.trim().to_string();
+                    *display_label = display_label.trim().to_string();
+                    !uri.is_empty()
+                }
+                StorageLocation::SecurityScopedBookmark {
+                    bookmark_id,
+                    display_label,
+                } => {
+                    *bookmark_id = bookmark_id.trim().to_string();
+                    *display_label = display_label.trim().to_string();
+                    !bookmark_id.is_empty()
+                }
+            };
+            if !valid {
+                continue;
+            }
+            if let Some(existing) = clean.iter_mut().find(|e: &&mut AccountStorageBinding| {
+                e.matches_owner(&b.owner_id, b.server_url.as_deref())
+            }) {
+                if b.updated_at_ms >= existing.updated_at_ms {
+                    *existing = b;
+                }
+            } else {
+                clean.push(b);
+            }
+        }
+        self.account_storage_bindings = clean;
+    }
+
+    /// Merges storage bindings from another `GlobalSyncState`, keeping newer timestamps per owner.
+    pub fn merge_storage_bindings_from(&mut self, other: &Self) {
+        for incoming in &other.account_storage_bindings {
+            if let Some(existing) = self
+                .account_storage_bindings
+                .iter_mut()
+                .find(|e| e.matches_owner(&incoming.owner_id, incoming.server_url.as_deref()))
+            {
+                if incoming.updated_at_ms > existing.updated_at_ms {
+                    *existing = incoming.clone();
+                }
+            } else if incoming.location.is_custom() {
+                self.account_storage_bindings.push(incoming.clone());
+            }
+        }
+        self.sanitize_storage_bindings();
     }
 }
 

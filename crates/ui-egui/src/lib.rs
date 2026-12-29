@@ -56,6 +56,7 @@ pub(crate) mod time_format;
 pub mod toolbar;
 pub mod toolbar_customize_modal;
 pub(crate) mod touch_drag;
+pub mod transfer_overlay;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub mod update_modal;
 pub mod welcome_modal;
@@ -81,6 +82,7 @@ use serde_json::json;
 pub use gpu_ink::probe_gpu_ink_pipelines;
 pub use gpu_ink::{compatible_wgpu_device_descriptor, compatible_wgpu_limits};
 pub use pdf_view::{WebPdfRenderRequest, WebPdfRenderResult, WebPdfWorkerHooks};
+pub use transfer_overlay::{PickedFolderEvent, TransferKind, TransferProgressView};
 
 /// Official PaperCraft website URL displayed in the Home sidebar footer.
 pub(crate) const WEBSITE_URL: &str = "https://papercraft.ink/";
@@ -911,6 +913,8 @@ pub struct ViewState {
     pub fullscreen_pending: Option<(bool, f64)>,
     pub infinite_presets_tab: InfinitePresetTab,
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
+    pub(crate) pending_storage_conflict: Option<transfer_overlay::PendingStorageConflict>,
+    pub storage_status_feedback: Option<(bool, String)>,
 }
 
 impl Default for ViewState {
@@ -1201,6 +1205,8 @@ impl Default for ViewState {
             fullscreen_pending: None,
             infinite_presets_tab: InfinitePresetTab::default(),
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
+            pending_storage_conflict: None,
+            storage_status_feedback: None,
         }
     }
 }
@@ -1576,6 +1582,9 @@ pub type SetFullscreenFn = Box<dyn FnMut(bool)>;
 pub type SyncSystemBackEnabledFn = Box<dyn FnMut(bool)>;
 pub type FallbackSystemBackFn = Box<dyn FnMut()>;
 pub type FirstFrameCallbackFn = Box<dyn FnOnce()>;
+pub type PickFolderFn = Box<dyn FnMut(Option<&std::path::Path>) -> Option<PickedFolderEvent>>;
+pub type PollFolderEventsFn = Box<dyn FnMut() -> Vec<PickedFolderEvent>>;
+pub type OpenFolderFn = Box<dyn FnMut(&std::path::Path)>;
 
 #[derive(Default)]
 pub struct PlatformHooks {
@@ -1649,6 +1658,10 @@ pub struct PlatformHooks {
     pub is_fullscreen: Option<IsFullscreenFn>,
     pub set_fullscreen: Option<SetFullscreenFn>,
     pub on_first_frame: Option<FirstFrameCallbackFn>,
+    pub pick_folder: Option<PickFolderFn>,
+    pub poll_folder_events: Option<PollFolderEventsFn>,
+    pub open_folder_in_file_manager: Option<OpenFolderFn>,
+    pub storage_folder_picker_supported: bool,
 }
 
 use papercraft_engine::AutosaveJob;
@@ -1761,21 +1774,22 @@ fn flush_autosave_batch(
     completed_ok_count: &AtomicU64,
 ) {
     // Keep only the latest epoch snapshot per file path when multiple edits accumulated.
-    let mut latest_by_path: HashMap<PathBuf, (usize, u64, Arc<Document>)> = HashMap::new();
+    let mut latest_by_path: HashMap<PathBuf, AutosaveJob> = HashMap::new();
     for job in jobs {
-        match latest_by_path.entry(job.path) {
+        match latest_by_path.entry(job.path.clone()) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
-                if entry.get().1 <= job.epoch {
-                    entry.insert((job.slot_idx, job.epoch, job.doc));
+                if entry.get().epoch <= job.epoch {
+                    entry.insert(job);
                 }
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert((job.slot_idx, job.epoch, job.doc));
+                entry.insert(job);
             }
         }
     }
-    for (path, (slot_idx, epoch, doc)) in latest_by_path {
-        match path_io.write_document_if_current(&path, epoch, &doc) {
+    for (path, job) in latest_by_path {
+        let slot_idx = job.slot_idx;
+        match job.execute(path_io) {
             Ok(true) => {
                 completed_ok_count.fetch_add(1, Ordering::Relaxed);
             }
@@ -1791,9 +1805,11 @@ fn write_jobs_sync(session: &mut Session, jobs: Vec<AutosaveJob>) -> bool {
     let path_io = session.path_io_coordinator();
     let mut had_err = false;
     for job in jobs {
-        if let Err(err) = path_io.write_document_if_current(&job.path, job.epoch, &job.doc) {
+        let slot_idx = job.slot_idx;
+        let path = job.path.clone();
+        if let Err(err) = job.execute(&path_io) {
             had_err = true;
-            session.mark_slot_dirty_if_matching(job.slot_idx, &job.path);
+            session.mark_slot_dirty_if_matching(slot_idx, &path);
             session.record_local_write_error(err);
         }
     }
@@ -2133,6 +2149,8 @@ pub struct PaperCraftApp {
     last_egui_copy_text: Option<String>,
     suppress_next_page_paste: bool,
     last_system_back_enabled: Option<bool>,
+    pub(crate) blocking_transfer: Option<transfer_overlay::BlockingTransferState>,
+    last_focus_rescan_ui_ms: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2275,6 +2293,8 @@ impl PaperCraftApp {
             last_egui_copy_text: None,
             suppress_next_page_paste: false,
             last_system_back_enabled: None,
+            blocking_transfer: None,
+            last_focus_rescan_ui_ms: -10_000.0,
         };
         app.apply_platform_default_toolbar_position_if_needed();
         app.last_default_toolbar_check_rev = app.session.revision;
@@ -2420,7 +2440,130 @@ impl PaperCraftApp {
         }
     }
 
+    /// Returns `true` while a full-window blocking storage migration or backup transfer is active.
+    #[must_use]
+    pub fn is_blocking_transfer_active(&self) -> bool {
+        self.blocking_transfer.is_some()
+    }
+
+    pub(crate) fn trigger_pick_storage_folder(&mut self, ctx: &egui::Context) {
+        if self.is_blocking_transfer_active() {
+            return;
+        }
+        self.view.storage_status_feedback = None;
+        let current_fs = self.session.account_storage_summary().fs_path;
+        let event = self
+            .hooks
+            .pick_folder
+            .as_mut()
+            .and_then(|pick| pick(current_fs.as_deref()));
+        if let Some(ev) = event {
+            self.handle_picked_folder_event(ev, ctx);
+        }
+    }
+
+    pub(crate) fn poll_folder_picker_events(&mut self, ctx: &egui::Context) {
+        let Some(events) = self.hooks.poll_folder_events.as_mut().map(|poll| poll()) else {
+            return;
+        };
+        for ev in events {
+            self.handle_picked_folder_event(ev, ctx);
+        }
+    }
+
+    fn handle_picked_folder_event(&mut self, event: PickedFolderEvent, ctx: &egui::Context) {
+        match event {
+            PickedFolderEvent::Selected(location) => {
+                transfer_overlay::handle_selected_storage_location(self, location, false, ctx);
+            }
+            PickedFolderEvent::Cancelled => {}
+            PickedFolderEvent::Error(msg) => {
+                self.view.storage_status_feedback = Some((true, msg));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(crate) fn rescan_local_library_now(&mut self, ctx: &egui::Context) {
+        if self.is_blocking_transfer_active() {
+            return;
+        }
+        match self.session.execute("storage.rescan", &json!({})) {
+            Ok(val) => {
+                let added = val["added"].as_u64().unwrap_or(0);
+                let updated = val["updated"].as_u64().unwrap_or(0);
+                let removed = val["removed"].as_u64().unwrap_or(0);
+                let corrupt = val["newlyCorrupt"].as_u64().unwrap_or(0);
+                let prefs_reloaded = val["prefsReloaded"].as_bool().unwrap_or(false);
+                if added > 0 || updated > 0 || removed > 0 || prefs_reloaded {
+                    self.mesh_cache.clear();
+                    self.image_textures.clear();
+                    sync_view_to_active_notebook(self);
+                    tab_strip::sync_open_tabs(self);
+                    theme::apply_prefs_visuals(ctx, &self.session.prefs);
+                }
+                let msg = if added == 0 && updated == 0 && removed == 0 && corrupt == 0 {
+                    "Library is up to date.".to_string()
+                } else {
+                    let mut parts = Vec::new();
+                    if added > 0 {
+                        parts.push(format!("{added} added"));
+                    }
+                    if updated > 0 {
+                        parts.push(format!("{updated} updated"));
+                    }
+                    if removed > 0 {
+                        parts.push(format!("{removed} removed"));
+                    }
+                    if corrupt > 0 {
+                        parts.push(format!("{corrupt} unreadable skipped"));
+                    }
+                    format!("Reloaded library: {}.", parts.join(", "))
+                };
+                self.view.storage_status_feedback = Some((corrupt > 0, msg));
+                ctx.request_repaint();
+            }
+            Err(err) => {
+                self.view.storage_status_feedback = Some((true, err.to_string()));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(crate) fn maybe_rescan_on_focus(&mut self, ctx: &egui::Context, now_ui_ms: f64) {
+        if self.is_blocking_transfer_active()
+            || !self
+                .session
+                .account_storage_summary()
+                .is_desktop_or_mobile_fs
+            || !can_apply_live_document_updates_now(self)
+        {
+            return;
+        }
+        if (now_ui_ms - self.last_focus_rescan_ui_ms) < 1_500.0 {
+            return;
+        }
+        self.last_focus_rescan_ui_ms = now_ui_ms;
+        if let Ok(report) = self.session.rescan_local_library()
+            && (report.added > 0
+                || report.updated > 0
+                || report.removed > 0
+                || report.prefs_reloaded)
+        {
+            self.mesh_cache.clear();
+            self.image_textures.clear();
+            sync_view_to_active_notebook(self);
+            tab_strip::sync_open_tabs(self);
+            theme::apply_prefs_visuals(ctx, &self.session.prefs);
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn import_package_from_picked(&mut self, picked: PickedOpenFile) -> bool {
+        if let Some(ctx) = self.last_ctx.clone() {
+            transfer_overlay::start_package_import_overlay(self, picked, &ctx);
+            return true;
+        }
         let res = match picked {
             PickedOpenFile::Path(path) => self
                 .session
@@ -2452,13 +2595,31 @@ impl PaperCraftApp {
     }
 
     pub(crate) fn trigger_export_package_dialog(&mut self) -> bool {
+        let ctx = self.last_ctx.clone();
+        self.trigger_export_package_dialog_with_ctx(ctx.as_ref())
+    }
+
+    pub(crate) fn trigger_export_package_dialog_with_ctx(
+        &mut self,
+        ctx: Option<&egui::Context>,
+    ) -> bool {
         let default_name = "PaperCraft_Complete_Package.pcraftpkg".to_string();
         self.view.pdf_import_error = None;
-        if let Some(pick_save) = self.hooks.pick_save_path.as_mut() {
-            let Some(path) = pick_save(FileDialogKind::Package, &default_name) else {
+        if let Some(pick_choice) = self
+            .hooks
+            .pick_save_path
+            .as_mut()
+            .map(|pick_save| pick_save(FileDialogKind::Package, &default_name))
+        {
+            let Some(path) = pick_choice else {
                 self.session.last_export_status = Some("Package export cancelled.".to_string());
                 return false;
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(ctx) = ctx {
+                transfer_overlay::start_package_export_to_path(self, path, ctx);
+                return true;
+            }
             return match self
                 .session
                 .execute("package.export", &json!({ "path": path.to_string_lossy() }))
@@ -2472,7 +2633,11 @@ impl PaperCraftApp {
                 }
             };
         }
-        if let Some(save_bytes) = self.hooks.save_bytes_dialog.as_mut() {
+        if self.hooks.save_bytes_dialog.is_some() {
+            if let Some(ctx) = ctx {
+                transfer_overlay::start_package_export_to_bytes_dialog(self, default_name, ctx);
+                return true;
+            }
             return match self.session.export_package_bytes() {
                 Ok(bytes) => {
                     if bytes.is_empty() {
@@ -2481,7 +2646,9 @@ impl PaperCraftApp {
                         self.view.pdf_import_error = Some(msg);
                         return false;
                     }
-                    save_bytes(FileDialogKind::Package, &default_name, bytes);
+                    if let Some(save_bytes) = self.hooks.save_bytes_dialog.as_mut() {
+                        save_bytes(FileDialogKind::Package, &default_name, bytes);
+                    }
                     true
                 }
                 Err(err) => {
@@ -4971,7 +5138,8 @@ impl PaperCraftApp {
     /// shape/selection drags, or un-drained web storage deltas (including within the 350ms cooldown).
     #[must_use]
     pub fn has_unflushed_web_session_work(&self) -> bool {
-        self.session.live_stroke.is_some()
+        self.is_blocking_transfer_active()
+            || self.session.live_stroke.is_some()
             || self.session.live_eraser.is_some()
             || self.view.text_editing
             || self.view.shape_drag_start.is_some()
@@ -5369,6 +5537,14 @@ impl PaperCraftApp {
 
     /// Handles a tablet/mobile OS back navigation event; returns `true` when consumed in-app.
     pub fn handle_system_back(&mut self, ctx: &egui::Context) -> bool {
+        if self.is_blocking_transfer_active() {
+            if let Some(ref mut transfer) = self.blocking_transfer
+                && transfer.blocks_window_close()
+            {
+                transfer.close_blocked_notice = true;
+            }
+            return true;
+        }
         if self.view.active_modal.is_some() {
             return self.try_handle_modal_escape();
         }
@@ -6561,26 +6737,32 @@ impl PaperCraftApp {
         let (events, now_s, raw_dt) = ctx.input(|i| (i.events.clone(), i.time, i.stable_dt));
         let dt = motion::sanitize_dt(raw_dt);
         let now_ms = now_s * 1000.0;
-        if now_s - self.view.last_trash_cleanup_s >= 60.0 {
+        transfer_overlay::poll_blocking_transfer(self, &ctx, &events, now_ms);
+        self.poll_folder_picker_events(&ctx);
+        let transfer_blocking = self.is_blocking_transfer_active();
+        if !transfer_blocking && now_s - self.view.last_trash_cleanup_s >= 60.0 {
             let _ = self
                 .session
                 .execute("notebook.trash.cleanupExpired", &serde_json::Value::Null);
             self.view.last_trash_cleanup_s = now_s;
         }
-        if now_s - self.view.last_view_dirty_sync_s >= 30.0 {
+        if !transfer_blocking && now_s - self.view.last_view_dirty_sync_s >= 30.0 {
             self.session.promote_view_dirty_for_autosave();
             self.view.last_view_dirty_sync_s = now_s;
         }
         self.stylus
             .update_for_frame(self.frame_counter, &events, now_ms);
         self.poll_connected_stylus_devices(now_s);
-        if !std::mem::take(&mut self.stylus_synced_in_raw_hook) {
+        if !std::mem::take(&mut self.stylus_synced_in_raw_hook) && !transfer_blocking {
             self.apply_stylus_shortcuts(&ctx, None);
         }
-        let mut suppress_workspace_this_frame = self.evaluate_first_access_interaction_gate(&ctx);
+        let mut suppress_workspace_this_frame =
+            transfer_blocking || self.evaluate_first_access_interaction_gate(&ctx);
         self.view.first_access_bg_widget_ids.clear();
         self.view.first_access_scroll_widget_ids.clear();
-        self.handle_shortcuts(&ctx);
+        if !transfer_blocking {
+            self.handle_shortcuts(&ctx);
+        }
         suppress_workspace_this_frame |= self.view.active_modal
             == Some(modal::ActiveModal::FirstAccessNickname)
             && self.view.motion.modal.rendered.is_none();
@@ -6588,8 +6770,10 @@ impl PaperCraftApp {
             navigation::handle_pointer_and_gesture_back(self, &ctx, &events, now_s);
         }
         self.poll_system_back(&ctx);
-        self.handle_page_clipboard_events(&ctx, &events);
-        self.poll_async_file_events_and_drops(&ctx);
+        if !transfer_blocking {
+            self.handle_page_clipboard_events(&ctx, &events);
+            self.poll_async_file_events_and_drops(&ctx);
+        }
         self.poll_web_storage_events(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
         let compact_phone_now = self.is_compact_phone();
@@ -6600,7 +6784,9 @@ impl PaperCraftApp {
             self.last_default_toolbar_check_rev = self.session.revision;
         }
         self.last_compact_phone_observed = compact_phone_now;
-        self.pump_background_autosave(now_s);
+        if !transfer_blocking {
+            self.pump_background_autosave(now_s);
+        }
 
         if self.session.tick_live_catch_up(now_ms) {
             ctx.request_repaint();
@@ -6801,6 +6987,7 @@ impl PaperCraftApp {
             self.view.motion.modal.rendered.is_some(),
         );
         modal::show(self, ui);
+        transfer_overlay::show_overlay(self, &ctx, &tokens);
         self.print_job_stepped_in_show_ui = false;
         if self.view.motion.modal.rendered.is_none() {
             infinite_theme_modal::maybe_open_release_notice(self);
@@ -15512,7 +15699,8 @@ mod tests {
             out.drop_without_applying_deltas();
         };
 
-        // 1. External .pcraftpkg import adds the packaged notebook even with opaque filename.
+        // 1. External .pcraftpkg import runs through the blocking backup transfer overlay and adds
+        //    the packaged notebook even with an opaque filename.
         queue
             .borrow_mut()
             .push(AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes {
@@ -15520,6 +15708,19 @@ mod tests {
                 bytes: pkg_bytes,
             }));
         step(&ctx, &mut app, 0.05);
+        let mut import_t = 0.06;
+        for _ in 0..100 {
+            if !app.is_blocking_transfer_active() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            step(&ctx, &mut app, import_t);
+            import_t += 0.01;
+        }
+        assert!(
+            !app.is_blocking_transfer_active(),
+            "external package import transfer should finish promptly"
+        );
         assert!(app.view.pending_template_import.is_none());
         assert_eq!(app.view.pdf_import_error, None);
         assert!(
@@ -16044,6 +16245,8 @@ mod tests {
         let jobs = vec![AutosaveJob {
             slot_idx: 0_usize,
             path: path.clone(),
+            repo: None,
+            file_name: None,
             epoch: 1,
             doc: Arc::clone(&doc),
         }];

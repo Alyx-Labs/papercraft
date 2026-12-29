@@ -282,6 +282,73 @@ pub enum AndroidFileEvent {
     Error(String),
 }
 
+/// Asynchronous Storage Access Framework folder selection event queued from `MainActivity`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AndroidFolderEvent {
+    Selected {
+        tree_uri: String,
+        display_label: String,
+    },
+    Cancelled,
+    Error(String),
+}
+
+/// One file or directory entry returned from an Android SAF document tree listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidSafEntry {
+    pub name: String,
+    pub size: u64,
+    pub modified_ms: i64,
+    pub is_dir: bool,
+}
+
+/// Parses tab-separated SAF directory listing lines (`<is_dir>\t<size>\t<modified_ms>\t<name>`).
+#[must_use]
+pub fn parse_saf_entries_tsv(raw: &str) -> Vec<AndroidSafEntry> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(4, '\t');
+        let Some(kind) = parts.next() else {
+            continue;
+        };
+        let Some(size_str) = parts.next() else {
+            continue;
+        };
+        let Some(mod_str) = parts.next() else {
+            continue;
+        };
+        let Some(name_raw) = parts.next() else {
+            continue;
+        };
+        let name = name_raw.trim();
+        if name.is_empty() || name.contains('/') || name.contains('\\') {
+            continue;
+        }
+        let is_dir = kind == "1" || kind.eq_ignore_ascii_case("d");
+        let size = size_str.parse::<u64>().unwrap_or(0);
+        let modified_ms = mod_str.parse::<i64>().unwrap_or(0).max(0);
+        out.push(AndroidSafEntry {
+            name: name.to_string(),
+            size,
+            modified_ms,
+            is_dir,
+        });
+    }
+    out
+}
+
+/// Parses a `size\tmodified_ms` stamp returned by Android SAF atomic write helpers.
+#[must_use]
+pub fn parse_saf_stamp_tsv(raw: &str) -> Option<(u64, i64)> {
+    let (size_str, mod_str) = raw.trim().split_once('\t')?;
+    let size = size_str.trim().parse::<u64>().ok()?;
+    let modified_ms = mod_str.trim().parse::<i64>().ok()?.max(0);
+    Some((size, modified_ms))
+}
+
 /// High-frequency stylus geometry or hover events captured from Android `MotionEvent`
 /// that `winit` does not forward natively (sub-frame historical points and hover moves).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -769,6 +836,7 @@ pub struct AndroidMotionState {
     had_contact_in_frame: bool,
     pointer_kind: AndroidPointerKind,
     file_events: VecDeque<AndroidFileEvent>,
+    folder_events: VecDeque<AndroidFolderEvent>,
 }
 
 impl AndroidMotionState {
@@ -1685,6 +1753,17 @@ impl AndroidMotionState {
 
     pub fn drain_file_events(&mut self) -> Vec<AndroidFileEvent> {
         self.file_events.drain(..).collect()
+    }
+
+    pub fn push_folder_event(&mut self, event: AndroidFolderEvent) {
+        if self.folder_events.len() >= MAX_FILE_EVENT_QUEUE {
+            self.folder_events.pop_front();
+        }
+        self.folder_events.push_back(event);
+    }
+
+    pub fn drain_folder_events(&mut self) -> Vec<AndroidFolderEvent> {
+        self.folder_events.drain(..).collect()
     }
 }
 

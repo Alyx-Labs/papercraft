@@ -426,6 +426,12 @@ unsafe extern "system" {
         lp_number_of_bytes_read: *mut u32,
         lp_overlapped: *mut std::ffi::c_void,
     ) -> i32;
+    fn GetDiskFreeSpaceExW(
+        lp_directory_name: *const u16,
+        lp_free_bytes_available_to_caller: *mut u64,
+        lp_total_number_of_bytes: *mut u64,
+        lp_total_number_of_free_bytes: *mut u64,
+    ) -> i32;
     fn FlushFileBuffers(h_file: *mut std::ffi::c_void) -> i32;
     fn GetLastError() -> u32;
     #[allow(clippy::too_many_arguments)]
@@ -2650,6 +2656,35 @@ pub fn pick_folder(title: &str, initial_dir: Option<&Path>) -> Option<PathBuf> {
         ComObject { ptr: item_raw }
     };
     read_shell_item_path(&result_item)
+}
+
+/// Queries available free disk space in bytes for the volume containing `path` (or its longest
+/// existing ancestor directory) via `GetDiskFreeSpaceExW`.
+#[must_use]
+pub fn available_disk_space_bytes(path: &Path) -> Option<u64> {
+    let probe = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.ancestors()
+            .find(|anc| !anc.as_os_str().is_empty() && anc.exists())?
+            .to_path_buf()
+    };
+    let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(probe.as_os_str())
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_available: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut total_free: u64 = 0;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and output pointers are valid aligned `u64` locals.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_available,
+            &mut total_bytes,
+            &mut total_free,
+        )
+    };
+    (ok != 0).then_some(free_available)
 }
 
 struct ClipboardGuard;

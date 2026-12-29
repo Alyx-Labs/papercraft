@@ -1,6 +1,6 @@
 //! Optional on-disk `.pcraft` library persistence for desktop sessions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,12 +10,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use papercraft_color::Color;
 use papercraft_doc::{
     Document, NotebookCover, NotebookPreset, UserStudioConfig, sanitize_library_folder_icons,
-    sanitize_library_folders, sanitize_library_tag_colors, sanitize_notebook_tags,
-    sanitize_notebook_title,
+    sanitize_library_folders, sanitize_library_tag_colors, sanitize_notebook_id,
+    sanitize_notebook_tags, sanitize_notebook_title,
 };
 use papercraft_format::{
-    FormatError, load_document_bytes, save_document_bytes, save_document_bytes_fast,
+    BINARY_MAGIC, FormatError, LEGACY_BINARY_MAGIC, load_document_bytes, save_document_bytes,
+    save_document_bytes_fast,
 };
+use papercraft_sync::{
+    FileDiskStamp, FsNotebookRepository, LocalNotebookRepository, RepositoryArea, StorageError,
+    StorageLocation, SyncManifest, is_notebook_filename,
+};
+use papercraft_sync_protocol::canonical_document_hash;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{MAX_NOTEBOOKS, Session};
@@ -23,6 +30,7 @@ use crate::{MAX_NOTEBOOKS, Session};
 pub(crate) const LIBRARY_MARKER_FILE: &str = ".library_initialized";
 pub(crate) const STUDIO_PREFS_FILE: &str = "studio_prefs.json";
 const MAX_PREFS_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_NOTEBOOK_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const TRASH_DIR: &str = "trash";
 const TRASH_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MAX_PLAUSIBLE_WALL_JUMP_MS: i64 = 365 * 24 * 60 * 60 * 1000;
@@ -65,13 +73,70 @@ impl LocalStorageStatus {
     }
 }
 
+/// Summary returned by [`Session::rescan_local_library`] after reconciling external folder edits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RescanReport {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub newly_corrupt: usize,
+    pub recovered_corrupt: usize,
+    pub prefs_reloaded: bool,
+}
+
+impl RescanReport {
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        self.added > 0
+            || self.updated > 0
+            || self.removed > 0
+            || self.newly_corrupt > 0
+            || self.recovered_corrupt > 0
+            || self.prefs_reloaded
+    }
+}
+
 /// Snapshot scheduled for off-thread background autosave, stamped with a per-path epoch.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AutosaveJob {
     pub slot_idx: usize,
     pub path: PathBuf,
     pub epoch: u64,
     pub doc: Arc<Document>,
+    pub repo: Option<Arc<dyn LocalNotebookRepository>>,
+    pub file_name: Option<String>,
+}
+
+impl std::fmt::Debug for AutosaveJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutosaveJob")
+            .field("slot_idx", &self.slot_idx)
+            .field("path", &self.path)
+            .field("epoch", &self.epoch)
+            .field("file_name", &self.file_name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AutosaveJob {
+    /// Executes this autosave snapshot through its [`LocalNotebookRepository`] when present,
+    /// falling back to raw filesystem atomic replacement for direct path jobs.
+    pub fn execute(&self, coordinator: &PathIoCoordinator) -> Result<bool, String> {
+        if let (Some(repo), Some(file_name)) = (self.repo.as_deref(), self.file_name.as_deref()) {
+            coordinator
+                .write_document_to_repo_if_current(
+                    repo,
+                    RepositoryArea::Root,
+                    file_name,
+                    &self.path,
+                    self.epoch,
+                    &self.doc,
+                )
+                .map(|stamp| stamp.is_some())
+        } else {
+            coordinator.write_document_if_current(&self.path, self.epoch, &self.doc)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -210,6 +275,136 @@ impl PathIoCoordinator {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         papercraft_sync::rename_with_retry(src, dst)
     }
+
+    /// Writes `doc` atomically into `repo` only if `expected_epoch` is still the latest epoch
+    /// queued for `key_path`. Returns `Ok(None)` when superseded by a newer write/delete.
+    pub fn write_document_to_repo_if_current(
+        &self,
+        repo: &dyn LocalNotebookRepository,
+        area: RepositoryArea,
+        file_name: &str,
+        key_path: &Path,
+        expected_epoch: u64,
+        doc: &Document,
+    ) -> Result<Option<FileDiskStamp>, String> {
+        let entry = self.entry_for(key_path);
+        if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            return Ok(None);
+        }
+        let mut snapshot = doc.clone();
+        snapshot.sync_active_to_pages();
+        let bytes = save_document_bytes_fast(&snapshot)
+            .map_err(|err| format!("failed to serialize notebook: {err}"))?;
+
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            return Ok(None);
+        }
+        let stamp = repo
+            .write_bytes_atomic(area, file_name, &bytes)
+            .map_err(|err| format!("failed to write `{file_name}`: {err}"))?;
+        Ok(Some(stamp))
+    }
+
+    /// Synchronously advances `key_path`'s epoch, serializes `doc`, and writes atomically to `repo`.
+    pub fn write_document_to_repo_sync(
+        &self,
+        repo: &dyn LocalNotebookRepository,
+        area: RepositoryArea,
+        file_name: &str,
+        key_path: &Path,
+        doc: &Document,
+    ) -> Result<FileDiskStamp, String> {
+        let entry = self.entry_for(key_path);
+        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let mut snapshot = doc.clone();
+        snapshot.sync_active_to_pages();
+        let bytes = save_document_bytes_fast(&snapshot)
+            .map_err(|err| format!("failed to serialize notebook: {err}"))?;
+
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        repo.write_bytes_atomic(area, file_name, &bytes)
+            .map_err(|err| format!("failed to write `{file_name}`: {err}"))
+    }
+
+    /// Synchronously writes pre-encoded bytes to `repo` while invalidating older epochs.
+    pub fn write_bytes_to_repo_sync(
+        &self,
+        repo: &dyn LocalNotebookRepository,
+        area: RepositoryArea,
+        file_name: &str,
+        key_path: &Path,
+        bytes: &[u8],
+    ) -> Result<FileDiskStamp, String> {
+        let entry = self.entry_for(key_path);
+        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        repo.write_bytes_atomic(area, file_name, bytes)
+            .map_err(|err| format!("failed to write `{file_name}`: {err}"))
+    }
+
+    /// Synchronously invalidates `key_path`'s epoch and removes `file_name` from `repo`.
+    pub fn remove_file_from_repo_sync(
+        &self,
+        repo: &dyn LocalNotebookRepository,
+        area: RepositoryArea,
+        file_name: &str,
+        key_path: &Path,
+    ) -> Result<(), String> {
+        let entry = self.entry_for(key_path);
+        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        repo.remove_file(area, file_name)
+            .map_err(|err| format!("failed to remove `{file_name}`: {err}"))
+    }
+
+    /// Synchronously invalidates both endpoints and moves/renames inside `repo`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rename_file_in_repo_sync(
+        &self,
+        repo: &dyn LocalNotebookRepository,
+        src_area: RepositoryArea,
+        src_name: &str,
+        src_key: &Path,
+        dst_area: RepositoryArea,
+        dst_name: &str,
+        dst_key: &Path,
+    ) -> Result<(), String> {
+        if src_area == dst_area && src_name == dst_name {
+            return Ok(());
+        }
+        let e_src = self.entry_for(src_key);
+        let e_dst = self.entry_for(dst_key);
+        e_src.epoch.fetch_add(1, Ordering::AcqRel);
+        e_dst.epoch.fetch_add(1, Ordering::AcqRel);
+        let (first, second) = if src_key <= dst_key {
+            (&e_src, &e_dst)
+        } else {
+            (&e_dst, &e_src)
+        };
+        let _g1 = first
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g2 = second
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        repo.rename_file(src_area, src_name, dst_area, dst_name)
+            .map_err(|err| format!("failed to rename `{src_name}` to `{dst_name}`: {err}"))
+    }
 }
 
 impl std::fmt::Debug for PathCoordinatorEntry {
@@ -229,9 +424,10 @@ pub struct TrashedNotebook {
     pub(crate) path: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LibraryState {
     pub(crate) dir: Option<PathBuf>,
+    pub(crate) repo: Option<Arc<dyn LocalNotebookRepository>>,
     pub(crate) slot_files: Vec<Option<PathBuf>>,
     pub(crate) slot_dirty: Vec<bool>,
     pub(crate) slot_view_dirty: Vec<bool>,
@@ -239,9 +435,98 @@ pub(crate) struct LibraryState {
     pub(crate) io_coordinator: Arc<PathIoCoordinator>,
     pub(crate) storage_status: LocalStorageStatus,
     pub(crate) trash_last_wall_ms: i64,
+    pub(crate) known_file_stamps: HashMap<String, FileDiskStamp>,
+    pub(crate) known_prefs_stamp: Option<FileDiskStamp>,
+    pub(crate) write_frozen: bool,
+}
+
+impl std::fmt::Debug for LibraryState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LibraryState")
+            .field("dir", &self.dir)
+            .field("has_repo", &self.repo.is_some())
+            .field("slot_count", &self.slot_files.len())
+            .field("write_frozen", &self.write_frozen)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LibraryState {
+    pub(crate) fn is_active(&self) -> bool {
+        self.repo.is_some() || self.dir.is_some()
+    }
+
+    pub(crate) fn clear_known_stamps_and_refresh(&mut self) {
+        self.known_file_stamps.clear();
+        self.known_prefs_stamp = None;
+        let Some(ref repo) = self.repo else {
+            return;
+        };
+        if let Ok(entries) = repo.list_entries(RepositoryArea::Root) {
+            for entry in entries {
+                if entry.is_dir || entry.is_symlink {
+                    continue;
+                }
+                if is_notebook_filename(&entry.name) {
+                    self.known_file_stamps.insert(entry.name, entry.stamp);
+                } else if entry.name.eq_ignore_ascii_case(STUDIO_PREFS_FILE) {
+                    self.known_prefs_stamp = Some(entry.stamp);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn slot_path_for_name(&self, area: RepositoryArea, name: &str) -> PathBuf {
+        match (self.dir.as_deref(), area) {
+            (Some(dir), RepositoryArea::Root) => dir.join(name),
+            (Some(dir), RepositoryArea::Trash) => dir.join(TRASH_DIR).join(name),
+            (None, RepositoryArea::Root) => PathBuf::from(name),
+            (None, RepositoryArea::Trash) => PathBuf::from(TRASH_DIR).join(name),
+        }
+    }
+
+    pub(crate) fn alloc_file_name_and_path(&mut self) -> (String, PathBuf) {
+        let secs = papercraft_sync_protocol::now_unix_ms() / 1000;
+        for _ in 0..10_000 {
+            self.next_seq = self.next_seq.saturating_add(1);
+            let name = format!("nb_{secs}_{:04}.pcraft", self.next_seq);
+            let exists = self.repo.as_ref().map_or_else(
+                || self.dir.as_ref().is_some_and(|d| d.join(&name).exists()),
+                |r| r.exists(RepositoryArea::Root, &name),
+            );
+            if !exists {
+                let path = self.slot_path_for_name(RepositoryArea::Root, &name);
+                return (name, path);
+            }
+        }
+        self.next_seq = self.next_seq.saturating_add(1);
+        let name = format!("nb_fallback_{}.pcraft", self.next_seq);
+        let path = self.slot_path_for_name(RepositoryArea::Root, &name);
+        (name, path)
+    }
+
+    pub(crate) fn alloc_trash_name_and_path(
+        &mut self,
+        deleted_at_ms: i64,
+    ) -> Option<(String, PathBuf)> {
+        for _ in 0..10_000_u64 {
+            self.next_seq = self.next_seq.saturating_add(1);
+            let name = format!("trash_{deleted_at_ms}_{}.pcraft", self.next_seq);
+            let exists = self.repo.as_ref().map_or_else(
+                || {
+                    self.dir
+                        .as_ref()
+                        .is_some_and(|d| d.join(TRASH_DIR).join(&name).exists())
+                },
+                |r| r.exists(RepositoryArea::Trash, &name),
+            );
+            if !exists {
+                let path = self.slot_path_for_name(RepositoryArea::Trash, &name);
+                return Some((name, path));
+            }
+        }
+        None
+    }
     pub(crate) fn sync_len(&mut self, count: usize) {
         self.slot_files.resize_with(count, || None);
         self.slot_dirty.resize(count, false);
@@ -294,10 +579,25 @@ impl LibraryState {
     pub(crate) fn remove_slot(&mut self, index: usize) {
         if index < self.slot_files.len()
             && let Some(path) = self.slot_files.remove(index)
-            && self.dir.is_some()
+            && self.is_active()
             && !self.storage_status.storage_locked
+            && !self.write_frozen
         {
-            let _ = self.io_coordinator.remove_file_sync(&path);
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                self.known_file_stamps.remove(name);
+                if let Some(ref repo) = self.repo {
+                    let _ = self.io_coordinator.remove_file_from_repo_sync(
+                        repo.as_ref(),
+                        RepositoryArea::Root,
+                        name,
+                        &path,
+                    );
+                } else {
+                    let _ = self.io_coordinator.remove_file_sync(&path);
+                }
+            } else {
+                let _ = self.io_coordinator.remove_file_sync(&path);
+            }
         }
         if index < self.slot_dirty.len() {
             self.slot_dirty.remove(index);
@@ -693,11 +993,6 @@ pub(crate) fn seed_starter_library_prefs(prefs: &mut UserStudioConfig) {
     prefs.library_tag_colors = sanitize_library_tag_colors(&tag_colors);
 }
 
-fn system_time_ms(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
 fn is_notebook_file(path: &Path) -> bool {
     path.is_file()
         && path
@@ -787,78 +1082,265 @@ pub(crate) fn sweep_stale_temp_files(dir: &Path) {
 }
 
 struct LoadedEntry {
-    modified: SystemTime,
+    file_name: String,
+    stamp: FileDiskStamp,
     path: PathBuf,
     doc: Document,
 }
 
-fn read_library_entries_with_report(dir: &Path) -> (Vec<LoadedEntry>, LibraryDecodeReport) {
-    let mut report = LibraryDecodeReport::default();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (Vec::new(), report);
-    };
-    let mut loaded = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !is_notebook_file(&path) {
+fn looks_like_valid_notebook_header(raw: &[u8]) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    if raw.starts_with(BINARY_MAGIC) || raw.starts_with(LEGACY_BINARY_MAGIC) {
+        return true;
+    }
+    let trimmed = raw
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(raw)
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace());
+    trimmed == Some(b'{')
+}
+
+/// Derives a deterministic RFC 4122 UUID v4 string from `(original_id, file_name)` so externally
+/// duplicated `.pcraft` files receive a stable unique ID even across read-only restarts.
+pub(crate) fn deterministic_duplicate_notebook_id(original_id: &str, file_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"papercraft:dup-copy:v1:");
+    hasher.update(original_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(file_name.to_ascii_lowercase().as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes).to_string()
+}
+
+fn looks_like_copy_filename(file_name: &str) -> bool {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name);
+    let lower = stem.to_ascii_lowercase();
+    lower.ends_with(')')
+        && stem.rfind(" (").is_some_and(|idx| {
+            stem[idx + 2..stem.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        })
+        || lower.contains(" - copy")
+        || lower.contains(" copy")
+        || lower.contains("_migrated_")
+}
+
+fn format_duplicate_copy_title(
+    original_title: &str,
+    existing_titles_lower: &mut HashSet<String>,
+) -> String {
+    let base = sanitize_notebook_title(original_title);
+    if !existing_titles_lower.contains(&base.to_ascii_lowercase()) {
+        existing_titles_lower.insert(base.to_ascii_lowercase());
+        return base;
+    }
+    let first = sanitize_notebook_title(&format!("{base} (Copy)"));
+    if !existing_titles_lower.contains(&first.to_ascii_lowercase()) {
+        existing_titles_lower.insert(first.to_ascii_lowercase());
+        return first;
+    }
+    for n in 2..=99 {
+        let candidate = sanitize_notebook_title(&format!("{base} (Copy {n})"));
+        if !existing_titles_lower.contains(&candidate.to_ascii_lowercase()) {
+            existing_titles_lower.insert(candidate.to_ascii_lowercase());
+            return candidate;
+        }
+    }
+    first
+}
+
+fn decode_validated_notebook_bytes(
+    file_name: &str,
+    stamp: FileDiskStamp,
+    raw: &[u8],
+) -> Result<Document, FormatError> {
+    if raw.is_empty() {
+        return Err(FormatError::InvalidFormat(format!(
+            "`{file_name}` is empty (0 bytes)"
+        )));
+    }
+    if raw.len() as u64 > MAX_NOTEBOOK_FILE_BYTES {
+        return Err(FormatError::PayloadTooLarge {
+            limit_bytes: MAX_NOTEBOOK_FILE_BYTES as usize,
+        });
+    }
+    if !looks_like_valid_notebook_header(raw) {
+        return Err(FormatError::InvalidFormat(format!(
+            "`{file_name}` has an unrecognized header"
+        )));
+    }
+    let mut doc = load_document_bytes(raw)?;
+    doc.title = sanitize_notebook_title(&doc.title);
+    doc.sync_active_to_pages();
+    doc.load_active_from_pages();
+    if doc.updated_at_ms == 0 {
+        doc.updated_at_ms = stamp.modified_ms.max(doc.created_at_ms);
+    }
+    if doc.created_at_ms == 0 {
+        doc.created_at_ms = if doc.updated_at_ms > 0 {
+            stamp.modified_ms.min(doc.updated_at_ms)
+        } else {
+            stamp.modified_ms
+        };
+    }
+    Ok(doc)
+}
+
+fn deduplicate_loaded_entries(
+    loaded: &mut [LoadedEntry],
+    repo: &dyn LocalNotebookRepository,
+    preferred_manifest: Option<&SyncManifest>,
+    allow_writes: bool,
+) {
+    let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut used_titles: HashSet<String> = HashSet::new();
+
+    for (idx, entry) in loaded.iter().enumerate() {
+        let clean_id = sanitize_notebook_id(&entry.doc.id);
+        if !clean_id.is_empty() {
+            by_id.entry(clean_id.clone()).or_default().push(idx);
+            used_ids.insert(clean_id);
+        }
+        used_titles.insert(entry.doc.title.to_ascii_lowercase());
+    }
+
+    for (orig_id, mut indices) in by_id {
+        if indices.len() <= 1 {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            log::warn!("Skipping unreadable notebook metadata `{}`", path.display());
+        let manifest_bound = preferred_manifest
+            .and_then(|m| m.meta(&orig_id))
+            .and_then(|m| m.local_file.as_deref());
+        indices.sort_by(|&a, &b| {
+            let ea = &loaded[a];
+            let eb = &loaded[b];
+            let a_bound = manifest_bound.is_some_and(|f| f.eq_ignore_ascii_case(&ea.file_name));
+            let b_bound = manifest_bound.is_some_and(|f| f.eq_ignore_ascii_case(&eb.file_name));
+            b_bound
+                .cmp(&a_bound)
+                .then_with(|| {
+                    looks_like_copy_filename(&ea.file_name)
+                        .cmp(&looks_like_copy_filename(&eb.file_name))
+                })
+                .then_with(|| eb.stamp.modified_ms.cmp(&ea.stamp.modified_ms))
+                .then_with(|| ea.file_name.cmp(&eb.file_name))
+        });
+
+        for &dup_idx in indices.iter().skip(1) {
+            let file_name = loaded[dup_idx].file_name.clone();
+            let mut candidate_id = deterministic_duplicate_notebook_id(&orig_id, &file_name);
+            let mut salt = 1u32;
+            while used_ids.contains(&candidate_id) {
+                candidate_id =
+                    deterministic_duplicate_notebook_id(&orig_id, &format!("{file_name}#{salt}"));
+                salt = salt.saturating_add(1);
+            }
+            used_ids.insert(candidate_id.clone());
+            loaded[dup_idx].doc.id = candidate_id;
+            loaded[dup_idx].doc.title =
+                format_duplicate_copy_title(&loaded[dup_idx].doc.title, &mut used_titles);
+            loaded[dup_idx].doc.sync_active_to_pages();
+            loaded[dup_idx].doc.load_active_from_pages();
+            if allow_writes
+                && let Ok(bytes) = save_document_bytes_fast(&loaded[dup_idx].doc)
+                && let Ok(new_stamp) =
+                    repo.write_bytes_atomic(RepositoryArea::Root, &file_name, &bytes)
+            {
+                loaded[dup_idx].stamp = new_stamp;
+            }
+        }
+    }
+}
+
+fn read_library_entries_from_repo(
+    repo: &dyn LocalNotebookRepository,
+    preferred_manifest: Option<&SyncManifest>,
+    allow_writes: bool,
+) -> (
+    Vec<LoadedEntry>,
+    HashMap<String, FileDiskStamp>,
+    LibraryDecodeReport,
+) {
+    let mut report = LibraryDecodeReport::default();
+    let mut stamps = HashMap::new();
+    let Ok(entries) = repo.list_entries(RepositoryArea::Root) else {
+        return (Vec::new(), stamps, report);
+    };
+    let fs_root = repo.fs_path().map(Path::to_path_buf);
+    let mut loaded = Vec::new();
+    for entry in entries {
+        if entry.is_dir || entry.is_symlink || !is_notebook_filename(&entry.name) {
+            continue;
+        }
+        let path = match fs_root.as_deref() {
+            Some(dir) => dir.join(&entry.name),
+            None => PathBuf::from(&entry.name),
+        };
+        stamps.insert(entry.name.clone(), entry.stamp);
+        if entry.stamp.len == 0 || entry.stamp.len > MAX_NOTEBOOK_FILE_BYTES {
+            log::warn!(
+                "Skipping invalid-size notebook `{}` ({} bytes)",
+                entry.name,
+                entry.stamp.len
+            );
             push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
             continue;
-        };
-        let raw = match fs::read(&path) {
+        }
+        let raw = match repo.read_bytes(RepositoryArea::Root, &entry.name) {
             Ok(bytes) => bytes,
             Err(err) => {
-                log::warn!("Failed reading notebook `{}`: {err}", path.display());
+                log::warn!("Failed reading notebook `{}`: {err}", entry.name);
                 push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
                 continue;
             }
         };
-        let mut doc = match load_document_bytes(&raw) {
+        let doc = match decode_validated_notebook_bytes(&entry.name, entry.stamp, &raw) {
             Ok(doc) => doc,
             Err(FormatError::UnsupportedVersion(ver)) => {
                 log::warn!(
                     "Skipping newer-version notebook `{}` (schema/binary v{ver})",
-                    path.display()
+                    entry.name
                 );
                 push_bounded_file_name(&mut report.newer_version_notebook_files, &path);
                 continue;
             }
             Err(err) => {
-                log::warn!("Skipping corrupted notebook `{}`: {err}", path.display());
+                log::warn!("Skipping corrupted notebook `{}`: {err}", entry.name);
                 push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
                 continue;
             }
         };
-        doc.title = sanitize_notebook_title(&doc.title);
-        doc.sync_active_to_pages();
-        doc.load_active_from_pages();
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        let modified_ms = system_time_ms(modified);
-        let created_ms = meta.created().map(system_time_ms).unwrap_or(modified_ms);
-        if doc.updated_at_ms == 0 {
-            doc.updated_at_ms = modified_ms.max(doc.created_at_ms);
-        }
-        if doc.created_at_ms == 0 {
-            doc.created_at_ms = created_ms.min(if doc.updated_at_ms > 0 {
-                doc.updated_at_ms
-            } else {
-                created_ms
-            });
-        }
         loaded.push(LoadedEntry {
-            modified,
+            file_name: entry.name,
+            stamp: entry.stamp,
             path,
             doc,
         });
     }
+
+    deduplicate_loaded_entries(&mut loaded, repo, preferred_manifest, allow_writes);
+    for entry in &loaded {
+        stamps.insert(entry.file_name.clone(), entry.stamp);
+    }
+
     loaded.sort_by(|a, b| {
         b.doc
             .updated_at_ms
             .cmp(&a.doc.updated_at_ms)
-            .then_with(|| b.modified.cmp(&a.modified))
+            .then_with(|| b.stamp.modified_ms.cmp(&a.stamp.modified_ms))
             .then_with(|| b.doc.created_at_ms.cmp(&a.doc.created_at_ms))
             .then_with(|| {
                 a.doc
@@ -873,12 +1355,12 @@ fn read_library_entries_with_report(dir: &Path) -> (Vec<LoadedEntry>, LibraryDec
         report.truncated_notebook_count = loaded.len() - MAX_NOTEBOOKS;
         log::warn!(
             "Library `{}` contains {} notebooks; truncating active view to {MAX_NOTEBOOKS}",
-            dir.display(),
+            repo.display_location(),
             loaded.len()
         );
         loaded.truncate(MAX_NOTEBOOKS);
     }
-    (loaded, report)
+    (loaded, stamps, report)
 }
 
 fn write_document_file(path: &Path, doc: &Document) -> Result<(), String> {
@@ -898,13 +1380,12 @@ fn parse_trash_filename(path: &Path) -> Option<i64> {
     parts.next().is_none().then_some(deleted_at_ms)
 }
 
-fn read_trash_entries_with_report(
-    dir: &Path,
+fn read_trash_entries_from_repo(
+    repo: &dyn LocalNotebookRepository,
     allow_disk_cleanup: bool,
     last_trash_wall_ms: i64,
 ) -> (Vec<TrashedNotebook>, Vec<String>, i64) {
     let mut corrupt_trash = Vec::new();
-    let trash_dir = dir.join(TRASH_DIR);
     let now_ms = unix_now_ms();
     let clock_jumped = last_trash_wall_ms > 0
         && now_ms.saturating_sub(last_trash_wall_ms) > MAX_PLAUSIBLE_WALL_JUMP_MS;
@@ -918,37 +1399,41 @@ fn read_trash_entries_with_report(
     } else {
         now_ms.max(last_trash_wall_ms)
     };
-    let Ok(entries) = fs::read_dir(&trash_dir) else {
+    let Ok(entries) = repo.list_entries(RepositoryArea::Trash) else {
         return (Vec::new(), corrupt_trash, next_wall_ms);
     };
-    let mut paths: Vec<(i64, PathBuf)> = entries
-        .flatten()
+    let fs_trash_dir = repo.fs_path().map(|p| p.join(TRASH_DIR));
+    let mut paths: Vec<(i64, String, PathBuf)> = entries
+        .into_iter()
         .take(MAX_TRASH_SCAN_FILES)
         .filter_map(|entry| {
-            let path = entry.path();
-            if !is_notebook_file(&path) {
+            if entry.is_dir || entry.is_symlink || !is_notebook_filename(&entry.name) {
                 return None;
             }
+            let path = match fs_trash_dir.as_deref() {
+                Some(dir) => dir.join(&entry.name),
+                None => PathBuf::from(TRASH_DIR).join(&entry.name),
+            };
             let deleted_at_ms = parse_trash_filename(&path)?;
-            Some((deleted_at_ms.min(now_ms), path))
+            Some((deleted_at_ms.min(now_ms), entry.name, path))
         })
         .collect();
-    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
 
     let mut loaded = Vec::new();
-    for (deleted_at_ms, path) in paths {
+    for (deleted_at_ms, name, path) in paths {
         let expired = now_ms.saturating_sub(deleted_at_ms) >= TRASH_RETENTION_MS;
         if expired && allow_disk_cleanup && !clock_jumped {
-            let _ = fs::remove_file(&path);
+            let _ = repo.remove_file(RepositoryArea::Trash, &name);
             continue;
         }
         if loaded.len() >= MAX_TRASH_NOTEBOOKS {
             continue;
         }
-        let raw = match fs::read(&path) {
+        let raw = match repo.read_bytes(RepositoryArea::Trash, &name) {
             Ok(bytes) => bytes,
             Err(err) => {
-                log::warn!("Failed reading Trash item `{}`: {err}", path.display());
+                log::warn!("Failed reading Trash item `{name}`: {err}");
                 push_bounded_file_name(&mut corrupt_trash, &path);
                 continue;
             }
@@ -956,7 +1441,7 @@ fn read_trash_entries_with_report(
         let mut doc = match load_document_bytes(&raw) {
             Ok(doc) => doc,
             Err(err) => {
-                log::warn!("Skipping unreadable Trash item `{}`: {err}", path.display());
+                log::warn!("Skipping unreadable Trash item `{name}`: {err}");
                 push_bounded_file_name(&mut corrupt_trash, &path);
                 continue;
             }
@@ -979,72 +1464,71 @@ fn unix_now_ms() -> i64 {
 }
 
 enum PrefsLoadOutcome {
-    Loaded(Box<UserStudioConfig>),
+    Loaded(Box<UserStudioConfig>, Option<FileDiskStamp>),
     Missing,
     Corrupt(String),
 }
 
-fn load_prefs_file_checked(dir: &Path, allow_writes: bool) -> PrefsLoadOutcome {
-    let path = dir.join(STUDIO_PREFS_FILE);
-    let meta = match fs::metadata(&path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return PrefsLoadOutcome::Missing,
-        Err(err) => {
-            log::warn!("Failed reading `{}` metadata: {err}", path.display());
-            return PrefsLoadOutcome::Corrupt(format!(
-                "failed to read `{STUDIO_PREFS_FILE}`: {err}"
-            ));
-        }
+fn load_prefs_from_repo_checked(
+    repo: &dyn LocalNotebookRepository,
+    allow_writes: bool,
+) -> PrefsLoadOutcome {
+    let entries = repo.list_entries(RepositoryArea::Root).unwrap_or_default();
+    let prefs_entry = entries
+        .into_iter()
+        .find(|e| !e.is_dir && !e.is_symlink && e.name.eq_ignore_ascii_case(STUDIO_PREFS_FILE));
+    let Some(entry) = prefs_entry else {
+        return PrefsLoadOutcome::Missing;
     };
-    if meta.len() > MAX_PREFS_FILE_BYTES {
+    if entry.stamp.len > MAX_PREFS_FILE_BYTES {
         log::warn!(
-            "Preserving oversized `{}` ({} bytes > {MAX_PREFS_FILE_BYTES})",
-            path.display(),
-            meta.len()
+            "Preserving oversized `{STUDIO_PREFS_FILE}` ({} bytes > {MAX_PREFS_FILE_BYTES})",
+            entry.stamp.len
         );
         return PrefsLoadOutcome::Corrupt(format!(
             "`{STUDIO_PREFS_FILE}` exceeds the 256 MiB limit"
         ));
     }
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
+    let raw_bytes = match repo.read_bytes(RepositoryArea::Root, STUDIO_PREFS_FILE) {
+        Ok(bytes) => bytes,
+        Err(StorageError::NotFound(_)) => return PrefsLoadOutcome::Missing,
         Err(err) => {
-            log::warn!("Failed reading `{}`: {err}", path.display());
+            log::warn!("Failed reading `{STUDIO_PREFS_FILE}`: {err}");
             return PrefsLoadOutcome::Corrupt(format!(
                 "failed to read `{STUDIO_PREFS_FILE}`: {err}"
             ));
         }
     };
-    match serde_json::from_str::<UserStudioConfig>(&raw) {
+    match serde_json::from_slice::<UserStudioConfig>(&raw_bytes) {
         Ok(cfg) => {
             let needs_migration =
                 cfg.infinite_starter_presets_rev < papercraft_doc::INFINITE_PRESETS_MIGRATION_REV;
             let clean = cfg.sanitized();
-            if needs_migration && allow_writes {
-                let _ = write_prefs_file(dir, &clean);
+            let mut stamp = entry.stamp;
+            if needs_migration
+                && allow_writes
+                && let Ok(new_stamp) = write_prefs_to_repo(repo, &clean)
+            {
+                stamp = new_stamp;
             }
-            PrefsLoadOutcome::Loaded(Box::new(clean))
+            PrefsLoadOutcome::Loaded(Box::new(clean), Some(stamp))
         }
         Err(err) => {
-            log::warn!("Preserving malformed `{}`: {err}", path.display());
+            log::warn!("Preserving malformed `{STUDIO_PREFS_FILE}`: {err}");
             PrefsLoadOutcome::Corrupt(format!("malformed `{STUDIO_PREFS_FILE}`: {err}"))
         }
     }
 }
 
-fn write_prefs_file(dir: &Path, prefs: &UserStudioConfig) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|err| {
-        format!(
-            "failed to prepare library folder `{}`: {err}",
-            dir.display()
-        )
-    })?;
+fn write_prefs_to_repo(
+    repo: &dyn LocalNotebookRepository,
+    prefs: &UserStudioConfig,
+) -> Result<FileDiskStamp, String> {
     let clean = prefs.sanitized();
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("failed to serialize studio preferences: {err}"))?;
-    let path = dir.join(STUDIO_PREFS_FILE);
-    papercraft_sync::write_bytes_atomic(&path, json.as_bytes())
-        .map_err(|err| format!("failed to write `{}`: {err}", path.display()))
+    repo.write_bytes_atomic(RepositoryArea::Root, STUDIO_PREFS_FILE, json.as_bytes())
+        .map_err(|err| format!("failed to write `{STUDIO_PREFS_FILE}`: {err}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1059,6 +1543,11 @@ impl Session {
         Self::open_library_mode(dir, LibraryInitMode::EmptyClean).0
     }
 
+    /// Opens a persistent library backed by any [`LocalNotebookRepository`] implementation.
+    pub fn open_library_repository(repo: Arc<dyn LocalNotebookRepository>) -> Self {
+        Self::open_library_repo_with_lock(repo, LibraryInitMode::EmptyClean, false, None, 0, None).0
+    }
+
     pub(crate) fn open_library_mode(dir: PathBuf, mode: LibraryInitMode) -> (Self, bool) {
         Self::open_library_mode_with_lock(dir, mode, false, None, 0)
     }
@@ -1070,35 +1559,55 @@ impl Session {
         inherited_lock_reason: Option<String>,
         last_trash_wall_ms: i64,
     ) -> (Self, bool) {
+        let repo: Arc<dyn LocalNotebookRepository> =
+            Arc::new(FsNotebookRepository::new(dir, StorageLocation::Default));
+        Self::open_library_repo_with_lock(
+            repo,
+            mode,
+            inherited_storage_locked,
+            inherited_lock_reason,
+            last_trash_wall_ms,
+            None,
+        )
+    }
+
+    pub(crate) fn open_library_repo_with_lock(
+        repo: Arc<dyn LocalNotebookRepository>,
+        mode: LibraryInitMode,
+        inherited_storage_locked: bool,
+        inherited_lock_reason: Option<String>,
+        last_trash_wall_ms: i64,
+        preferred_manifest: Option<&SyncManifest>,
+    ) -> (Self, bool) {
+        let dir = repo.fs_path().map(Path::to_path_buf);
         let mut storage_locked = inherited_storage_locked;
         let mut lock_reason = inherited_lock_reason;
-        if !storage_locked && let Err(err) = fs::create_dir_all(&dir) {
+        if !storage_locked && let Err(err) = repo.verify_writable() {
             storage_locked = true;
             lock_reason.get_or_insert_with(|| {
                 format!(
                     "Library folder `{}` is not writable ({err}).",
-                    dir.display()
+                    repo.display_location()
                 )
             });
-            if !dir.is_dir() {
-                let mut status = LocalStorageStatus {
+            if dir.as_deref().is_some_and(|p| !p.is_dir()) {
+                let status = LocalStorageStatus {
                     active: true,
                     storage_locked: true,
                     lock_reason,
                     ..Default::default()
                 };
-                status.active = true;
                 return (Self::with_empty_library_and_status(None, status), false);
             }
         }
-        if !dir.is_dir() {
+        if dir.as_deref().is_some_and(|p| !p.is_dir()) {
             let status = LocalStorageStatus {
                 active: true,
                 storage_locked: true,
                 lock_reason: lock_reason.or_else(|| {
                     Some(format!(
                         "Library folder `{}` could not be opened.",
-                        dir.display()
+                        repo.display_location()
                     ))
                 }),
                 ..Default::default()
@@ -1106,18 +1615,20 @@ impl Session {
             return (Self::with_empty_library_and_status(None, status), false);
         }
 
-        let (prefs, prefs_locked, prefs_error) =
-            match load_prefs_file_checked(&dir, !storage_locked) {
-                PrefsLoadOutcome::Loaded(cfg) => (*cfg, false, None),
-                PrefsLoadOutcome::Missing => (UserStudioConfig::default(), false, None),
-                PrefsLoadOutcome::Corrupt(err) => (UserStudioConfig::default(), true, Some(err)),
+        let (prefs, prefs_locked, prefs_error, known_prefs_stamp) =
+            match load_prefs_from_repo_checked(repo.as_ref(), !storage_locked) {
+                PrefsLoadOutcome::Loaded(cfg, stamp) => (*cfg, false, None, stamp),
+                PrefsLoadOutcome::Missing => (UserStudioConfig::default(), false, None, None),
+                PrefsLoadOutcome::Corrupt(err) => {
+                    (UserStudioConfig::default(), true, Some(err), None)
+                }
             };
 
-        let marker = dir.join(LIBRARY_MARKER_FILE);
-        let marker_exists = marker.exists();
-        let (loaded, decode_report) = read_library_entries_with_report(&dir);
+        let marker_exists = repo.exists(RepositoryArea::Root, LIBRARY_MARKER_FILE);
+        let (loaded, known_file_stamps, decode_report) =
+            read_library_entries_from_repo(repo.as_ref(), preferred_manifest, !storage_locked);
         let (trashed_notebooks, corrupt_trash_files, next_trash_wall_ms) =
-            read_trash_entries_with_report(&dir, !storage_locked, last_trash_wall_ms);
+            read_trash_entries_from_repo(repo.as_ref(), !storage_locked, last_trash_wall_ms);
 
         let status = LocalStorageStatus {
             active: true,
@@ -1141,7 +1652,8 @@ impl Session {
                 };
                 session.apply_pen_size_preferences();
                 session.library = LibraryState {
-                    dir: Some(dir),
+                    dir,
+                    repo: Some(repo),
                     slot_files: vec![None],
                     slot_dirty: vec![false],
                     slot_view_dirty: vec![false],
@@ -1149,6 +1661,9 @@ impl Session {
                     io_coordinator: Arc::new(PathIoCoordinator::default()),
                     storage_status: status,
                     trash_last_wall_ms: next_trash_wall_ms,
+                    known_file_stamps,
+                    known_prefs_stamp,
+                    write_frozen: false,
                 };
                 session.trashed_notebooks = trashed_notebooks;
                 return (session, true);
@@ -1158,21 +1673,25 @@ impl Session {
                 ..Default::default()
             };
             session.apply_pen_size_preferences();
-            session.replace_notebooks_for_library(Vec::new(), Some(dir));
+            session.replace_notebooks_for_library(Vec::new(), dir);
+            session.library.repo = Some(Arc::clone(&repo));
             session.library.storage_status = status;
             session.library.trash_last_wall_ms = next_trash_wall_ms;
+            session.library.known_file_stamps = known_file_stamps;
+            session.library.known_prefs_stamp = known_prefs_stamp;
             session.trashed_notebooks = trashed_notebooks;
             if !storage_locked {
                 let _ = session.save_library();
                 if !marker_exists {
-                    let _ = papercraft_sync::write_bytes_atomic(&marker, b"1");
+                    let _ =
+                        repo.write_bytes_atomic(RepositoryArea::Root, LIBRARY_MARKER_FILE, b"1");
                 }
             }
             return (session, false);
         }
 
         if !marker_exists && !storage_locked {
-            let _ = papercraft_sync::write_bytes_atomic(&marker, b"1");
+            let _ = repo.write_bytes_atomic(RepositoryArea::Root, LIBRARY_MARKER_FILE, b"1");
         }
 
         let mut docs = Vec::with_capacity(loaded.len());
@@ -1190,7 +1709,8 @@ impl Session {
         session.active_notebook = 0;
         session.doc = Arc::clone(&session.notebooks[0]);
         session.library = LibraryState {
-            dir: Some(dir),
+            dir,
+            repo: Some(repo),
             slot_files: files,
             slot_dirty: vec![false; count],
             slot_view_dirty: vec![false; count],
@@ -1198,6 +1718,9 @@ impl Session {
             io_coordinator: Arc::new(PathIoCoordinator::default()),
             storage_status: status,
             trash_last_wall_ms: next_trash_wall_ms,
+            known_file_stamps,
+            known_prefs_stamp,
+            write_frozen: false,
         };
         session.trashed_notebooks = trashed_notebooks;
         (session, false)
@@ -1230,8 +1753,13 @@ impl Session {
             Some(doc) => Arc::clone(doc),
             None => Arc::new(blank),
         };
+        let repo = dir.clone().map(|d| {
+            Arc::new(FsNotebookRepository::new(d, StorageLocation::Default))
+                as Arc<dyn LocalNotebookRepository>
+        });
         let mut lib = LibraryState {
             dir: dir.clone(),
+            repo,
             slot_files: vec![None; count],
             slot_dirty: vec![dir.is_some(); count],
             slot_view_dirty: vec![false; count],
@@ -1239,6 +1767,9 @@ impl Session {
             io_coordinator: Arc::clone(&self.library.io_coordinator),
             storage_status: self.library.storage_status.clone(),
             trash_last_wall_ms: self.library.trash_last_wall_ms,
+            known_file_stamps: HashMap::new(),
+            known_prefs_stamp: None,
+            write_frozen: false,
         };
         if let Some(ref lib_dir) = dir {
             for idx in 0..count {
@@ -1257,20 +1788,26 @@ impl Session {
         self.library = lib;
     }
 
-    /// Returns the active library directory if on-disk persistence is enabled.
+    /// Returns the active library directory if filesystem-backed persistence is enabled.
     pub fn library_dir(&self) -> Option<&Path> {
         self.library.dir.as_deref()
     }
 
-    /// Returns `true` if any notebook has unsaved changes relative to the library directory.
+    /// Returns the active [`LocalNotebookRepository`] when local persistence is enabled.
+    #[must_use]
+    pub fn local_repository(&self) -> Option<Arc<dyn LocalNotebookRepository>> {
+        self.library.repo.clone()
+    }
+
+    /// Returns `true` if any notebook has unsaved changes relative to local persistence.
     pub fn has_dirty_notebooks(&self) -> bool {
-        self.library.dir.is_some() && self.library.has_dirty()
+        self.library.is_active() && self.library.has_dirty()
     }
 
     /// Returns `true` if the notebook slot at `index` has unsaved local edits pending flush.
     #[must_use]
     pub fn is_notebook_dirty(&self, index: usize) -> bool {
-        self.library.dir.is_some() && self.library.slot_dirty.get(index).copied().unwrap_or(false)
+        self.library.is_active() && self.library.slot_dirty.get(index).copied().unwrap_or(false)
     }
 
     /// Returns the shared per-path I/O coordinator for serializing writes and deletions.
@@ -1279,16 +1816,18 @@ impl Session {
         Arc::clone(&self.library.io_coordinator)
     }
 
-    /// Returns the current local disk persistence status and any Golden Rule 6 warnings.
+    /// Returns the current local disk persistence status and any recovery warnings.
     #[must_use]
     pub fn local_storage_status(&self) -> &LocalStorageStatus {
         &self.library.storage_status
     }
 
-    /// Returns `true` when local filesystem writes are paused in read-only recovery mode.
+    /// Returns `true` when local filesystem writes are paused in read-only recovery mode or frozen
+    /// during a transactional folder migration.
     #[must_use]
     pub fn is_local_storage_locked(&self) -> bool {
-        self.library.storage_status.storage_locked
+        self.library.write_frozen
+            || self.library.storage_status.storage_locked
             || self.sync.root_storage_locked
             || self.sync.lock_released_for_handoff
     }
@@ -1342,21 +1881,34 @@ impl Session {
         if self.library.storage_status.prefs_locked {
             return Err("Preferences are preserved in read-only recovery mode.".to_string());
         }
-        let Some(ref dir) = self.library.dir else {
-            return Ok(());
-        };
-        write_prefs_file(dir, &self.prefs)
+        if let Some(ref repo) = self.library.repo {
+            write_prefs_to_repo(repo.as_ref(), &self.prefs).map(|_| ())
+        } else if let Some(ref dir) = self.library.dir {
+            let repo = FsNotebookRepository::new(dir.clone(), StorageLocation::Default);
+            write_prefs_to_repo(&repo, &self.prefs).map(|_| ())
+        } else {
+            Ok(())
+        }
     }
 
     pub(crate) fn persist_prefs_best_effort(&mut self) {
-        if self.library.dir.is_none()
+        if !self.library.is_active()
             || self.is_local_storage_locked()
             || self.library.storage_status.prefs_locked
         {
             return;
         }
-        match self.save_prefs() {
-            Ok(()) => {
+        let res = if let Some(ref repo) = self.library.repo {
+            write_prefs_to_repo(repo.as_ref(), &self.prefs)
+        } else if let Some(ref dir) = self.library.dir {
+            let repo = FsNotebookRepository::new(dir.clone(), StorageLocation::Default);
+            write_prefs_to_repo(&repo, &self.prefs)
+        } else {
+            return;
+        };
+        match res {
+            Ok(stamp) => {
+                self.library.known_prefs_stamp = Some(stamp);
                 if !self.has_dirty_notebooks() {
                     self.clear_local_write_error();
                 }
@@ -1369,7 +1921,7 @@ impl Session {
     }
 
     pub(crate) fn persist_library_best_effort(&mut self) {
-        if self.library.dir.is_none() || self.is_local_storage_locked() {
+        if !self.library.is_active() || self.is_local_storage_locked() {
             return;
         }
         if let Err(err) = self.save_library() {
@@ -1381,13 +1933,12 @@ impl Session {
     /// so callers can write snapshots off the UI thread with epoch-based race protection.
     pub fn take_dirty_notebook_snapshots(&mut self) -> Result<Vec<AutosaveJob>, String> {
         self.sync_active_notebook_slot();
-        if self.is_local_storage_locked() {
+        if self.is_local_storage_locked() || !self.library.is_active() {
             return Ok(Vec::new());
         }
-        let Some(dir) = self.library.dir.clone() else {
-            return Ok(Vec::new());
-        };
-        if let Err(err) = fs::create_dir_all(&dir) {
+        if let Some(ref dir) = self.library.dir
+            && let Err(err) = fs::create_dir_all(dir)
+        {
             let msg = format!(
                 "failed to prepare library folder `{}`: {err}",
                 dir.display()
@@ -1396,6 +1947,7 @@ impl Session {
             return Err(msg);
         }
 
+        let repo = self.library.repo.clone();
         let count = self.notebooks.len();
         self.library.sync_len(count);
 
@@ -1405,12 +1957,18 @@ impl Session {
             if !needs_save {
                 continue;
             }
-            let path = match self.library.slot_files[idx].clone() {
-                Some(existing) => existing,
+            let (file_name, path) = match self.library.slot_files[idx].clone() {
+                Some(existing) => {
+                    let name = existing
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string);
+                    (name, existing)
+                }
                 None => {
-                    let allocated = self.library.alloc_file_path(&dir);
-                    self.library.slot_files[idx] = Some(allocated.clone());
-                    allocated
+                    let (allocated_name, allocated_path) = self.library.alloc_file_name_and_path();
+                    self.library.slot_files[idx] = Some(allocated_path.clone());
+                    (Some(allocated_name), allocated_path)
                 }
             };
             let epoch = self.library.io_coordinator.bump_epoch(&path);
@@ -1421,6 +1979,8 @@ impl Session {
                 path,
                 epoch,
                 doc: Arc::clone(&self.notebooks[idx]),
+                repo: repo.clone(),
+                file_name,
             });
         }
         Ok(out)
@@ -1448,7 +2008,7 @@ impl Session {
         }
     }
 
-    /// Saves all dirty notebooks in `self.notebooks` to `self.library_dir()`.
+    /// Saves all dirty notebooks in `self.notebooks` to the active [`LocalNotebookRepository`].
     pub fn save_library(&mut self) -> Result<usize, String> {
         if self.is_local_storage_locked() {
             return Err("Local storage is in read-only recovery mode.".to_string());
@@ -1456,11 +2016,32 @@ impl Session {
         let snapshots = self.take_dirty_notebook_snapshots()?;
         let mut saved = 0usize;
         for (idx, job) in snapshots.iter().enumerate() {
-            if let Err(err) = self
-                .library
-                .io_coordinator
-                .write_document_if_current(&job.path, job.epoch, &job.doc)
-            {
+            let write_res =
+                if let (Some(repo), Some(name)) = (job.repo.as_deref(), job.file_name.as_deref()) {
+                    self.library
+                        .io_coordinator
+                        .write_document_to_repo_if_current(
+                            repo,
+                            RepositoryArea::Root,
+                            name,
+                            &job.path,
+                            job.epoch,
+                            &job.doc,
+                        )
+                        .map(|stamp_opt| {
+                            if let Some(stamp) = stamp_opt {
+                                self.library
+                                    .known_file_stamps
+                                    .insert(name.to_string(), stamp);
+                            }
+                        })
+                } else {
+                    self.library
+                        .io_coordinator
+                        .write_document_if_current(&job.path, job.epoch, &job.doc)
+                        .map(|_| ())
+                };
+            if let Err(err) = write_res {
                 for rem in &snapshots[idx..] {
                     self.mark_slot_dirty_if_matching(rem.slot_idx, &rem.path);
                 }
@@ -1504,42 +2085,68 @@ impl Session {
             path: None,
         };
 
-        if let Some(dir) = self.library.dir.clone() {
-            let trash_dir = dir.join(TRASH_DIR);
-            fs::create_dir_all(&trash_dir).map_err(|err| {
-                format!(
-                    "failed to prepare Trash folder `{}`: {err}",
-                    trash_dir.display()
-                )
-            })?;
-            let mut path = None;
-            for _ in 0..10_000_u64 {
-                self.library.next_seq = self.library.next_seq.saturating_add(1);
-                let candidate = trash_dir.join(format!(
-                    "trash_{}_{}.pcraft",
-                    deleted_at_ms, self.library.next_seq
-                ));
-                if !candidate.exists() {
-                    path = Some(candidate);
-                    break;
-                }
-            }
-            let Some(path) = path else {
+        if self.library.is_active() {
+            let Some((trash_name, path)) = self.library.alloc_trash_name_and_path(deleted_at_ms)
+            else {
                 return Err("could not allocate a file name in Trash".to_string());
             };
-            self.library
-                .io_coordinator
-                .write_bytes_sync(&path, &bytes)
-                .map_err(|err| format!("failed to save notebook in Trash: {err}"))?;
-
-            if let Some(source) = self.library.slot_files.get(index).and_then(Option::as_ref)
-                && source.exists()
-                && let Err(err) = self.library.io_coordinator.remove_file_sync(source)
-            {
-                let _ = self.library.io_coordinator.remove_file_sync(&path);
-                return Err(format!(
-                    "failed to remove the notebook from the library: {err}"
-                ));
+            if let Some(ref repo) = self.library.repo {
+                self.library
+                    .io_coordinator
+                    .write_bytes_to_repo_sync(
+                        repo.as_ref(),
+                        RepositoryArea::Trash,
+                        &trash_name,
+                        &path,
+                        &bytes,
+                    )
+                    .map_err(|err| format!("failed to save notebook in Trash: {err}"))?;
+                if let Some(source) = self.library.slot_files.get(index).and_then(Option::as_ref)
+                    && let Some(src_name) = source.file_name().and_then(|n| n.to_str())
+                    && repo.exists(RepositoryArea::Root, src_name)
+                    && let Err(err) = self.library.io_coordinator.remove_file_from_repo_sync(
+                        repo.as_ref(),
+                        RepositoryArea::Root,
+                        src_name,
+                        source,
+                    )
+                {
+                    let _ = self.library.io_coordinator.remove_file_from_repo_sync(
+                        repo.as_ref(),
+                        RepositoryArea::Trash,
+                        &trash_name,
+                        &path,
+                    );
+                    return Err(format!(
+                        "failed to remove the notebook from the library: {err}"
+                    ));
+                }
+                if let Some(source) = self.library.slot_files.get(index).and_then(Option::as_ref)
+                    && let Some(src_name) = source.file_name().and_then(|n| n.to_str())
+                {
+                    self.library.known_file_stamps.remove(src_name);
+                }
+            } else if let Some(ref dir) = self.library.dir {
+                let trash_dir = dir.join(TRASH_DIR);
+                fs::create_dir_all(&trash_dir).map_err(|err| {
+                    format!(
+                        "failed to prepare Trash folder `{}`: {err}",
+                        trash_dir.display()
+                    )
+                })?;
+                self.library
+                    .io_coordinator
+                    .write_bytes_sync(&path, &bytes)
+                    .map_err(|err| format!("failed to save notebook in Trash: {err}"))?;
+                if let Some(source) = self.library.slot_files.get(index).and_then(Option::as_ref)
+                    && source.exists()
+                    && let Err(err) = self.library.io_coordinator.remove_file_sync(source)
+                {
+                    let _ = self.library.io_coordinator.remove_file_sync(&path);
+                    return Err(format!(
+                        "failed to remove the notebook from the library: {err}"
+                    ));
+                }
             }
             trash_entry.path = Some(path);
         }
@@ -1553,7 +2160,7 @@ impl Session {
         Ok(())
     }
 
-    /// Stores a trashed notebook into the active Trash list and persists it on disk if enabled.
+    /// Stores a trashed notebook into the active Trash list and persists it via the active repo.
     pub(crate) fn add_trash_entry_persisted(
         &mut self,
         mut doc: Document,
@@ -1576,32 +2183,33 @@ impl Session {
             deleted_at_ms,
             path: None,
         };
-        if let Some(dir) = self.library.dir.clone() {
-            let trash_dir = dir.join(TRASH_DIR);
-            fs::create_dir_all(&trash_dir).map_err(|err| {
-                format!(
-                    "failed to prepare Trash folder `{}`: {err}",
-                    trash_dir.display()
-                )
-            })?;
-            let mut path = None;
-            for _ in 0..10_000_u64 {
-                self.library.next_seq = self.library.next_seq.saturating_add(1);
-                let candidate = trash_dir.join(format!(
-                    "trash_{}_{}.pcraft",
-                    deleted_at_ms, self.library.next_seq
-                ));
-                if !candidate.exists() {
-                    path = Some(candidate);
-                    break;
-                }
-            }
-            let Some(path) = path else {
+        if self.library.is_active() {
+            let Some((trash_name, path)) = self.library.alloc_trash_name_and_path(deleted_at_ms)
+            else {
                 return Err("could not allocate a file name in Trash".to_string());
             };
-            self.library
-                .io_coordinator
-                .write_document_sync(&path, &doc_arc)?;
+            if let Some(ref repo) = self.library.repo {
+                self.library.io_coordinator.write_document_to_repo_sync(
+                    repo.as_ref(),
+                    RepositoryArea::Trash,
+                    &trash_name,
+                    &path,
+                    &doc_arc,
+                )?;
+            } else {
+                if let Some(ref dir) = self.library.dir {
+                    let trash_dir = dir.join(TRASH_DIR);
+                    fs::create_dir_all(&trash_dir).map_err(|err| {
+                        format!(
+                            "failed to prepare Trash folder `{}`: {err}",
+                            trash_dir.display()
+                        )
+                    })?;
+                }
+                self.library
+                    .io_coordinator
+                    .write_document_sync(&path, &doc_arc)?;
+            }
             trash_entry.path = Some(path);
         }
         self.trashed_notebooks.push(trash_entry);
@@ -1649,9 +2257,33 @@ impl Session {
         let Some(entry) = self.trashed_notebooks.get(index).cloned() else {
             return Err("trash item is no longer available".to_string());
         };
-        let restored_path = if let Some(dir) = self.library.dir.clone() {
-            let path = self.library.alloc_file_path(&dir);
-            if let Some(source) = entry.path.as_ref() {
+        let restored_path = if self.library.is_active() {
+            let (dst_name, path) = self.library.alloc_file_name_and_path();
+            if let Some(ref repo) = self.library.repo {
+                if let Some(source) = entry.path.as_ref()
+                    && let Some(src_name) = source.file_name().and_then(|n| n.to_str())
+                    && repo.exists(RepositoryArea::Trash, src_name)
+                {
+                    self.library.io_coordinator.rename_file_in_repo_sync(
+                        repo.as_ref(),
+                        RepositoryArea::Trash,
+                        src_name,
+                        source,
+                        RepositoryArea::Root,
+                        &dst_name,
+                        &path,
+                    )?;
+                } else {
+                    let stamp = self.library.io_coordinator.write_document_to_repo_sync(
+                        repo.as_ref(),
+                        RepositoryArea::Root,
+                        &dst_name,
+                        &path,
+                        &entry.doc,
+                    )?;
+                    self.library.known_file_stamps.insert(dst_name, stamp);
+                }
+            } else if let Some(source) = entry.path.as_ref() {
                 if source.exists() {
                     self.library
                         .io_coordinator
@@ -1711,7 +2343,18 @@ impl Session {
         for entry in self.trashed_notebooks.drain(..) {
             if now_ms.saturating_sub(entry.deleted_at_ms) >= TRASH_RETENTION_MS {
                 if let Some(path) = entry.path.as_ref() {
-                    let _ = self.library.io_coordinator.remove_file_sync(path);
+                    if let Some(ref repo) = self.library.repo
+                        && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    {
+                        let _ = self.library.io_coordinator.remove_file_from_repo_sync(
+                            repo.as_ref(),
+                            RepositoryArea::Trash,
+                            name,
+                            path,
+                        );
+                    } else {
+                        let _ = self.library.io_coordinator.remove_file_sync(path);
+                    }
                 }
                 removed_any = true;
             } else {
@@ -1727,6 +2370,376 @@ impl Session {
             self.sync.manifest.last_trash_wall_ms = self.library.trash_last_wall_ms;
             self.sync_persist_manifest();
         }
+    }
+
+    /// Performs a lightweight stat-first scan of the active account repository to detect
+    /// externally added, updated, or recovered `.pcraft` files without overwriting newer or dirty
+    /// in-memory edits and without emitting false cloud tombstones.
+    pub fn rescan_local_library(&mut self) -> Result<RescanReport, String> {
+        if self.library.write_frozen || self.live_stroke.is_some() || self.live_eraser.is_some() {
+            return Ok(RescanReport::default());
+        }
+        let Some(repo) = self.library.repo.clone() else {
+            return Ok(RescanReport::default());
+        };
+        let entries = match repo.list_entries(RepositoryArea::Root) {
+            Ok(entries) => entries,
+            Err(err) => {
+                let reason = format!(
+                    "Storage folder `{}` is unreachable ({err}).",
+                    repo.display_location()
+                );
+                self.library.storage_status.storage_locked = true;
+                self.library.storage_status.lock_reason = Some(reason.clone());
+                return Err(reason);
+            }
+        };
+
+        let mut current_stamps: HashMap<String, FileDiskStamp> = HashMap::new();
+        let mut current_prefs_stamp: Option<FileDiskStamp> = None;
+        for entry in entries {
+            if entry.is_dir || entry.is_symlink {
+                continue;
+            }
+            if is_notebook_filename(&entry.name) {
+                current_stamps.insert(entry.name, entry.stamp);
+            } else if entry.name.eq_ignore_ascii_case(STUDIO_PREFS_FILE) {
+                current_prefs_stamp = Some(entry.stamp);
+            }
+        }
+
+        let had_corrupt = !self
+            .library
+            .storage_status
+            .corrupt_notebook_files
+            .is_empty()
+            || !self
+                .library
+                .storage_status
+                .newer_version_notebook_files
+                .is_empty();
+        let prefs_changed = current_prefs_stamp != self.library.known_prefs_stamp;
+        if !had_corrupt && !prefs_changed && current_stamps == self.library.known_file_stamps {
+            return Ok(RescanReport::default());
+        }
+
+        let mut report = RescanReport::default();
+        self.reconcile_rescan_notebooks(repo.as_ref(), &current_stamps, &mut report);
+        if prefs_changed {
+            self.reconcile_rescan_prefs(repo.as_ref(), current_prefs_stamp, &mut report);
+        }
+        self.library.known_file_stamps = current_stamps;
+        if report.changed() {
+            self.sync_reconcile_slots();
+            self.sync_persist_manifest();
+            self.bump_revision();
+        }
+        Ok(report)
+    }
+
+    fn reconcile_rescan_notebooks(
+        &mut self,
+        repo: &dyn LocalNotebookRepository,
+        current_stamps: &HashMap<String, FileDiskStamp>,
+        report: &mut RescanReport,
+    ) {
+        let mut sorted_names: Vec<String> = current_stamps.keys().cloned().collect();
+        sorted_names.sort();
+
+        for name in sorted_names {
+            let Some(&stamp) = current_stamps.get(&name) else {
+                continue;
+            };
+            let was_corrupt = self
+                .library
+                .storage_status
+                .corrupt_notebook_files
+                .iter()
+                .any(|f| f == &name)
+                || self
+                    .library
+                    .storage_status
+                    .newer_version_notebook_files
+                    .iter()
+                    .any(|f| f == &name);
+            let unchanged_known = !was_corrupt
+                && self.library.known_file_stamps.get(&name) == Some(&stamp)
+                && self.find_slot_by_filename(&name).is_some();
+            if unchanged_known {
+                continue;
+            }
+            self.process_rescanned_file(repo, &name, stamp, was_corrupt, report);
+        }
+
+        // Prune corrupt markers for files that no longer exist on disk.
+        self.library
+            .storage_status
+            .corrupt_notebook_files
+            .retain(|f| current_stamps.contains_key(f));
+        self.library
+            .storage_status
+            .newer_version_notebook_files
+            .retain(|f| current_stamps.contains_key(f));
+
+        // For local-only profiles, remove clean slots whose file was deleted externally.
+        // Cloud accounts never auto-emit tombstones on passive rescan to protect server copies.
+        if !self.is_viewing_cloud() {
+            let mut idx = self.notebooks.len();
+            while idx > 0 {
+                idx -= 1;
+                let dirty = self.library.slot_dirty.get(idx).copied().unwrap_or(false);
+                if dirty {
+                    continue;
+                }
+                let missing = self
+                    .library
+                    .slot_files
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .and_then(|p| p.file_name().and_then(|n| n.to_str()))
+                    .is_some_and(|name| !current_stamps.contains_key(name));
+                if missing {
+                    self.notebooks.remove(idx);
+                    if idx < self.library.slot_files.len() {
+                        self.library.slot_files.remove(idx);
+                    }
+                    if idx < self.library.slot_dirty.len() {
+                        self.library.slot_dirty.remove(idx);
+                    }
+                    if idx < self.library.slot_view_dirty.len() {
+                        self.library.slot_view_dirty.remove(idx);
+                    }
+                    if idx < self.sync.slot_ids.len() {
+                        self.sync.slot_ids.remove(idx);
+                    }
+                    if idx < self.sync.slot_dirty_hash.len() {
+                        self.sync.slot_dirty_hash.remove(idx);
+                    }
+                    if idx < self.sync.slot_edit_gen.len() {
+                        self.sync.slot_edit_gen.remove(idx);
+                    }
+                    if idx < self.sync.slot_placeholder_blank.len() {
+                        self.sync.slot_placeholder_blank.remove(idx);
+                    }
+                    report.removed = report.removed.saturating_add(1);
+                }
+            }
+            if !self.notebooks.is_empty() {
+                let next_active = self.active_notebook.min(self.notebooks.len() - 1);
+                self.active_notebook = next_active;
+                self.doc = Arc::clone(&self.notebooks[next_active]);
+            }
+        }
+    }
+
+    fn process_rescanned_file(
+        &mut self,
+        repo: &dyn LocalNotebookRepository,
+        name: &str,
+        stamp: FileDiskStamp,
+        was_corrupt: bool,
+        report: &mut RescanReport,
+    ) {
+        let path = self.library.slot_path_for_name(RepositoryArea::Root, name);
+        if stamp.len == 0 || stamp.len > MAX_NOTEBOOK_FILE_BYTES {
+            self.record_rescan_corrupt(&path, false, was_corrupt, report);
+            return;
+        }
+        let raw = match repo.read_bytes(RepositoryArea::Root, name) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                self.record_rescan_corrupt(&path, false, was_corrupt, report);
+                return;
+            }
+        };
+        let mut doc = match decode_validated_notebook_bytes(name, stamp, &raw) {
+            Ok(doc) => doc,
+            Err(FormatError::UnsupportedVersion(_)) => {
+                self.record_rescan_corrupt(&path, true, was_corrupt, report);
+                return;
+            }
+            Err(_) => {
+                self.record_rescan_corrupt(&path, false, was_corrupt, report);
+                return;
+            }
+        };
+
+        if was_corrupt {
+            self.library
+                .storage_status
+                .corrupt_notebook_files
+                .retain(|f| f != name);
+            self.library
+                .storage_status
+                .newer_version_notebook_files
+                .retain(|f| f != name);
+            report.recovered_corrupt = report.recovered_corrupt.saturating_add(1);
+        }
+
+        if let Some(slot_idx) = self.find_slot_by_filename(name) {
+            let slot_dirty = self
+                .library
+                .slot_dirty
+                .get(slot_idx)
+                .copied()
+                .unwrap_or(false)
+                || self
+                    .sync
+                    .slot_dirty_hash
+                    .get(slot_idx)
+                    .copied()
+                    .unwrap_or(false);
+            if slot_dirty {
+                return;
+            }
+            let current = &self.notebooks[slot_idx];
+            if current.updated_at_ms > doc.updated_at_ms {
+                return;
+            }
+            let cur_hash = canonical_document_hash(current);
+            let new_hash = canonical_document_hash(&doc);
+            if cur_hash == new_hash {
+                return;
+            }
+            if doc.id.is_empty() {
+                doc.id = current.id.clone();
+            }
+            let keep_page = current.current_page.min(doc.page_count().saturating_sub(1));
+            doc.select_page(keep_page);
+            let arc = Arc::new(doc);
+            self.notebooks[slot_idx] = Arc::clone(&arc);
+            if slot_idx == self.active_notebook {
+                self.doc = arc;
+                self.history.clear();
+            }
+            if self.is_viewing_cloud() {
+                let nb_id = self.notebooks[slot_idx].id.clone();
+                self.sync.manifest.mark_notebook_dirty(&nb_id, &new_hash);
+                self.touch_cloud_dirty_clock_if_needed();
+            }
+            report.updated = report.updated.saturating_add(1);
+            return;
+        }
+
+        if self.notebooks.len() >= MAX_NOTEBOOKS {
+            return;
+        }
+        let mut used_ids: HashSet<String> = self
+            .notebooks
+            .iter()
+            .map(|d| sanitize_notebook_id(&d.id))
+            .filter(|id| !id.is_empty())
+            .collect();
+        let mut used_titles: HashSet<String> = self
+            .notebooks
+            .iter()
+            .map(|d| d.title.to_ascii_lowercase())
+            .collect();
+
+        let clean_id = sanitize_notebook_id(&doc.id);
+        let mut rewrote_id = false;
+        if clean_id.is_empty() {
+            doc.id = Uuid::new_v4().to_string();
+            rewrote_id = true;
+        } else if used_ids.contains(&clean_id) {
+            let mut candidate = deterministic_duplicate_notebook_id(&clean_id, name);
+            let mut salt = 1u32;
+            while used_ids.contains(&candidate) {
+                candidate =
+                    deterministic_duplicate_notebook_id(&clean_id, &format!("{name}#{salt}"));
+                salt = salt.saturating_add(1);
+            }
+            doc.id = candidate;
+            doc.title = format_duplicate_copy_title(&doc.title, &mut used_titles);
+            rewrote_id = true;
+        } else {
+            doc.id = clean_id;
+        }
+        used_ids.insert(doc.id.clone());
+        doc.sync_active_to_pages();
+        doc.load_active_from_pages();
+
+        if rewrote_id && !self.is_local_storage_locked() {
+            let _ = self.library.io_coordinator.write_document_to_repo_sync(
+                repo,
+                RepositoryArea::Root,
+                name,
+                &path,
+                &doc,
+            );
+        }
+
+        let arc = Arc::new(doc);
+        let nb_id = arc.id.clone();
+        self.notebooks.push(Arc::clone(&arc));
+        let new_count = self.notebooks.len();
+        self.library.push_slot(Some(path), false, new_count);
+        if new_count == 1 {
+            self.active_notebook = 0;
+            self.doc = arc;
+        }
+        if self.sync.track_manifest {
+            self.sync.manifest.mark_notebook_dirty(&nb_id, "");
+            self.sync.manifest.bind_local_file(&nb_id, name);
+            self.touch_cloud_dirty_clock_if_needed();
+        }
+        report.added = report.added.saturating_add(1);
+    }
+
+    fn record_rescan_corrupt(
+        &mut self,
+        path: &Path,
+        is_newer_version: bool,
+        was_corrupt: bool,
+        report: &mut RescanReport,
+    ) {
+        if is_newer_version {
+            push_bounded_file_name(
+                &mut self.library.storage_status.newer_version_notebook_files,
+                path,
+            );
+        } else {
+            push_bounded_file_name(
+                &mut self.library.storage_status.corrupt_notebook_files,
+                path,
+            );
+        }
+        if !was_corrupt {
+            report.newly_corrupt = report.newly_corrupt.saturating_add(1);
+        }
+    }
+
+    fn reconcile_rescan_prefs(
+        &mut self,
+        repo: &dyn LocalNotebookRepository,
+        next_stamp: Option<FileDiskStamp>,
+        report: &mut RescanReport,
+    ) {
+        self.library.known_prefs_stamp = next_stamp;
+        if self.sync.prefs_dirty_pending
+            || self.sync.manifest.prefs_dirty
+            || self.library.storage_status.prefs_locked
+        {
+            return;
+        }
+        if let PrefsLoadOutcome::Loaded(cfg, stamp) =
+            load_prefs_from_repo_checked(repo, !self.is_local_storage_locked())
+        {
+            self.library.known_prefs_stamp = stamp;
+            if *cfg != self.prefs {
+                self.prefs = *cfg;
+                self.apply_pen_size_preferences();
+                report.prefs_reloaded = true;
+            }
+        }
+    }
+
+    fn find_slot_by_filename(&self, name: &str) -> Option<usize> {
+        self.library.slot_files.iter().position(|slot| {
+            slot.as_deref()
+                .and_then(|p| p.file_name().and_then(|n| n.to_str()))
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
+        })
     }
 }
 
@@ -3985,8 +4998,8 @@ mod tests {
         };
         std::fs::write(&item_path, save_document_bytes_fast(&doc).unwrap()).unwrap();
 
-        let (loaded, corrupt, next_wall_ms) =
-            read_trash_entries_with_report(&guard.0, true, 1_000_000);
+        let repo = FsNotebookRepository::new(guard.0.clone(), StorageLocation::Default);
+        let (loaded, corrupt, next_wall_ms) = read_trash_entries_from_repo(&repo, true, 1_000_000);
         assert!(corrupt.is_empty());
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].doc.title, "Protected From Clock Jump");

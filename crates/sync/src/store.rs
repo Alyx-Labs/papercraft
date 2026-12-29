@@ -551,6 +551,7 @@ pub fn load_global_state_checked(root_dir: &Path) -> StoreLoadOutcome<GlobalSync
     parsed.client_id = sanitize_client_id(&parsed.client_id);
     parsed.sanitize_release_notices();
     parsed.sanitize_preference_sync_flags();
+    parsed.sanitize_storage_bindings();
     StoreLoadOutcome::Loaded(parsed)
 }
 
@@ -622,6 +623,67 @@ pub fn save_manifest(library_dir: &Path, manifest: &SyncManifest) -> Result<(), 
     write_bytes_atomic(&library_dir.join(SYNC_MANIFEST_FILE), &bytes)
 }
 
+/// Loads `sync_manifest.json` from any [`crate::repository::LocalNotebookRepository`].
+pub fn load_manifest_checked_from_repo(
+    repo: &dyn crate::repository::LocalNotebookRepository,
+) -> StoreLoadOutcome<SyncManifest> {
+    let raw_bytes =
+        match repo.read_bytes(crate::repository::RepositoryArea::Root, SYNC_MANIFEST_FILE) {
+            Ok(bytes) => bytes,
+            Err(crate::repository::StorageError::NotFound(_)) => return StoreLoadOutcome::Missing,
+            Err(err) => {
+                log::warn!(
+                    "Failed reading sync manifest from `{}`: {err}",
+                    repo.display_location()
+                );
+                return StoreLoadOutcome::Corrupt(format!(
+                    "failed to read `{SYNC_MANIFEST_FILE}`: {err}"
+                ));
+            }
+        };
+    let mut manifest = match serde_json::from_slice::<SyncManifest>(&raw_bytes) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            log::warn!(
+                "Malformed sync manifest in `{}`: {err}",
+                repo.display_location()
+            );
+            return StoreLoadOutcome::Corrupt(format!("malformed `{SYNC_MANIFEST_FILE}`: {err}"));
+        }
+    };
+    if manifest.schema_version > SYNC_MANIFEST_SCHEMA_VERSION {
+        return StoreLoadOutcome::NewerSchema {
+            found: manifest.schema_version,
+            supported: SYNC_MANIFEST_SCHEMA_VERSION,
+        };
+    }
+    manifest.migrate_if_needed();
+    if let Some(ref mut url) = manifest.server_url {
+        if let Ok(norm) = normalize_server_url(url) {
+            *url = norm;
+        } else if url.trim().is_empty() {
+            manifest.server_url = None;
+        }
+    }
+    StoreLoadOutcome::Loaded(manifest)
+}
+
+/// Atomically writes `sync_manifest.json` into any [`crate::repository::LocalNotebookRepository`].
+pub fn save_manifest_to_repo(
+    repo: &dyn crate::repository::LocalNotebookRepository,
+    manifest: &SyncManifest,
+) -> Result<(), SyncError> {
+    let bytes = serde_json::to_vec_pretty(manifest)
+        .map_err(|e| SyncError::Io(format!("failed to serialize sync manifest: {e}")))?;
+    repo.write_bytes_atomic(
+        crate::repository::RepositoryArea::Root,
+        SYNC_MANIFEST_FILE,
+        &bytes,
+    )
+    .map(|_| ())
+    .map_err(|err| SyncError::Io(err.to_string()))
+}
+
 fn count_active_notebook_files(dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
@@ -665,9 +727,13 @@ pub fn inspect_local_accounts_in_library(
     let unsynced_local_accounts = accessible.len();
     let mut total_local_notebooks = 0usize;
     for profile in accessible {
-        let dir = profile_library_dir(root_dir, &profile.local_profile_id);
-        total_local_notebooks =
-            total_local_notebooks.saturating_add(count_active_notebook_files(&dir));
+        let owner = crate::types::OwnerId::LocalProfile(profile.local_profile_id.clone());
+        if let Some(dir) = crate::directory_manager::AccountDirectoryManager::resolve_fs_dir(
+            root_dir, &global, &owner, None,
+        ) {
+            total_local_notebooks =
+                total_local_notebooks.saturating_add(count_active_notebook_files(&dir));
+        }
     }
     Some((
         client_id,

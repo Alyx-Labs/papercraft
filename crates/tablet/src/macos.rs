@@ -282,3 +282,56 @@ pub fn print_pdf_with_native_dialog(job_title: &str, pdf_bytes: &[u8]) -> Result
         Ok(ok != OBJC_NO)
     }
 }
+
+/// Queries available free disk space in bytes for the volume containing `path` (or its longest
+/// existing ancestor) via Foundation `NSFileManager`.
+#[must_use]
+pub fn available_disk_space_bytes(path: &std::path::Path) -> Option<u64> {
+    type AttrsFn = unsafe extern "C" fn(
+        *mut c_void,
+        *mut c_void,
+        *mut c_void,
+        *mut *mut c_void,
+    ) -> *mut c_void;
+    type ObjForKeyFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
+    type U64Fn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u64;
+
+    let probe = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.ancestors()
+            .find(|anc| !anc.as_os_str().is_empty() && anc.exists())?
+            .to_path_buf()
+    };
+    let path_str = probe.to_str()?;
+    let _pool = AutoreleasePool::new();
+    // SAFETY: Queries `[NSFileManager defaultManager] attributesOfFileSystemForPath:error:`
+    // inside an active autorelease pool and extracts `NSFileSystemFreeSize` as `u64`.
+    unsafe {
+        let fm_cls = cls(c"NSFileManager").ok()?;
+        let fm = msg_send_ptr(fm_cls, sel(c"defaultManager"));
+        if fm.is_null() {
+            return None;
+        }
+        let ns_path = create_ns_string(path_str)?;
+        let mut err_ptr: *mut c_void = std::ptr::null_mut();
+        let attrs_fn = std::mem::transmute::<unsafe extern "C" fn(), AttrsFn>(objc_msgSend);
+        let attrs = attrs_fn(
+            fm,
+            sel(c"attributesOfFileSystemForPath:error:"),
+            ns_path.ptr,
+            &mut err_ptr,
+        );
+        if attrs.is_null() {
+            return None;
+        }
+        let key = create_ns_string("NSFileSystemFreeSize")?;
+        let obj_for_key = std::mem::transmute::<unsafe extern "C" fn(), ObjForKeyFn>(objc_msgSend);
+        let num = obj_for_key(attrs, sel(c"objectForKey:"), key.ptr);
+        if num.is_null() {
+            return None;
+        }
+        let u64_fn = std::mem::transmute::<unsafe extern "C" fn(), U64Fn>(objc_msgSend);
+        Some(u64_fn(num, sel(c"unsignedLongLongValue")))
+    }
+}

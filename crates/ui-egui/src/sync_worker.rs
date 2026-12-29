@@ -597,6 +597,7 @@ pub(crate) struct BackgroundSyncWorker {
     last_discovery_sent: Option<(f64, LocalDiscoveryReport)>,
     last_discovery_check_ui_ms: Option<f64>,
     last_discovery_state_key: Option<(u64, bool, usize)>,
+    pub(crate) paused_for_migration: bool,
 }
 
 impl BackgroundSyncWorker {
@@ -662,6 +663,7 @@ impl BackgroundSyncWorker {
             last_discovery_sent: None,
             last_discovery_check_ui_ms: None,
             last_discovery_state_key: None,
+            paused_for_migration: false,
         }
     }
 
@@ -748,6 +750,8 @@ pub(crate) fn maybe_report_local_discovery(
     if !now_ui_ms.is_finite()
         || !app.session.is_sync_persistence_enabled()
         || app.session.needs_initial_nickname()
+        || app.sync_worker.paused_for_migration
+        || app.is_blocking_transfer_active()
     {
         return;
     }
@@ -966,6 +970,9 @@ pub(crate) fn create_local_account_and_switch(
     ctx: &egui::Context,
     nickname_raw: &str,
 ) -> Result<(), String> {
+    if app.is_blocking_transfer_active() {
+        return Err("Wait until the current file transfer finishes.".to_string());
+    }
     let nick = nickname_raw.trim().to_string();
     if nick.is_empty() {
         return Err("Please enter a nickname for the local account.".to_string());
@@ -1005,6 +1012,9 @@ pub(crate) fn switch_to_local_account_clean(
     ctx: &egui::Context,
     profile_id: &str,
 ) -> Result<(), String> {
+    if app.is_blocking_transfer_active() {
+        return Err("Wait until the current file transfer finishes.".to_string());
+    }
     let server_url = app.session.preferred_server_url().to_string();
     prepare_workspace_switch(app);
     app.session
@@ -1029,6 +1039,9 @@ pub(crate) fn complete_forget_server_account(
     user_id: &str,
     label: &str,
 ) -> Result<(), String> {
+    if app.is_blocking_transfer_active() {
+        return Err("Wait until the current file transfer finishes.".to_string());
+    }
     let cached_sess = app.session.cached_server_session_for(server_url, user_id);
     let was_active = app.session.active_account_session().is_some_and(|s| {
         s.user.user_id == user_id
@@ -1098,6 +1111,9 @@ fn maybe_apply_pending_sync_outcome(
     ctx: &egui::Context,
     can_sync_docs: bool,
 ) {
+    if app.sync_worker.paused_for_migration || app.is_blocking_transfer_active() {
+        return;
+    }
     if !can_sync_docs {
         if app.sync_worker.pending_outcome.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1195,6 +1211,8 @@ fn maybe_schedule_auto_sync(
         || !app.session.is_viewing_cloud()
         || app.session.is_session_expired()
         || app.session.is_sync_in_flight()
+        || app.sync_worker.paused_for_migration
+        || app.is_blocking_transfer_active()
         || app.sync_worker.pending_outcome.is_some()
         || !can_sync_docs
         || !app.session.is_sync_persistence_enabled()
@@ -1274,6 +1292,8 @@ fn maybe_arm_remote_watch(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_m
         || !app.web_tab_visible
         || !app.sync_worker.startup_sync_queued
         || app.session.is_sync_in_flight()
+        || app.sync_worker.paused_for_migration
+        || app.is_blocking_transfer_active()
         || app.sync_worker.pending_outcome.is_some()
         || app.sync_worker.watch_in_flight
         || app.sync_worker.watch_unsupported
@@ -1310,6 +1330,7 @@ pub(crate) fn poll_and_tick(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui
     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     if focused && !app.last_viewport_focused {
         app.sync_worker.pending_focus_sync = true;
+        app.maybe_rescan_on_focus(ctx, now_ui_ms);
     }
     app.last_viewport_focused = focused;
 

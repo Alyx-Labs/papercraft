@@ -11,12 +11,19 @@
 )]
 
 pub mod client;
+pub mod directory_manager;
 pub mod engine;
 pub mod merge;
+pub mod migration;
+pub mod repository;
 pub mod store;
 pub mod types;
 
 pub use client::SyncHttpClient;
+pub use directory_manager::{
+    AccountDirectoryManager, DestinationStatus, PopulatedFolderSummary,
+    can_safely_delete_managed_dir, normalize_path_for_comparison, paths_overlap, uris_overlap,
+};
 pub use engine::{
     SyncCycleDriver, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_with_recovery,
     run_sync_cycle_with_recovery_and_info,
@@ -26,29 +33,41 @@ pub use merge::{
     compute_document_page_elements, compute_page_elements, merge_documents_three_way,
     strip_conflict_copy_suffix,
 };
+pub use migration::{
+    DestinationConflictPolicy, MigrationOutcome, MigrationProgress, MigrationStage,
+    execute_repository_migration,
+};
 pub use papercraft_sync_protocol::{
     MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION, ServerCompatibilityStatus,
+};
+pub use repository::{
+    DiskSpaceProbeFn, FileDiskStamp, FsNotebookRepository, LIBRARY_MARKER_FILENAME,
+    LocalNotebookRepository, RepositoryArea, RepositoryFileEntry, ResolvedBookmarkAccess,
+    STUDIO_PREFS_FILENAME, SecurityScopedFolderAdapter, StorageError, TRASH_AREA_DIR,
+    is_atomic_temp_filename, is_notebook_filename, is_secret_or_lock_filename,
+    is_temp_or_hidden_filename, is_workspace_owned_file, validate_repo_filename,
 };
 pub use store::{
     StoreLoadOutcome, WORKSPACE_LOCK_FILE, WorkspaceLockOutcome, account_library_dir,
     account_library_dir_for_server, can_safely_delete_account_dir, default_device_name,
     inspect_local_accounts_in_library, load_global_state, load_global_state_checked, load_manifest,
-    load_manifest_checked, profile_library_dir, rename_with_retry, resolve_account_library_dir,
-    sanitize_account_dir_segment, sanitize_cached_sessions, sanitize_client_id,
-    sanitize_profile_nickname, sanitize_remembered_accounts, save_global_state, save_manifest,
-    try_acquire_workspace_lock, try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file,
-    write_bytes_atomic, write_bytes_atomic_private,
+    load_manifest_checked, load_manifest_checked_from_repo, profile_library_dir, rename_with_retry,
+    resolve_account_library_dir, sanitize_account_dir_segment, sanitize_cached_sessions,
+    sanitize_client_id, sanitize_profile_nickname, sanitize_remembered_accounts, save_global_state,
+    save_manifest, save_manifest_to_repo, try_acquire_workspace_lock,
+    try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file, write_bytes_atomic,
+    write_bytes_atomic_private,
 };
 pub use types::{
-    ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, EntitySyncStatus,
-    FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta, GLOBAL_SYNC_FILE, GlobalSyncState,
-    INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile, NotebookSyncMeta,
-    NotebookTombstone, OwnerId, PROFILES_DIR, RememberedServerAccount, RemoteNotebookUpdate,
-    SYNC_MANIFEST_FILE, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncError, SyncManifest,
-    SyncStatusSummary, SyncedAppearancePrefs, SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION,
-    effective_notice_revision, is_duplicate_remembered_account, merge_release_version,
-    same_account_login_identity, sanitize_release_version, server_urls_equivalent,
-    server_urls_same_loopback_port,
+    ACCOUNTS_DIR, AccountStorageBinding, ActiveAccountSession, ActiveWorkspaceTarget,
+    EntitySyncStatus, FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta, GLOBAL_SYNC_FILE,
+    GlobalSyncState, INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile,
+    NotebookSyncMeta, NotebookTombstone, OwnerId, PROFILES_DIR, RememberedServerAccount,
+    RemoteNotebookUpdate, SYNC_MANIFEST_FILE, StorageLocation, SyncBatch, SyncConnectionState,
+    SyncCycleOutcome, SyncError, SyncManifest, SyncStatusSummary, SyncedAppearancePrefs,
+    SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION, effective_notice_revision,
+    is_duplicate_remembered_account, merge_release_version, same_account_login_identity,
+    sanitize_release_version, server_urls_equivalent, server_urls_same_loopback_port,
 };
 
 #[cfg(test)]

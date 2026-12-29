@@ -863,6 +863,17 @@ fn trigger_export_or_save(
         return trigger_async_or_headless_pdf_export(app, target_pages, separate_pages, ctx);
     }
 
+    if kind == FileDialogKind::Package {
+        let started_or_done = app.trigger_export_package_dialog_with_ctx(Some(ctx));
+        if app.is_blocking_transfer_active() {
+            return false;
+        }
+        if !started_or_done && let Some(err) = app.view.pdf_import_error.clone() {
+            return set_export_error(app, err);
+        }
+        return started_or_done;
+    }
+
     if kind != FileDialogKind::Package
         && let Some(pages) = separate_pages
         && pages.len() > 1

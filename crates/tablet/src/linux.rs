@@ -236,6 +236,24 @@ pub fn connected_pen_devices() -> Vec<ConnectedPenDevice> {
     Vec::new()
 }
 
+#[cfg(target_os = "linux")]
+pub fn available_disk_space_bytes(path: &std::path::Path) -> Option<u64> {
+    let probe = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.ancestors()
+            .find(|anc| !anc.as_os_str().is_empty() && anc.exists())?
+            .to_path_buf()
+    };
+    let stat = rustix::fs::statvfs(&probe).ok()?;
+    let block_size = if stat.f_frsize > 0 {
+        stat.f_frsize
+    } else {
+        stat.f_bsize
+    };
+    Some(stat.f_bavail.saturating_mul(block_size))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

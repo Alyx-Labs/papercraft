@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod library;
+pub mod storage_migration;
 pub mod sync_state;
 pub mod web_storage;
 
@@ -20,8 +21,8 @@ pub use commands::{
     prepare_pdf_import_from_bytes, prepare_pdf_import_from_path,
 };
 pub use library::{
-    AutosaveJob, LocalStorageStatus, PathIoCoordinator, TrashedNotebook, default_library_dir,
-    default_library_dir_for_mode, os_user_library_dir,
+    AutosaveJob, LocalStorageStatus, PathIoCoordinator, RescanReport, TrashedNotebook,
+    default_library_dir, default_library_dir_for_mode, os_user_library_dir,
 };
 pub use papercraft_compose::cover::{
     compose_flat_cover_page_svg, cover_artwork_inner_svg, crop_cover_rgba_slice,
@@ -42,7 +43,17 @@ pub use papercraft_compose::{
     scan_mixed_math_segments, strip_math_delimiters, system_font_exists,
     text_has_mixed_math_delimiters, try_cached_system_font_families, with_pdf_renderer,
 };
-pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
+pub use papercraft_format::{
+    WorkspacePackage, looks_like_package_bytes, looks_like_sticker_pack_bytes,
+};
+pub use papercraft_sync::{
+    DiskSpaceProbeFn, FileDiskStamp, LocalNotebookRepository, RepositoryArea, RepositoryFileEntry,
+    StorageError, StorageLocation, validate_repo_filename,
+};
+pub use storage_migration::{
+    AccountStorageSummary, CompletedStorageMigration, PreparedPackageExport,
+    PreparedStorageMigration, RepositoryFactory, StoragePrecheck, decode_package_bytes_for_import,
+};
 pub use sync_state::WorkspaceLockHandoff;
 
 use std::collections::HashSet;

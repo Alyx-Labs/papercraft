@@ -18,15 +18,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use papercraft_tablet::Sample;
 use papercraft_tablet::android_ime::AndroidTextEditEvent;
 use papercraft_tablet::android_motion::{
-    AndroidFileEvent, AndroidInsets, AndroidPointerKind, AndroidStylusPointEvent,
-    AndroidTouchClass, AndroidTouchPhase, AndroidTouchTransition,
+    AndroidFileEvent, AndroidFolderEvent, AndroidInsets, AndroidPointerKind,
+    AndroidStylusPointEvent, AndroidTouchClass, AndroidTouchPhase, AndroidTouchTransition,
 };
 use papercraft_ui_egui::stylus::{
     PenSample, PlatformStylusPointEvent, PlatformTouchClass, PlatformTouchTransition,
     PlatformTouchTransitionKind, PointerDeviceKind,
 };
 use papercraft_ui_egui::{
-    AsyncFileEvent, FileDialogKind, PickedOpenFile, PlatformTextEditEvent, SafeAreaInsets,
+    AsyncFileEvent, FileDialogKind, PickedFolderEvent, PickedOpenFile, PlatformTextEditEvent,
+    SafeAreaInsets,
 };
 
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 256 * 1024;
@@ -42,6 +43,28 @@ pub fn android_storage_dir(internal_data_path: Option<&Path>) -> Option<PathBuf>
 #[must_use]
 pub fn android_pending_export_dir(internal_data_path: &Path) -> PathBuf {
     internal_data_path.join("pending_exports")
+}
+
+/// Resolves the app-private temporary staging directory for Android SAF repository transfers.
+#[must_use]
+pub fn android_saf_stage_dir(internal_data_path: &Path) -> PathBuf {
+    internal_data_path.join("saf_stage")
+}
+
+/// Converts a platform Android SAF folder picker event into the L6 UI [`PickedFolderEvent`].
+#[must_use]
+pub fn map_folder_event(ev: AndroidFolderEvent) -> PickedFolderEvent {
+    match ev {
+        AndroidFolderEvent::Selected {
+            tree_uri,
+            display_label,
+        } => PickedFolderEvent::Selected(papercraft_engine::StorageLocation::CustomUri {
+            uri: tree_uri,
+            display_label,
+        }),
+        AndroidFolderEvent::Cancelled => PickedFolderEvent::Cancelled,
+        AndroidFolderEvent::Error(msg) => PickedFolderEvent::Error(msg),
+    }
 }
 
 /// Atomically writes `bytes` to a unique `.bin` file inside `staging_dir` so Android SAF can
@@ -338,22 +361,218 @@ pub fn append_diagnostic_log(storage_dir: Option<&Path>, tag: &str, detail: &str
 
 #[cfg(target_os = "android")]
 mod android_entry {
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use papercraft_engine::Session;
+    use papercraft_engine::{
+        FileDiskStamp, LocalNotebookRepository, RepositoryArea, RepositoryFactory,
+        RepositoryFileEntry, Session, StorageError, StorageLocation, validate_repo_filename,
+    };
     use papercraft_ui_egui::stylus::ConnectedStylusInfo;
     use papercraft_ui_egui::{PaperCraftApp, PlatformHooks, PrintDestinationKind, PrintPdfPayload};
     use winit::platform::android::activity::AndroidApp;
 
     use super::{
-        android_pending_export_dir, android_storage_dir, append_diagnostic_log,
-        is_compact_phone_dp, is_safe_external_url, map_android_insets, map_file_event,
-        map_pointer_kind, map_stylus_point_event, map_tablet_sample, map_text_edit_event,
-        map_touch_transition, mime_type_for_save_kind, mime_types_for_dialog_kind,
-        sanitize_android_filename, sanitize_android_print_job_name, stage_android_export_file,
+        android_pending_export_dir, android_saf_stage_dir, android_storage_dir,
+        append_diagnostic_log, is_compact_phone_dp, is_safe_external_url, map_android_insets,
+        map_file_event, map_folder_event, map_pointer_kind, map_stylus_point_event,
+        map_tablet_sample, map_text_edit_event, map_touch_transition, mime_type_for_save_kind,
+        mime_types_for_dialog_kind, sanitize_android_filename, sanitize_android_print_job_name,
+        stage_android_export_file,
     };
+
+    static NEXT_SAF_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempStageGuard(PathBuf);
+
+    impl Drop for TempStageGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    struct AndroidSafRepository {
+        location: StorageLocation,
+        tree_uri: String,
+        display_label: String,
+        stage_dir: PathBuf,
+    }
+
+    impl AndroidSafRepository {
+        fn new(tree_uri: String, display_label: String, stage_dir: PathBuf) -> Self {
+            let location = StorageLocation::CustomUri {
+                uri: tree_uri.clone(),
+                display_label: display_label.clone(),
+            };
+            Self {
+                location,
+                tree_uri,
+                display_label,
+                stage_dir,
+            }
+        }
+
+        fn subdir_for(area: RepositoryArea) -> &'static str {
+            match area {
+                RepositoryArea::Root => "",
+                RepositoryArea::Trash => "trash",
+            }
+        }
+
+        fn alloc_stage_path(&self, prefix: &str) -> Result<TempStageGuard, StorageError> {
+            fs::create_dir_all(&self.stage_dir).map_err(|err| {
+                StorageError::Io(format!("Failed preparing SAF stage dir: {err}"))
+            })?;
+            let seq = NEXT_SAF_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            Ok(TempStageGuard(self.stage_dir.join(format!(
+                "{prefix}_{}_{seq}_{nanos}.tmp",
+                std::process::id()
+            ))))
+        }
+    }
+
+    impl LocalNotebookRepository for AndroidSafRepository {
+        fn location(&self) -> &StorageLocation {
+            &self.location
+        }
+
+        fn display_location(&self) -> String {
+            if self.display_label.trim().is_empty() {
+                self.tree_uri.clone()
+            } else {
+                self.display_label.clone()
+            }
+        }
+
+        fn fs_path(&self) -> Option<&Path> {
+            None
+        }
+
+        fn verify_writable(&self) -> Result<(), StorageError> {
+            papercraft_tablet::android::saf_verify_tree_access(&self.tree_uri)
+                .map_err(StorageError::PermissionDenied)
+        }
+
+        fn available_space_bytes(&self) -> Option<u64> {
+            papercraft_tablet::android::saf_available_bytes(&self.tree_uri)
+        }
+
+        fn list_entries(
+            &self,
+            area: RepositoryArea,
+        ) -> Result<Vec<RepositoryFileEntry>, StorageError> {
+            let raw = papercraft_tablet::android::saf_list_entries(
+                &self.tree_uri,
+                Self::subdir_for(area),
+            )
+            .map_err(StorageError::Io)?;
+            Ok(raw
+                .into_iter()
+                .map(|e| RepositoryFileEntry {
+                    name: e.name,
+                    stamp: FileDiskStamp {
+                        len: e.len,
+                        modified_ms: e.modified_ms,
+                    },
+                    is_dir: e.is_dir,
+                    is_symlink: e.is_symlink,
+                })
+                .collect())
+        }
+
+        fn read_bytes(&self, area: RepositoryArea, name: &str) -> Result<Vec<u8>, StorageError> {
+            validate_repo_filename(name)?;
+            let stage = self.alloc_stage_path("saf_read")?;
+            let found = papercraft_tablet::android::saf_read_file_to_stage(
+                &self.tree_uri,
+                Self::subdir_for(area),
+                name,
+                &stage.0.to_string_lossy(),
+            )
+            .map_err(StorageError::Io)?;
+            if !found {
+                return Err(StorageError::NotFound(name.to_string()));
+            }
+            fs::read(&stage.0).map_err(|err| StorageError::Io(err.to_string()))
+        }
+
+        fn write_bytes_atomic(
+            &self,
+            area: RepositoryArea,
+            name: &str,
+            bytes: &[u8],
+        ) -> Result<FileDiskStamp, StorageError> {
+            validate_repo_filename(name)?;
+            let stage = self.alloc_stage_path("saf_write")?;
+            fs::write(&stage.0, bytes).map_err(|err| StorageError::Io(err.to_string()))?;
+            let (len, modified_ms) = papercraft_tablet::android::saf_write_staged_file_atomic(
+                &self.tree_uri,
+                Self::subdir_for(area),
+                name,
+                &stage.0.to_string_lossy(),
+            )
+            .map_err(StorageError::Io)?;
+            Ok(FileDiskStamp {
+                len: if len > 0 { len } else { bytes.len() as u64 },
+                modified_ms,
+            })
+        }
+
+        fn remove_file(&self, area: RepositoryArea, name: &str) -> Result<(), StorageError> {
+            validate_repo_filename(name)?;
+            let _ = papercraft_tablet::android::saf_delete_file(
+                &self.tree_uri,
+                Self::subdir_for(area),
+                name,
+            )
+            .map_err(StorageError::Io)?;
+            Ok(())
+        }
+
+        fn exists(&self, area: RepositoryArea, name: &str) -> bool {
+            if validate_repo_filename(name).is_err() {
+                return false;
+            }
+            self.list_entries(area)
+                .is_ok_and(|entries| entries.iter().any(|e| !e.is_dir && e.name == name))
+        }
+
+        fn rename_file(
+            &self,
+            from_area: RepositoryArea,
+            from_name: &str,
+            to_area: RepositoryArea,
+            to_name: &str,
+        ) -> Result<(), StorageError> {
+            validate_repo_filename(from_name)?;
+            validate_repo_filename(to_name)?;
+            papercraft_tablet::android::saf_rename_file(
+                &self.tree_uri,
+                Self::subdir_for(from_area),
+                from_name,
+                Self::subdir_for(to_area),
+                to_name,
+            )
+            .map_err(StorageError::Io)
+        }
+    }
+
+    fn build_android_repository_factory(stage_dir: PathBuf) -> RepositoryFactory {
+        Arc::new(move |loc: &StorageLocation| match loc {
+            StorageLocation::CustomUri { uri, display_label } => Ok(Arc::new(
+                AndroidSafRepository::new(uri.clone(), display_label.clone(), stage_dir.clone()),
+            )),
+            other => Err(StorageError::InvalidLocation(format!(
+                "Android SAF adapter cannot open location {other:?}"
+            ))),
+        })
+    }
 
     fn install_panic_logger(storage_dir: Option<PathBuf>) {
         let prev = std::panic::take_hook();
@@ -556,6 +775,17 @@ mod android_entry {
             enable_auto_update_check: false,
             is_fullscreen: Some(Box::new(papercraft_tablet::android::is_fullscreen)),
             set_fullscreen: Some(Box::new(papercraft_tablet::android::set_fullscreen)),
+            pick_folder: Some(Box::new(|_| {
+                papercraft_tablet::android::open_folder_picker();
+                None
+            })),
+            poll_folder_events: Some(Box::new(|| {
+                papercraft_tablet::android::poll_folder_events()
+                    .into_iter()
+                    .map(map_folder_event)
+                    .collect()
+            })),
+            storage_folder_picker_supported: true,
             ..PlatformHooks::default()
         }
     }
@@ -578,8 +808,18 @@ mod android_entry {
             append_diagnostic_log(storage_dir.as_deref(), "jni_init", &err);
         }
 
+        let saf_stage_dir = internal_data_path
+            .as_deref()
+            .map(android_saf_stage_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let repo_factory = build_android_repository_factory(saf_stage_dir);
         let session = match storage_dir.clone() {
-            Some(dir) => Session::open_local_library(dir),
+            Some(dir) => Session::open_desktop_library_with_adapters(
+                dir,
+                Duration::ZERO,
+                None,
+                Some(repo_factory),
+            ),
             None => Session::default(),
         };
         let hooks = build_platform_hooks(app.clone(), export_staging_dir);
@@ -916,9 +1156,10 @@ mod tests {
         Ok(out)
     }
 
-    fn extract_quoted_after(haystack: &str, marker: &str) -> Option<String> {
-        let start = haystack.find(marker)? + marker.len();
-        let rest = &haystack[start..];
+    fn extract_macro_string_arg(haystack: &str, macro_open: &str) -> Option<String> {
+        let start = haystack.find(macro_open)? + macro_open.len();
+        let rest = haystack[start..].trim_start();
+        let rest = rest.strip_prefix('"')?;
         let end = rest.find('"')?;
         Some(rest[..end].to_string())
     }
@@ -931,8 +1172,8 @@ mod tests {
         let mut checked = 0usize;
         for chunk in rust_jni.split("env.call_method(").skip(1) {
             let call_block = chunk.split(")?;").next().unwrap_or(chunk);
-            let name = extract_quoted_after(call_block, "jni_str!(\"").expect("jni method name");
-            let sig = extract_quoted_after(call_block, "jni_sig!(\"").expect("jni method sig");
+            let name = extract_macro_string_arg(call_block, "jni_str!(").expect("jni method name");
+            let sig = extract_macro_string_arg(call_block, "jni_sig!(").expect("jni method sig");
             let (params_raw, ret_raw) = sig
                 .strip_prefix('(')
                 .and_then(|s| s.split_once(')'))
@@ -1001,7 +1242,7 @@ mod tests {
 
         for chunk in rust_jni.split("env.call_method(").skip(1) {
             let call_block = chunk.split(")?;").next().unwrap_or(chunk);
-            let name = extract_quoted_after(call_block, "jni_str!(\"").expect("jni method name");
+            let name = extract_macro_string_arg(call_block, "jni_str!(").expect("jni method name");
             let needle = format!("fun {name}(");
             assert!(
                 kotlin.contains(&needle),
@@ -1029,5 +1270,35 @@ mod tests {
         assert!(kotlin.contains("CreateDocumentWithMimeContract"));
         assert!(!kotlin.contains("CreateDocument(\"*/*\")"));
         assert!(kotlin.contains("\"wt\""));
+        assert!(kotlin.contains("OpenDocumentTree"));
+        assert!(kotlin.contains("SAF_BACKUP_SUFFIX"));
+    }
+
+    #[test]
+    fn folder_event_mapping_and_saf_stage_dir_work() {
+        assert_eq!(
+            android_saf_stage_dir(Path::new("/data/user/0/ink.papercraft.app/files")),
+            PathBuf::from("/data/user/0/ink.papercraft.app/files/saf_stage")
+        );
+        assert_eq!(
+            map_folder_event(AndroidFolderEvent::Selected {
+                tree_uri: "content://com.android.externalstorage.documents/tree/primary%3ANotes"
+                    .to_string(),
+                display_label: "Notes".to_string(),
+            }),
+            PickedFolderEvent::Selected(papercraft_engine::StorageLocation::CustomUri {
+                uri: "content://com.android.externalstorage.documents/tree/primary%3ANotes"
+                    .to_string(),
+                display_label: "Notes".to_string(),
+            })
+        );
+        assert_eq!(
+            map_folder_event(AndroidFolderEvent::Cancelled),
+            PickedFolderEvent::Cancelled
+        );
+        assert_eq!(
+            map_folder_event(AndroidFolderEvent::Error("denied".to_string())),
+            PickedFolderEvent::Error("denied".to_string())
+        );
     }
 }

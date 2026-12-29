@@ -731,6 +731,31 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Set Startup Account Picker",
         description: "Choose whether to show the account picker modal automatically on startup",
     },
+    CommandSpec {
+        id: "storage.status",
+        label: "Get Account Storage Status",
+        description: "Return the active account's configured local folder location and health status",
+    },
+    CommandSpec {
+        id: "storage.rescan",
+        label: "Reload Account Library from Disk",
+        description: "Perform a lightweight scan of the active account folder to detect externally added or updated notebooks",
+    },
+    CommandSpec {
+        id: "storage.precheck",
+        label: "Validate Candidate Account Folder",
+        description: "Validate permissions, collision rules, free space, and existing data for a candidate account folder",
+    },
+    CommandSpec {
+        id: "storage.setLocation",
+        label: "Change Account Storage Folder",
+        description: "Migrate or link the active account to a user-chosen local folder",
+    },
+    CommandSpec {
+        id: "storage.restoreDefault",
+        label: "Restore Default Account Storage Folder",
+        description: "Migrate the active account back to its automatic default local folder",
+    },
 ];
 
 pub fn specs() -> &'static [CommandSpec] {
@@ -1827,6 +1852,11 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "profile.delete" => cmd_profile_delete(session, id, params),
         "profile.forgetServerAccount" => cmd_profile_forget_server_account(session, id, params),
         "profile.setStartupPicker" => cmd_profile_set_startup_picker(session, id, params),
+        "storage.status" => cmd_storage_status(session),
+        "storage.rescan" => cmd_storage_rescan(session, id),
+        "storage.precheck" => cmd_storage_precheck(session, id, params),
+        "storage.setLocation" => cmd_storage_set_location(session, id, params),
+        "storage.restoreDefault" => cmd_storage_restore_default(session, id, params),
         _ => return Err(EngineError::UnknownCommand(id.to_string())),
     };
     if result.is_ok() {
@@ -1925,6 +1955,11 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "profile.delete"
                     | "profile.forgetServerAccount"
                     | "profile.setStartupPicker"
+                    | "storage.status"
+                    | "storage.rescan"
+                    | "storage.precheck"
+                    | "storage.setLocation"
+                    | "storage.restoreDefault"
                     | "sync.setPreferenceSync"
                     | "sync.signOut"
                     | "package.export"
@@ -7141,6 +7176,16 @@ impl Session {
     ) -> Result<PackageImportSummary, EngineError> {
         let pkg = load_package_bytes(bytes)
             .map_err(|err| invalid("package.import", format!("invalid package archive: {err}")))?;
+        self.import_parsed_package(pkg)
+    }
+
+    /// Applies an already-decoded [`papercraft_format::WorkspacePackage`] into the active session
+    /// and persists all imported notebooks, trash, preferences, and manifests via the active
+    /// [`papercraft_sync::LocalNotebookRepository`].
+    pub fn import_parsed_package(
+        &mut self,
+        pkg: papercraft_format::WorkspacePackage,
+    ) -> Result<PackageImportSummary, EngineError> {
         self.sync_active_notebook_slot();
         self.cancel_live_stroke();
         self.cancel_live_eraser();
@@ -9700,6 +9745,187 @@ fn cmd_profile_set_startup_picker(
     session.set_skip_account_picker_on_startup(p.skip);
     Ok(json!({
         "skipAccountPickerOnStartup": session.skip_account_picker_on_startup(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct StorageLocationParams {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default, alias = "displayLabel")]
+    display_label: Option<String>,
+    #[serde(default)]
+    location: Option<papercraft_sync::StorageLocation>,
+    #[serde(default)]
+    policy: Option<String>,
+}
+
+fn parse_storage_location_param(
+    id: &str,
+    p: &StorageLocationParams,
+) -> Result<papercraft_sync::StorageLocation, EngineError> {
+    if let Some(loc) = p.location.clone() {
+        return Ok(loc);
+    }
+    if let Some(ref raw_path) = p.path {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err(invalid(id, "`path` must not be empty"));
+        }
+        return Ok(papercraft_sync::StorageLocation::CustomPath {
+            path: std::path::PathBuf::from(trimmed),
+        });
+    }
+    if let Some(ref raw_uri) = p.uri {
+        let trimmed = raw_uri.trim();
+        if trimmed.is_empty() {
+            return Err(invalid(id, "`uri` must not be empty"));
+        }
+        return Ok(papercraft_sync::StorageLocation::CustomUri {
+            uri: trimmed.to_string(),
+            display_label: p
+                .display_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(trimmed)
+                .to_string(),
+        });
+    }
+    Err(invalid(id, "provide `path`, `uri`, or `location`"))
+}
+
+fn parse_conflict_policy(
+    id: &str,
+    raw: Option<&str>,
+) -> Result<papercraft_sync::DestinationConflictPolicy, EngineError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("fail" | "fail_if_populated") => {
+            Ok(papercraft_sync::DestinationConflictPolicy::FailIfPopulated)
+        }
+        Some("merge") => Ok(papercraft_sync::DestinationConflictPolicy::Merge),
+        Some("link" | "link_existing" | "open_existing") => {
+            Ok(papercraft_sync::DestinationConflictPolicy::LinkExisting)
+        }
+        Some(other) => Err(invalid(
+            id,
+            format!("unknown destination policy `{other}`; expected `fail`, `merge`, or `link`"),
+        )),
+    }
+}
+
+fn cmd_storage_status(session: &Session) -> Result<Value, EngineError> {
+    let summary = session.account_storage_summary();
+    Ok(json!({
+        "ownerId": summary.owner_id,
+        "serverUrl": summary.server_url,
+        "location": summary.location,
+        "displayPath": summary.display_path,
+        "fsPath": summary.fs_path,
+        "isCustom": summary.is_custom,
+        "isDesktopOrMobileFs": summary.is_desktop_or_mobile_fs,
+        "isWebSandbox": summary.is_web_sandbox,
+        "storageLocked": summary.storage_locked,
+        "lockReason": summary.lock_reason,
+        "corruptNotebookCount": summary.corrupt_notebook_count,
+        "newerVersionNotebookCount": summary.newer_version_notebook_count,
+    }))
+}
+
+fn cmd_storage_rescan(session: &mut Session, id: &str) -> Result<Value, EngineError> {
+    let report = session
+        .rescan_local_library()
+        .map_err(|reason| invalid(id, reason))?;
+    Ok(json!({
+        "added": report.added,
+        "updated": report.updated,
+        "removed": report.removed,
+        "newlyCorrupt": report.newly_corrupt,
+        "recoveredCorrupt": report.recovered_corrupt,
+        "prefsReloaded": report.prefs_reloaded,
+    }))
+}
+
+fn cmd_storage_precheck(session: &Session, id: &str, params: &Value) -> Result<Value, EngineError> {
+    let p: StorageLocationParams = parse_params(id, params)?;
+    let target = parse_storage_location_param(id, &p)?;
+    let pre = session
+        .precheck_storage_location_change(target)
+        .map_err(|err| invalid(id, err.to_string()))?;
+    let (populated, existing_notebooks, existing_trashed, sample_titles) =
+        match pre.destination_status {
+            papercraft_sync::DestinationStatus::Empty => (false, 0, 0, Vec::new()),
+            papercraft_sync::DestinationStatus::Populated(info) => (
+                true,
+                info.notebook_count,
+                info.trash_count,
+                info.sample_titles,
+            ),
+        };
+    Ok(json!({
+        "targetLocation": pre.target_location,
+        "targetDisplay": pre.target_display,
+        "populated": populated,
+        "existingNotebooks": existing_notebooks,
+        "existingTrashed": existing_trashed,
+        "sampleTitles": sample_titles,
+        "estimatedTransferBytes": pre.estimated_transfer_bytes,
+        "availableSpaceBytes": pre.available_space_bytes,
+    }))
+}
+
+fn cmd_storage_set_location(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: StorageLocationParams = parse_params(id, params)?;
+    let target = parse_storage_location_param(id, &p)?;
+    let policy = parse_conflict_policy(id, p.policy.as_deref())?;
+    let outcome = session
+        .migrate_storage_location_sync(target, policy)
+        .map_err(|err| invalid(id, err.to_string()))?;
+    let summary = session.account_storage_summary();
+    Ok(json!({
+        "displayPath": summary.display_path,
+        "isCustom": summary.is_custom,
+        "copiedFiles": outcome.copied_files,
+        "totalBytes": outcome.total_bytes,
+        "skippedIdenticalFiles": outcome.skipped_identical_files,
+        "renamedDuplicateFiles": outcome.renamed_duplicate_files,
+        "preservedExistingOnly": outcome.preserved_existing_only,
+        "notebookCount": session.notebooks.len(),
+    }))
+}
+
+#[derive(Default, Deserialize)]
+struct RestoreDefaultStorageParams {
+    #[serde(default)]
+    policy: Option<String>,
+}
+
+fn cmd_storage_restore_default(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: RestoreDefaultStorageParams = parse_optional_params(id, params)?;
+    let policy = parse_conflict_policy(id, p.policy.as_deref())?;
+    let outcome = session
+        .migrate_storage_location_sync(papercraft_sync::StorageLocation::Default, policy)
+        .map_err(|err| invalid(id, err.to_string()))?;
+    let summary = session.account_storage_summary();
+    Ok(json!({
+        "displayPath": summary.display_path,
+        "isCustom": summary.is_custom,
+        "copiedFiles": outcome.copied_files,
+        "totalBytes": outcome.total_bytes,
+        "skippedIdenticalFiles": outcome.skipped_identical_files,
+        "renamedDuplicateFiles": outcome.renamed_duplicate_files,
+        "preservedExistingOnly": outcome.preserved_existing_only,
+        "notebookCount": session.notebooks.len(),
     }))
 }
 

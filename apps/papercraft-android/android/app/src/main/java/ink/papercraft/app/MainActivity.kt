@@ -98,6 +98,13 @@ class MainActivity : GameActivity() {
         val isExternal: Boolean,
     )
 
+    private data class QueuedFolderResult(
+        val cancelled: Boolean,
+        val treeUri: String,
+        val displayLabel: String,
+        val error: String,
+    )
+
     private class CreateDocumentWithMimeContract :
         ActivityResultContract<CreateDocumentRequest, Uri?>() {
         override fun createIntent(context: Context, input: CreateDocumentRequest): Intent {
@@ -134,11 +141,35 @@ class MainActivity : GameActivity() {
         private val fileIoExecutor: ExecutorService = Executors.newFixedThreadPool(2)
         private val stageSeq = AtomicLong(1L)
         private val inFlightWritePaths: MutableSet<String> = Collections.synchronizedSet(HashSet())
+        private const val SAF_TEMP_SUFFIX = ".pcraft_saf_tmp"
+        private const val SAF_BACKUP_SUFFIX = ".pcraft_saf_bak"
         private val pendingNativeLock = Any()
         private val pendingFileResults = ArrayDeque<QueuedFileResult>()
         private val pendingStagedImports = ArrayDeque<QueuedStagedImport>()
+        private val pendingFolderResults = ArrayDeque<QueuedFolderResult>()
         @Volatile
         private var activeInstance: MainActivity? = null
+
+        private fun postFolderResult(
+            cancelled: Boolean,
+            treeUri: String,
+            displayLabel: String,
+            error: String,
+        ) {
+            val instance = activeInstance
+            if (instance != null && !instance.activityDestroyed && instance.rustBridgeReady) {
+                try {
+                    instance.nativeOnFolderPicked(cancelled, treeUri, displayLabel, error)
+                } catch (_: UnsatisfiedLinkError) {
+                }
+            } else {
+                synchronized(pendingNativeLock) {
+                    pendingFolderResults.addLast(
+                        QueuedFolderResult(cancelled, treeUri, displayLabel, error),
+                    )
+                }
+            }
+        }
 
         private fun postFileResult(cancelled: Boolean, message: String) {
             val instance = activeInstance
@@ -289,6 +320,7 @@ class MainActivity : GameActivity() {
     private lateinit var openMultipleDocsLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var pickImageLauncher: ActivityResultLauncher<PickVisualMediaRequest>
     private lateinit var createDocLauncher: ActivityResultLauncher<CreateDocumentRequest>
+    private lateinit var openFolderLauncher: ActivityResultLauncher<Uri?>
 
     private val inputListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = dispatchStylusDeviceInventory()
@@ -416,6 +448,13 @@ class MainActivity : GameActivity() {
     private external fun nativeOnFileBatchFinished()
 
     private external fun nativeOnFileResult(cancelled: Boolean, message: String)
+
+    private external fun nativeOnFolderPicked(
+        cancelled: Boolean,
+        treeUri: String,
+        displayLabel: String,
+        error: String,
+    )
 
     private external fun nativeOnStylusDevicesChanged(summaryCsv: String)
 
@@ -687,12 +726,16 @@ class MainActivity : GameActivity() {
     private fun drainPendingNativeEvents() {
         val results = ArrayList<QueuedFileResult>()
         val imports = ArrayList<QueuedStagedImport>()
+        val folders = ArrayList<QueuedFolderResult>()
         synchronized(pendingNativeLock) {
             while (pendingFileResults.isNotEmpty()) {
                 pendingFileResults.removeFirstOrNull()?.let { results.add(it) }
             }
             while (pendingStagedImports.isNotEmpty()) {
                 pendingStagedImports.removeFirstOrNull()?.let { imports.add(it) }
+            }
+            while (pendingFolderResults.isNotEmpty()) {
+                pendingFolderResults.removeFirstOrNull()?.let { folders.add(it) }
             }
         }
         for (res in results) {
@@ -701,6 +744,16 @@ class MainActivity : GameActivity() {
         for (imp in imports) {
             safeNativeCall {
                 nativeOnFileStagedOpened(imp.name, imp.stagedPath, imp.isExternal)
+            }
+        }
+        for (folder in folders) {
+            safeNativeCall {
+                nativeOnFolderPicked(
+                    folder.cancelled,
+                    folder.treeUri,
+                    folder.displayLabel,
+                    folder.error,
+                )
             }
         }
     }
@@ -794,6 +847,471 @@ class MainActivity : GameActivity() {
                     }
                 }
             }
+        }
+    }
+
+    fun openFolderPicker() {
+        runOnUiThread {
+            try {
+                openFolderLauncher.launch(null)
+            } catch (t: Throwable) {
+                postFolderResult(
+                    false,
+                    "",
+                    "",
+                    "Failed to open Android folder picker (${t.message ?: "unknown"}).",
+                )
+            }
+        }
+    }
+
+    private data class SafChildDoc(
+        val docId: String,
+        val uri: Uri,
+        val name: String,
+        val mime: String,
+        val size: Long,
+        val lastModified: Long,
+    ) {
+        val isDir: Boolean
+            get() = mime == DocumentsContract.Document.MIME_TYPE_DIR
+    }
+
+    private fun safTreeRootDocId(treeUri: Uri): String {
+        return DocumentsContract.getTreeDocumentId(treeUri)
+    }
+
+    private fun safQueryChildren(resolver: ContentResolver, treeUri: Uri, parentDocId: String): List<SafChildDoc> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        val out = ArrayList<SafChildDoc>()
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            while (cursor.moveToNext()) {
+                val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                if (docId.isNullOrBlank() || name.isNullOrBlank()) continue
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                out.add(SafChildDoc(docId, uri, name, mime, size, mod))
+            }
+        }
+        return out
+    }
+
+    private fun safResolveSubdirDocId(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        subdir: String,
+        createIfMissing: Boolean,
+    ): String? {
+        val rootDocId = safTreeRootDocId(treeUri)
+        val cleanSub = subdir.trim().trim('/')
+        if (cleanSub.isEmpty()) return rootDocId
+        val children = safQueryChildren(resolver, treeUri, rootDocId)
+        children.firstOrNull { it.isDir && it.name == cleanSub }?.let { return it.docId }
+        if (!createIfMissing) return null
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        val created = DocumentsContract.createDocument(
+            resolver,
+            rootUri,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            cleanSub,
+        ) ?: return null
+        return DocumentsContract.getDocumentId(created)
+    }
+
+    private fun safRecoverOrphanedBackups(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        parentDocId: String,
+    ): List<SafChildDoc> {
+        val children = safQueryChildren(resolver, treeUri, parentDocId)
+        val existingNames = children.map { it.name }.toHashSet()
+        var recoveredAny = false
+        for (child in children) {
+            if (!child.isDir && child.name.endsWith(SAF_BACKUP_SUFFIX)) {
+                val originalName = child.name.removeSuffix(SAF_BACKUP_SUFFIX)
+                if (originalName.isNotEmpty() && !existingNames.contains(originalName)) {
+                    try {
+                        DocumentsContract.renameDocument(resolver, child.uri, originalName)
+                        recoveredAny = true
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        return if (recoveredAny) safQueryChildren(resolver, treeUri, parentDocId) else children
+    }
+
+    private fun safQuerySingleStamp(resolver: ContentResolver, docUri: Uri): Pair<Long, Long> {
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        resolver.query(docUri, projection, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                return Pair(size, mod)
+            }
+        }
+        return Pair(0L, 0L)
+    }
+
+    private fun safResolveTreeDisplayLabel(resolver: ContentResolver, treeUri: Uri): String {
+        return try {
+            val rootDocId = safTreeRootDocId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val name = queryDisplayName(resolver, rootUri)?.trim()?.takeIf { it.isNotEmpty() }
+            name ?: rootDocId.substringAfterLast(':').ifBlank { treeUri.toString() }
+        } catch (_: Throwable) {
+            treeUri.lastPathSegment ?: treeUri.toString()
+        }
+    }
+
+    private fun safHasPersistedRwPermission(resolver: ContentResolver, treeUri: Uri): Boolean {
+        val target = treeUri.toString()
+        return resolver.persistedUriPermissions.any { perm ->
+            perm.uri.toString() == target && perm.isReadPermission && perm.isWritePermission
+        }
+    }
+
+    fun safVerifyTreeAccess(treeUriStr: String): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            if (!safHasPersistedRwPermission(resolver, treeUri)) {
+                return "Folder permission was revoked or is no longer writable."
+            }
+            val rootDocId = safTreeRootDocId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_FLAGS,
+            )
+            var ok = false
+            resolver.query(rootUri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    val flags = if (flagsIdx >= 0) cursor.getInt(flagsIdx) else 0
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val supportsCreate = (flags and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
+                    ok = isDir && supportsCreate
+                }
+            }
+            if (ok) "" else "Selected folder does not grant write access."
+        } catch (t: Throwable) {
+            t.message ?: "Could not verify Android folder access."
+        }
+    }
+
+    fun safAvailableBytes(treeUriStr: String): Long {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            val rootDocId = safTreeRootDocId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                resolver.openFileDescriptor(rootUri, "r")?.use { pfd ->
+                    val stat = android.system.Os.fstatvfs(pfd.fileDescriptor)
+                    return stat.f_bavail * stat.f_frsize
+                }
+            }
+            -1L
+        } catch (_: Throwable) {
+            -1L
+        }
+    }
+
+    fun safListEntries(treeUriStr: String, subdir: String): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
+                ?: return ""
+            val children = safRecoverOrphanedBackups(resolver, treeUri, parentDocId)
+            val sb = StringBuilder()
+            for (child in children) {
+                if (!child.isDir &&
+                    (child.name.endsWith(SAF_TEMP_SUFFIX) || child.name.endsWith(SAF_BACKUP_SUFFIX))
+                ) {
+                    continue
+                }
+                val cleanName = child.name.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+                sb.append(cleanName)
+                    .append('\t')
+                    .append(child.size)
+                    .append('\t')
+                    .append(child.lastModified)
+                    .append('\t')
+                    .append(if (child.isDir) '1' else '0')
+                    .append('\t')
+                    .append('0')
+                    .append('\n')
+            }
+            sb.toString()
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Failed listing SAF folder"}"
+        }
+    }
+
+    fun safReadFileToStage(
+        treeUriStr: String,
+        subdir: String,
+        name: String,
+        dstStagePath: String,
+    ): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
+                ?: return "NOT_FOUND"
+            val children = safRecoverOrphanedBackups(resolver, treeUri, parentDocId)
+            val target = children.firstOrNull { !it.isDir && it.name == name }
+                ?: return "NOT_FOUND"
+            val dstFile = File(dstStagePath)
+            dstFile.parentFile?.mkdirs()
+            resolver.openInputStream(target.uri)?.use { input ->
+                FileOutputStream(dstFile).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            } ?: return "ERR:Could not open SAF input stream"
+            "OK"
+        } catch (t: Throwable) {
+            deleteFileQuietly(dstStagePath)
+            "ERR:${t.message ?: "Failed reading SAF file"}"
+        }
+    }
+
+    private fun safMimeForName(name: String): String {
+        return when {
+            name.endsWith(".json", ignoreCase = true) -> "application/json"
+            else -> "application/octet-stream"
+        }
+    }
+
+    fun safWriteStagedFileAtomic(
+        treeUriStr: String,
+        subdir: String,
+        name: String,
+        stagedSrcPath: String,
+    ): String {
+        val srcFile = File(stagedSrcPath)
+        if (!srcFile.isFile) {
+            return "ERR:Staged source file does not exist"
+        }
+        val expectedBytes = srcFile.length()
+        val treeUri = Uri.parse(treeUriStr)
+        val resolver = applicationContext.contentResolver
+        var tempUri: Uri? = null
+        var backupUri: Uri? = null
+        return try {
+            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = true)
+                ?: return "ERR:Could not open or create target SAF directory"
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val tempName = "$name.tmp.${stageSeq.incrementAndGet()}$SAF_TEMP_SUFFIX"
+            val createdTemp = DocumentsContract.createDocument(
+                resolver,
+                parentUri,
+                safMimeForName(name),
+                tempName,
+            ) ?: return "ERR:Could not create temporary SAF document"
+            tempUri = createdTemp
+
+            var written = 0L
+            FileInputStream(srcFile).use { input ->
+                openOutputStreamTruncating(resolver, createdTemp)?.use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        written += n.toLong()
+                    }
+                    output.flush()
+                    if (output is FileOutputStream) {
+                        try {
+                            output.fd.sync()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                } ?: throw IOException("SAF output stream unavailable")
+            }
+            if (written != expectedBytes) {
+                throw IOException("Incomplete SAF write ($written of $expectedBytes bytes)")
+            }
+
+            // Safe SAF swap: move any existing target aside to `.pcraft_saf_bak`, rename the temp
+            // document to the exact target name (verifying no provider auto-renaming), and only
+            // then remove the backup sibling.
+            val existingChildren = safQueryChildren(resolver, treeUri, parentDocId)
+            val backupName = "$name$SAF_BACKUP_SUFFIX"
+            existingChildren
+                .firstOrNull { !it.isDir && it.name == backupName }
+                ?.let { staleBak -> deleteEmptyDocumentQuietly(resolver, staleBak.uri) }
+
+            val existingTarget = existingChildren.firstOrNull { !it.isDir && it.name == name }
+            if (existingTarget != null) {
+                backupUri = DocumentsContract.renameDocument(resolver, existingTarget.uri, backupName)
+                    ?: throw IOException("Could not move existing SAF document aside before overwrite")
+            }
+
+            val finalUri = DocumentsContract.renameDocument(resolver, createdTemp, name)
+                ?: throw IOException("Could not rename staged SAF document to $name")
+            tempUri = finalUri
+
+            val actualName = queryDisplayName(resolver, finalUri)
+            if (actualName != null && actualName != name) {
+                throw IOException("SAF provider renamed document unexpectedly to $actualName")
+            }
+
+            // Commit succeeded; remove backup sibling quietly.
+            backupUri?.let { bak ->
+                deleteEmptyDocumentQuietly(resolver, bak)
+                backupUri = null
+            }
+            val (finalLen, finalMod) = safQuerySingleStamp(resolver, finalUri)
+            val reportedLen = if (finalLen > 0L) finalLen else expectedBytes
+            "OK:$reportedLen\t$finalMod"
+        } catch (t: Throwable) {
+            tempUri?.let { deleteEmptyDocumentQuietly(resolver, it) }
+            backupUri?.let { bak ->
+                try {
+                    DocumentsContract.renameDocument(resolver, bak, name)
+                } catch (_: Throwable) {
+                }
+            }
+            "ERR:${t.message ?: "Failed writing SAF file"}"
+        }
+    }
+
+    fun safDeleteFile(treeUriStr: String, subdir: String, name: String): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
+                ?: return "NOT_FOUND"
+            val children = safQueryChildren(resolver, treeUri, parentDocId)
+            val target = children.firstOrNull { !it.isDir && it.name == name }
+                ?: return "NOT_FOUND"
+            if (DocumentsContract.deleteDocument(resolver, target.uri)) "OK" else "ERR:Delete rejected"
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Failed deleting SAF file"}"
+        }
+    }
+
+    fun safRenameFile(
+        treeUriStr: String,
+        srcSubdir: String,
+        srcName: String,
+        dstSubdir: String,
+        dstName: String,
+    ): String {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            val srcParentId = safResolveSubdirDocId(resolver, treeUri, srcSubdir, createIfMissing = false)
+                ?: return "ERR:Source SAF directory not found"
+            val srcTarget = safQueryChildren(resolver, treeUri, srcParentId)
+                .firstOrNull { !it.isDir && it.name == srcName }
+                ?: return "ERR:Source SAF file not found"
+
+            if (srcSubdir.trim().trim('/') == dstSubdir.trim().trim('/')) {
+                if (srcName == dstName) return "OK"
+                val siblings = safQueryChildren(resolver, treeUri, srcParentId)
+                val backupName = "$dstName$SAF_BACKUP_SUFFIX"
+                siblings
+                    .firstOrNull { !it.isDir && it.name == backupName }
+                    ?.let { staleBak -> deleteEmptyDocumentQuietly(resolver, staleBak.uri) }
+                val existingDst = siblings.firstOrNull { !it.isDir && it.name == dstName }
+                var backupUri: Uri? = null
+                if (existingDst != null) {
+                    backupUri = DocumentsContract.renameDocument(resolver, existingDst.uri, backupName)
+                        ?: return "ERR:Could not move existing SAF file aside before rename"
+                }
+                val renamed = DocumentsContract.renameDocument(resolver, srcTarget.uri, dstName)
+                if (renamed == null) {
+                    backupUri?.let { bak ->
+                        try {
+                            DocumentsContract.renameDocument(resolver, bak, dstName)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    return "ERR:Could not rename SAF file"
+                }
+                val actualName = queryDisplayName(resolver, renamed)
+                if (actualName != null && actualName != dstName) {
+                    try {
+                        DocumentsContract.renameDocument(resolver, renamed, srcName)
+                    } catch (_: Throwable) {
+                    }
+                    backupUri?.let { bak ->
+                        try {
+                            DocumentsContract.renameDocument(resolver, bak, dstName)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    return "ERR:SAF provider renamed file unexpectedly to $actualName"
+                }
+                backupUri?.let { bak -> deleteEmptyDocumentQuietly(resolver, bak) }
+                return "OK"
+            }
+
+            // Cross-subdirectory move (e.g. root <-> trash): copy via private stage atomically, then delete source.
+            val stageTmp = File(
+                pendingImportsDir(),
+                "saf_move_${stageSeq.incrementAndGet()}_${System.nanoTime()}.bin",
+            )
+            try {
+                val readRes = safReadFileToStage(treeUriStr, srcSubdir, srcName, stageTmp.absolutePath)
+                if (readRes != "OK") {
+                    return "ERR:Failed staging SAF file for move ($readRes)"
+                }
+                val writeRes = safWriteStagedFileAtomic(treeUriStr, dstSubdir, dstName, stageTmp.absolutePath)
+                if (!writeRes.startsWith("OK:")) {
+                    return writeRes
+                }
+                deleteEmptyDocumentQuietly(resolver, srcTarget.uri)
+                "OK"
+            } finally {
+                deleteFileQuietly(stageTmp.absolutePath)
+            }
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Failed moving SAF file"}"
+        }
+    }
+
+    fun safReleaseTreePermission(treeUriStr: String) {
+        try {
+            val uri = Uri.parse(treeUriStr)
+            applicationContext.contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (_: Throwable) {
         }
     }
 
@@ -1365,6 +1883,28 @@ class MainActivity : GameActivity() {
         createDocLauncher =
             registerForActivityResult(CreateDocumentWithMimeContract()) { uri ->
                 handleCreateDocumentResult(uri)
+            }
+
+        openFolderLauncher =
+            registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                if (uri == null) {
+                    postFolderResult(true, "", "", "")
+                    return@registerForActivityResult
+                }
+                try {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    contentResolver.takePersistableUriPermission(uri, flags)
+                    val label = safResolveTreeDisplayLabel(contentResolver, uri)
+                    postFolderResult(false, uri.toString(), label, "")
+                } catch (t: Throwable) {
+                    postFolderResult(
+                        false,
+                        "",
+                        "",
+                        "Could not persist Android folder permission (${t.message ?: "denied"}).",
+                    )
+                }
             }
     }
 

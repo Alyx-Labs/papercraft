@@ -20,9 +20,10 @@ use crate::android_ime::{
     char_index_to_utf16_offset,
 };
 use crate::android_motion::{
-    AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
-    AndroidStylusPointEvent, AndroidTouchTransition, RawAndroidKeyEvent, RawAndroidSample,
-    is_compact_phone_width_dp, is_stylus_sample, parse_connected_devices_summary,
+    AndroidFileEvent, AndroidFolderEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
+    AndroidSafEntry, AndroidStylusPointEvent, AndroidTouchClass, AndroidTouchPhase,
+    AndroidTouchTransition, RawAndroidKeyEvent, RawAndroidSample, is_compact_phone_width_dp,
+    is_stylus_sample, parse_connected_devices_summary, parse_saf_entries_tsv, parse_saf_stamp_tsv,
     read_staged_import_file, sanitize_smallest_screen_width_dp,
 };
 
@@ -420,6 +421,54 @@ extern "system" fn native_on_file_result<'local>(
         .resolve::<LogErrorAndDefault>();
 }
 
+extern "system" fn native_on_folder_picked<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    cancelled: jboolean,
+    juri: JString<'local>,
+    jlabel: JString<'local>,
+    jerror: JString<'local>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let err_msg = if jerror.is_null() {
+                String::new()
+            } else {
+                jerror.try_to_string(env)?
+            };
+            let event = if cancelled {
+                AndroidFolderEvent::Cancelled
+            } else if !err_msg.trim().is_empty() {
+                AndroidFolderEvent::Error(err_msg)
+            } else {
+                let uri = if juri.is_null() {
+                    String::new()
+                } else {
+                    juri.try_to_string(env)?
+                };
+                let label = if jlabel.is_null() {
+                    String::new()
+                } else {
+                    jlabel.try_to_string(env)?
+                };
+                if uri.trim().is_empty() {
+                    AndroidFolderEvent::Error("Selected Android folder URI was empty.".to_string())
+                } else {
+                    AndroidFolderEvent::Selected {
+                        tree_uri: uri,
+                        display_label: label,
+                    }
+                }
+            };
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.motion.push_folder_event(event);
+            }
+            request_repaint();
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
 extern "system" fn native_on_stylus_devices_changed<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _this: JObject<'local>,
@@ -643,6 +692,14 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     jni_str!("nativeOnEditorAction"),
                     jni_str!("(JI)V"),
                     native_on_editor_action as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", and `native_on_folder_picked` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnFolderPicked"),
+                    jni_str!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    native_on_folder_picked as *const () as *mut c_void,
                 )
             },
         ];
@@ -929,6 +986,302 @@ pub fn poll_file_events() -> Vec<AndroidFileEvent> {
         .lock()
         .map(|mut g| g.motion.drain_file_events())
         .unwrap_or_default()
+}
+
+pub fn poll_folder_events() -> Vec<AndroidFolderEvent> {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.drain_folder_events())
+        .unwrap_or_default()
+}
+
+pub fn open_folder_picker() {
+    let called = with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("openFolderPicker"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+    if called.is_none() {
+        if let Ok(mut guard) = state_lock().lock() {
+            guard.motion.push_folder_event(AndroidFolderEvent::Error(
+                "Failed to open Android folder picker.".to_string(),
+            ));
+        }
+        request_repaint();
+    }
+}
+
+pub fn saf_verify_tree_access(tree_uri: &str) -> Result<(), String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android storage bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let err_str = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_uri = env.new_string(tree_uri)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safVerifyTreeAccess"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::from(&j_uri)],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android SAF access check failed: {err}"))?;
+    if err_str.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(err_str)
+    }
+}
+
+pub fn saf_available_bytes(tree_uri: &str) -> Option<u64> {
+    let vm = JAVA_VM.get()?;
+    let activity = current_activity()?;
+    let bytes = vm
+        .attach_current_thread(|env| -> jni::errors::Result<jlong> {
+            let j_uri = env.new_string(tree_uri)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safAvailableBytes"),
+                jni_sig!("(Ljava/lang/String;)J"),
+                &[JValue::from(&j_uri)],
+            )?;
+            match val {
+                JValueOwned::Long(n) => Ok(n),
+                _ => Ok(-1),
+            }
+        })
+        .ok()?;
+    u64::try_from(bytes).ok()
+}
+
+pub fn saf_list_entries(tree_uri: &str, subdir: &str) -> Result<Vec<AndroidSafEntry>, String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android storage bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let raw = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_uri = env.new_string(tree_uri)?;
+            let j_sub = env.new_string(subdir)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safListEntries"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::from(&j_uri), JValue::from(&j_sub)],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android SAF list failed: {err}"))?;
+    if let Some(err) = raw.strip_prefix("ERR:") {
+        return Err(err.trim().to_string());
+    }
+    Ok(parse_saf_entries_tsv(&raw))
+}
+
+pub fn saf_read_file_to_stage(
+    tree_uri: &str,
+    subdir: &str,
+    name: &str,
+    dst_stage_path: &str,
+) -> Result<bool, String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android storage bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_uri = env.new_string(tree_uri)?;
+            let j_sub = env.new_string(subdir)?;
+            let j_name = env.new_string(name)?;
+            let j_dst = env.new_string(dst_stage_path)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safReadFileToStage"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                &[
+                    JValue::from(&j_uri),
+                    JValue::from(&j_sub),
+                    JValue::from(&j_name),
+                    JValue::from(&j_dst),
+                ],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android SAF read failed: {err}"))?;
+    if res == "OK" {
+        Ok(true)
+    } else if res == "NOT_FOUND" {
+        Ok(false)
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}
+
+pub fn saf_write_staged_file_atomic(
+    tree_uri: &str,
+    subdir: &str,
+    name: &str,
+    staged_src_path: &str,
+) -> Result<(u64, i64), String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android storage bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_uri = env.new_string(tree_uri)?;
+            let j_sub = env.new_string(subdir)?;
+            let j_name = env.new_string(name)?;
+            let j_src = env.new_string(staged_src_path)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safWriteStagedFileAtomic"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                &[
+                    JValue::from(&j_uri),
+                    JValue::from(&j_sub),
+                    JValue::from(&j_name),
+                    JValue::from(&j_src),
+                ],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android SAF atomic write failed: {err}"))?;
+    if let Some(ok_payload) = res.strip_prefix("OK:") {
+        Ok(parse_saf_stamp_tsv(ok_payload).unwrap_or((0, 0)))
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}
+
+pub fn saf_delete_file(tree_uri: &str, subdir: &str, name: &str) -> Result<bool, String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android storage bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_uri = env.new_string(tree_uri)?;
+            let j_sub = env.new_string(subdir)?;
+            let j_name = env.new_string(name)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safDeleteFile"),
+                jni_sig!(
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+                ),
+                &[
+                    JValue::from(&j_uri),
+                    JValue::from(&j_sub),
+                    JValue::from(&j_name),
+                ],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android SAF delete failed: {err}"))?;
+    if res == "OK" {
+        Ok(true)
+    } else if res == "NOT_FOUND" {
+        Ok(false)
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}
+
+pub fn saf_rename_file(
+    tree_uri: &str,
+    src_subdir: &str,
+    src_name: &str,
+    dst_subdir: &str,
+    dst_name: &str,
+) -> Result<(), String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android storage bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_uri = env.new_string(tree_uri)?;
+            let j_ss = env.new_string(src_subdir)?;
+            let j_sn = env.new_string(src_name)?;
+            let j_ds = env.new_string(dst_subdir)?;
+            let j_dn = env.new_string(dst_name)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("safRenameFile"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                &[
+                    JValue::from(&j_uri),
+                    JValue::from(&j_ss),
+                    JValue::from(&j_sn),
+                    JValue::from(&j_ds),
+                    JValue::from(&j_dn),
+                ],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android SAF rename failed: {err}"))?;
+    if res == "OK" {
+        Ok(())
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}
+
+pub fn saf_release_tree_permission(tree_uri: &str) {
+    let _ = with_activity(|env, activity| {
+        let j_uri = env.new_string(tree_uri)?;
+        env.call_method(
+            activity,
+            jni_str!("safReleaseTreePermission"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::from(&j_uri)],
+        )?;
+        Ok(())
+    });
 }
 
 /// Queues a file bridge error event for display in the UI and wakes the repaint loop.

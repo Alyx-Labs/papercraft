@@ -241,9 +241,29 @@ use papercraft_ui_egui::stylus::{
 };
 #[cfg(target_os = "windows")]
 use papercraft_ui_egui::{
-    FileDialogKind, PickedOpenFile, PreparedPrintSession, PrintDestinationKind, PrintPdfPayload,
+    FileDialogKind, PickedFolderEvent, PickedOpenFile, PreparedPrintSession, PrintDestinationKind,
+    PrintPdfPayload,
 };
 use papercraft_ui_egui::{PaperCraftApp, PlatformHooks};
+
+fn desktop_disk_space_probe() -> papercraft_engine::DiskSpaceProbeFn {
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(papercraft_tablet::windows::available_disk_space_bytes)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(papercraft_tablet::linux::available_disk_space_bytes)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(papercraft_tablet::macos::available_disk_space_bytes)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        Arc::new(|_| None)
+    }
+}
 
 pub(crate) fn remember_parent_dir(slot: &Mutex<Option<PathBuf>>, path: &Path) {
     if let Some(parent) = path.parent()
@@ -451,6 +471,23 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
         print_destination: PrintDestinationKind::SystemPrintDialog,
         prepare_print_session: Some(Box::new(prepare_print_session_windows)),
         enable_auto_update_check: true,
+        pick_folder: Some(Box::new(|initial_dir: Option<&Path>| {
+            match papercraft_tablet::windows::pick_folder(
+                "Choose Account Storage Folder",
+                initial_dir,
+            ) {
+                Some(path) => Some(PickedFolderEvent::Selected(
+                    papercraft_engine::StorageLocation::CustomPath { path },
+                )),
+                None => Some(PickedFolderEvent::Cancelled),
+            }
+        })),
+        open_folder_in_file_manager: Some(Box::new(|dir: &Path| {
+            if dir.is_dir() {
+                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+            }
+        })),
+        storage_folder_picker_supported: true,
         ..PlatformHooks::default()
     };
 
@@ -752,7 +789,12 @@ fn main() -> ExitCode {
     }
 
     let session = match library_dir.clone() {
-        Some(dir) => Session::open_desktop_library_with_lock_wait(dir, lock_wait),
+        Some(dir) => Session::open_desktop_library_with_adapters(
+            dir,
+            lock_wait,
+            Some(desktop_disk_space_probe()),
+            None,
+        ),
         None => Session::default(),
     };
     if is_update_relaunch || cleanup.previous_binary_still_running {

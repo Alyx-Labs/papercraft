@@ -1859,7 +1859,8 @@ fn system_storage_info(app: &PaperCraftApp) -> (String, Option<String>) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(dir) = app.session.library_dir() {
+        let summary = app.session.account_storage_summary();
+        if let Some(dir) = summary.fs_path.as_deref() {
             let full = dir.display().to_string();
             let short = dir
                 .file_name()
@@ -1867,6 +1868,8 @@ fn system_storage_info(app: &PaperCraftApp) -> (String, Option<String>) {
                 .filter(|s| !s.is_empty())
                 .map_or_else(|| full.clone(), ToString::to_string);
             (short, Some(full))
+        } else if summary.is_desktop_or_mobile_fs {
+            (summary.display_path.clone(), Some(summary.display_path))
         } else {
             ("In-memory session".to_string(), None)
         }
@@ -2188,13 +2191,194 @@ pub(crate) fn draw_appearance_tab_contents(app: &mut PaperCraftApp, ui: &mut egu
     draw_app_scale_card(app, ui, t);
 }
 
+fn draw_account_storage_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let summary = app.session.account_storage_summary();
+    let is_web =
+        cfg!(target_arch = "wasm32") || summary.is_web_sandbox || app.web_storage_status.is_some();
+    let busy = app.is_blocking_transfer_active();
+
+    let mut trigger_pick = false;
+    let mut trigger_restore = false;
+    let mut trigger_reload = false;
+    let mut open_path: Option<std::path::PathBuf> = None;
+
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            Icon::Folder,
+            "Account Storage",
+            "Where this account stores its local notebooks.",
+            t,
+        );
+
+        let (mode_label, mode_accent) = if is_web {
+            ("Browser Sandbox", false)
+        } else if summary.is_custom {
+            ("Custom Folder", true)
+        } else {
+            ("Default", false)
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Location mode").size(12.5).color(t.text_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (fill, stroke, fg) = if mode_accent {
+                    (t.accent_soft, Stroke::new(1.0, t.accent), t.accent)
+                } else {
+                    (t.panel_bg, Stroke::new(1.0, t.hairline()), t.text)
+                };
+                crate::squircle::SquircleFrame::new()
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(crate::theme::ui_label_strong(mode_label, 11.5, fg));
+                    });
+            });
+        });
+
+        ui.add_space(6.0);
+        if is_web {
+            recessed_well_frame(t).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Web notebooks are kept in isolated browser storage (IndexedDB). Selecting a persistent local folder is not available in the browser sandbox.",
+                        )
+                        .size(12.0)
+                        .color(t.text_muted),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(crate::theme::ui_caption(
+                    "Use Paper Craft Sync or .pcraftpkg backups to move notebooks across devices.",
+                    t.text_muted,
+                ))
+                .wrap(),
+            );
+            return;
+        }
+
+        recessed_well_frame(t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let path_resp = ui.add(
+                egui::Label::new(crate::theme::ui_label_strong(
+                    &summary.display_path,
+                    12.0,
+                    t.text,
+                ))
+                .wrap(),
+            );
+            path_resp.on_hover_text(&summary.display_path);
+        });
+
+        if summary.storage_locked
+            && let Some(ref reason) = summary.lock_reason
+        {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(RichText::new(reason).size(12.0).color(t.warning_fg)).wrap(),
+            );
+        }
+
+        if let Some((is_err, ref msg)) = app.view.storage_status_feedback {
+            ui.add_space(6.0);
+            let color = if is_err { t.danger_fg } else { t.success_fg };
+            ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(color)).wrap());
+        }
+
+        let can_pick = summary.is_desktop_or_mobile_fs
+            && !busy
+            && (app.hooks.storage_folder_picker_supported || app.hooks.pick_folder.is_some());
+        let can_restore = summary.is_desktop_or_mobile_fs && summary.is_custom && !busy;
+        let can_reload = summary.is_desktop_or_mobile_fs && !busy;
+
+        ui.add_space(8.0);
+        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 6.0), 28.0, |ui| {
+            if compact_icon_button(ui, Icon::Folder, Some("Change Folder…"), false, can_pick, t)
+                .on_hover_text(
+                    "Choose a custom local folder for this account's .pcraft notebooks and metadata",
+                )
+                .clicked()
+                && can_pick
+            {
+                trigger_pick = true;
+            }
+            if summary.is_custom
+                && compact_icon_button(
+                    ui,
+                    Icon::Reset,
+                    Some("Restore Default"),
+                    false,
+                    can_restore,
+                    t,
+                )
+                .on_hover_text("Move this account back to the automatic default PaperCraft folder")
+                .clicked()
+                && can_restore
+            {
+                trigger_restore = true;
+            }
+            if compact_icon_button(ui, Icon::Sync, Some("Reload"), false, can_reload, t)
+                .on_hover_text("Scan this folder for externally added or updated .pcraft files")
+                .clicked()
+                && can_reload
+            {
+                trigger_reload = true;
+            }
+            if app.hooks.open_folder_in_file_manager.is_some()
+                && let Some(ref fs_dir) = summary.fs_path
+                && compact_icon_button(ui, Icon::FolderOpen, None, false, !busy, t)
+                    .on_hover_text("Open this folder in your system file manager")
+                    .clicked()
+                && !busy
+            {
+                open_path = Some(fs_dir.clone());
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(crate::theme::ui_caption(
+                "Syncing this folder with external file-sync tools can cause duplicate copies or conflicts when editing on multiple devices at once. Use Paper Craft Sync for reliable multi-device synchronization.",
+                t.text_muted,
+            ))
+            .wrap(),
+        );
+    });
+
+    if trigger_pick {
+        app.trigger_pick_storage_folder(ui.ctx());
+    } else if trigger_restore {
+        crate::transfer_overlay::handle_selected_storage_location(
+            app,
+            papercraft_sync::StorageLocation::Default,
+            true,
+            ui.ctx(),
+        );
+    } else if trigger_reload {
+        app.rescan_local_library_now(ui.ctx());
+    } else if let Some(path) = open_path
+        && let Some(open_fn) = app.hooks.open_folder_in_file_manager.as_mut()
+    {
+        open_fn(&path);
+    }
+}
+
 pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    draw_system_info_card(app, ui, t);
+    draw_account_storage_card(app, ui, t);
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     {
         ui.add_space(8.0);
         draw_app_updates_card(app, ui, t);
     }
+    ui.add_space(8.0);
+    draw_system_info_card(app, ui, t);
 }
 
 fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {

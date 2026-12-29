@@ -16,8 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use papercraft_tablet::ClipboardImage;
 use papercraft_ui_egui::{
-    ClipboardImagePayload, FileDialogKind, PickedOpenFile, PlatformHooks, PrintDestinationKind,
-    PrintPdfPayload,
+    ClipboardImagePayload, FileDialogKind, PickedFolderEvent, PickedOpenFile, PlatformHooks,
+    PrintDestinationKind, PrintPdfPayload,
 };
 
 use crate::{cached_dir, is_safe_external_url, remember_parent_dir};
@@ -110,6 +110,23 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
         #[cfg(target_os = "macos")]
         print_pdf_on_main_thread: Some(Box::new(print_pdf_macos_main_thread)),
         enable_auto_update_check: true,
+        pick_folder: Some(Box::new(
+            |initial_dir: Option<&Path>| match pick_folder_unix(initial_dir) {
+                Some(path) => Some(PickedFolderEvent::Selected(
+                    papercraft_engine::StorageLocation::CustomPath { path },
+                )),
+                None => Some(PickedFolderEvent::Cancelled),
+            },
+        )),
+        open_folder_in_file_manager: Some(Box::new(|dir: &Path| {
+            if dir.is_dir() {
+                #[cfg(target_os = "macos")]
+                let _ = Command::new("open").arg(dir).spawn();
+                #[cfg(not(target_os = "macos"))]
+                let _ = Command::new("xdg-open").arg(dir).spawn();
+            }
+        })),
+        storage_folder_picker_supported: true,
         ..PlatformHooks::default()
     };
 
@@ -965,6 +982,195 @@ fn build_macos_save_dialog_args(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_folder_dialog_args(initial_dir: Option<&Path>) -> Vec<String> {
+    let prompt = "Choose Account Storage Folder".to_string();
+    match initial_dir {
+        Some(dir) => vec![
+            "-e".to_string(),
+            "on run argv\n  return POSIX path of (choose folder with prompt (item 1 of argv) default location POSIX file (item 2 of argv))\nend run".to_string(),
+            "--".to_string(),
+            prompt,
+            dir.to_string_lossy().into_owned(),
+        ],
+        None => vec![
+            "-e".to_string(),
+            "on run argv\n  return POSIX path of (choose folder with prompt (item 1 of argv))\nend run".to_string(),
+            "--".to_string(),
+            prompt,
+        ],
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_portal_folder_response(
+    mut response_iter: zbus::blocking::proxy::SignalIterator<'_>,
+) -> UnixDialogOutcome<PathBuf> {
+    let Some(msg) = response_iter.next() else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    let Ok((code, results)) = msg
+        .body()
+        .deserialize::<(u32, HashMap<String, zbus::zvariant::OwnedValue>)>()
+    else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    if code != 0 {
+        return UnixDialogOutcome::Cancelled;
+    }
+    let Some(uris_val) = results.get("uris") else {
+        return UnixDialogOutcome::Cancelled;
+    };
+    let Ok(uris) = Vec::<String>::try_from(uris_val.clone()) else {
+        return UnixDialogOutcome::Cancelled;
+    };
+    let joined = uris.join("\n");
+    match parse_file_uri_list(&joined).into_iter().next() {
+        Some(path) => UnixDialogOutcome::Selected(path),
+        None => UnixDialogOutcome::Cancelled,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pick_folder_via_xdg_portal(initial_dir: Option<&Path>) -> UnixDialogOutcome<PathBuf> {
+    static FOLDER_PORTAL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    let Some(unique_name) = conn.unique_name().map(|n| n.as_str().to_string()) else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    let seq = FOLDER_PORTAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let handle_token = format!("papercraft_folder_{}_{}", std::process::id(), seq);
+    let expected_path = portal_request_path(&unique_name, &handle_token);
+
+    let Ok(req_proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        expected_path.as_str(),
+        "org.freedesktop.portal.Request",
+    ) else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    let Ok(initial_iter) = req_proxy.receive_signal("Response") else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    let Ok(chooser_proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.FileChooser",
+    ) else {
+        return UnixDialogOutcome::Unavailable;
+    };
+
+    let mut options: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+    options.insert(
+        "handle_token",
+        zbus::zvariant::Value::from(handle_token.as_str()),
+    );
+    options.insert("modal", zbus::zvariant::Value::from(true));
+    options.insert("directory", zbus::zvariant::Value::from(true));
+    options.insert("accept_label", zbus::zvariant::Value::from("Select Folder"));
+    let mut folder_bytes: Vec<u8> = Vec::new();
+    if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+        use std::os::unix::ffi::OsStrExt as _;
+        folder_bytes.extend_from_slice(dir.as_os_str().as_bytes());
+        folder_bytes.push(0);
+        options.insert(
+            "current_folder",
+            zbus::zvariant::Value::from(folder_bytes.as_slice()),
+        );
+    }
+
+    let handle_path = match chooser_proxy.call::<_, _, zbus::zvariant::OwnedObjectPath>(
+        "OpenFile",
+        &("", "Choose Account Storage Folder", &options),
+    ) {
+        Ok(path) => path,
+        Err(err) if is_portal_unavailable_error(&err) => return UnixDialogOutcome::Unavailable,
+        Err(_) => return UnixDialogOutcome::Unavailable,
+    };
+
+    if handle_path.as_str() == expected_path {
+        return parse_portal_folder_response(initial_iter);
+    }
+    let Ok(alt_proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        handle_path.as_str(),
+        "org.freedesktop.portal.Request",
+    ) else {
+        return UnixDialogOutcome::Unavailable;
+    };
+    match alt_proxy.receive_signal("Response") {
+        Ok(iter) => parse_portal_folder_response(iter),
+        Err(_) => UnixDialogOutcome::Unavailable,
+    }
+}
+
+fn pick_folder_unix(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    let existing_dir = initial_dir.filter(|p| p.is_dir());
+    #[cfg(target_os = "macos")]
+    {
+        let args = build_macos_folder_dialog_args(existing_dir);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        match run_unix_dialog("osascript", &arg_refs) {
+            UnixDialogOutcome::Selected(p) => Some(p),
+            UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(target_os = "linux")]
+        match pick_folder_via_xdg_portal(existing_dir) {
+            UnixDialogOutcome::Selected(p) => return Some(p),
+            UnixDialogOutcome::Cancelled => return None,
+            UnixDialogOutcome::Unavailable => {}
+        }
+        let dir_str = existing_dir
+            .map(|p| {
+                let mut s = p.to_string_lossy().into_owned();
+                if !s.ends_with('/') {
+                    s.push('/');
+                }
+                s
+            })
+            .unwrap_or_default();
+        let mut zenity_args = vec![
+            "--file-selection",
+            "--directory",
+            "--title=Choose Account Storage Folder",
+        ];
+        if !dir_str.is_empty() {
+            zenity_args.push("--filename");
+            zenity_args.push(&dir_str);
+        }
+        match run_unix_dialog("zenity", &zenity_args) {
+            UnixDialogOutcome::Selected(p) => Some(p),
+            UnixDialogOutcome::Cancelled => None,
+            UnixDialogOutcome::Unavailable => {
+                let start = existing_dir
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| ".".to_string());
+                match run_unix_dialog(
+                    "kdialog",
+                    &[
+                        "--getexistingdirectory",
+                        &start,
+                        "--title",
+                        "Choose Account Storage Folder",
+                    ],
+                ) {
+                    UnixDialogOutcome::Selected(p) => Some(p),
+                    UnixDialogOutcome::Cancelled | UnixDialogOutcome::Unavailable => None,
+                }
+            }
+        }
+    }
+}
+
 fn pick_save_path_unix(
     kind: FileDialogKind,
     default_name: &str,
@@ -1522,5 +1728,14 @@ mod tests {
         );
         assert_eq!(mac_args.len(), 5);
         assert!(!mac_args.iter().any(|a| a.contains("definitely/missing")));
+
+        let evil_folder = Path::new("/tmp/x\" & (do shell script \"id\")");
+        let folder_args = build_macos_folder_dialog_args(Some(evil_folder));
+        assert_eq!(folder_args[0], "-e");
+        assert!(folder_args[1].contains("choose folder"));
+        assert!(!folder_args[1].contains("do shell script"));
+        assert_eq!(folder_args[2], "--");
+        assert_eq!(folder_args[4], evil_folder.to_string_lossy());
+        assert_eq!(build_macos_folder_dialog_args(None).len(), 4);
     }
 }

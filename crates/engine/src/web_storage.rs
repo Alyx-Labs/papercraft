@@ -1100,6 +1100,7 @@ pub fn merge_global_states_for_commit(
     merge_cached_server_sessions(&mut out.cached_server_sessions, &idb.cached_server_sessions);
     out.merge_release_notices_from(idb);
     out.merge_preference_sync_flags_from(idb);
+    out.merge_storage_bindings_from(idb);
     sanitize_global_state(&mut out);
     out
 }

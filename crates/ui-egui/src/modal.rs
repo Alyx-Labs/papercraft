@@ -43,6 +43,7 @@ pub enum ActiveModal {
     SaveSticker,
     AboutLicenses,
     CustomizeToolbar,
+    StorageFolderConflict,
 }
 
 struct DialogSpec {
@@ -86,6 +87,7 @@ impl ActiveModal {
             Self::SaveSticker => 23,
             Self::AboutLicenses => 26,
             Self::CustomizeToolbar => 28,
+            Self::StorageFolderConflict => 29,
         }
     }
 
@@ -280,6 +282,13 @@ impl ActiveModal {
                 width: 560.0,
                 min_body_height: 695.0,
             },
+            Self::StorageFolderConflict => DialogSpec {
+                icon: Icon::Folder,
+                title: "Folder Already Contains Notebooks",
+                subtitle: "Choose how to handle existing files in this folder.",
+                width: 480.0,
+                min_body_height: 0.0,
+            },
         }
     }
 }
@@ -442,7 +451,8 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::FirstNotebookDataNotice
         | ActiveModal::InfiniteTheme
         | ActiveModal::AboutLicenses
-        | ActiveModal::CustomizeToolbar => {}
+        | ActiveModal::CustomizeToolbar
+        | ActiveModal::StorageFolderConflict => {}
         ActiveModal::InfinitePresetEditor => {
             crate::infinite_preset_modal::ensure_initialized_from_session(app);
         }
@@ -607,6 +617,7 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.save_sticker_error = None;
     app.view.save_sticker_step = crate::SaveStickerStep::ChooseCollection;
     app.view.sticker_collection_name_draft.clear();
+    app.view.pending_storage_conflict = None;
     crate::infinite_preset_modal::restore_snapshot_if_pending(app);
 }
 
@@ -926,6 +937,14 @@ fn show_inner_with_motion(
             motion,
             crate::toolbar_customize_modal::render_body,
             crate::toolbar_customize_modal::render_footer,
+        ),
+        ActiveModal::StorageFolderConflict => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::transfer_overlay::render_conflict_modal_body,
+            crate::transfer_overlay::render_conflict_modal_footer,
         ),
     }
 }
