@@ -5210,14 +5210,14 @@ mod tests {
             texts
         };
 
-        // On Home, right drawer shows Profile & Settings (Profile, Sync, Appearance, System) without Pen.
+        // On Home, right drawer shows Profile & Settings (Profile, Appearance, System) without Pen or standalone Sync.
         app.view.screen = crate::AppScreen::Home;
         app.view.account.profile_section = crate::account_modal::ProfileSection::Accounts;
         let _ = render_once(&ctx, &mut app, 0.02);
         let home_texts = render_once(&ctx, &mut app, 0.25);
         assert!(home_texts.contains("Profile & Settings"), "{home_texts}");
         assert!(home_texts.lines().any(|line| line == "Profile"));
-        assert!(home_texts.lines().any(|line| line == "Sync"));
+        assert!(!home_texts.lines().any(|line| line == "Sync"));
         assert!(home_texts.lines().any(|line| line == "Appearance"));
         assert!(home_texts.lines().any(|line| line == "System"));
         assert!(!home_texts.lines().any(|line| line == "Settings"));

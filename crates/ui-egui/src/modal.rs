@@ -147,14 +147,14 @@ impl ActiveModal {
                 icon: Icon::Account,
                 title: "Account & Server Sync",
                 subtitle: "Manage local and server accounts.",
-                width: 530.0,
+                width: crate::account_modal::UNIFIED_ACCOUNT_MODAL_WIDTH,
                 min_body_height: 486.0,
             },
             Self::AddAccount => DialogSpec {
                 icon: Icon::Account,
                 title: "Add Account",
                 subtitle: "Create a local account or sign in.",
-                width: 460.0,
+                width: crate::account_modal::UNIFIED_ACCOUNT_MODAL_WIDTH,
                 min_body_height: 432.0,
             },
             Self::TransferPages => DialogSpec {
@@ -224,7 +224,7 @@ impl ActiveModal {
                 icon: Icon::Sync,
                 title: "Sync Local Account to Server",
                 subtitle: "Upload local notebooks to your server.",
-                width: 480.0,
+                width: crate::account_modal::UNIFIED_ACCOUNT_MODAL_WIDTH,
                 min_body_height: 220.0,
             },
             Self::AppUpdate => DialogSpec {
@@ -504,7 +504,12 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.account.status_message = None;
         }
         ActiveModal::SelectLocalAccount => {
-            app.view.account.server_url = app.session.preferred_server_url().to_string();
+            app.view.account.server_url = if app.session.is_server_configured() {
+                app.session.preferred_server_url().to_string()
+            } else {
+                String::new()
+            };
+            app.view.account.clear_url_probe_debounce();
             app.view.account.invalidate_probe_if_url_changed();
             app.view.account.select_local_new_name.clear();
             app.view.account.select_local_error = None;
@@ -515,21 +520,45 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.account.selector_other_server_open = false;
             app.view.account.error_message = None;
             app.view.account.status_message = None;
-            app.view.account.profile_probe_pending = true;
+            app.view.account.profile_probe_pending = app.session.is_server_configured();
             app.view.motion.auth_flow.sync(0, 0);
             app.view.motion.account_banner.reset();
         }
         ActiveModal::ConvertLocalAccount => {
-            app.view.account.server_url = app.session.preferred_server_url().to_string();
+            app.view.account.modal_mode = crate::account_modal::AccountModalMode::Edit;
+            app.view.account.edit_local_section =
+                crate::account_modal::EditLocalSection::SyncToServer;
+            if app.view.account.convert_source_profile_id.trim().is_empty()
+                && let Some(active_local) = app.session.active_local_profile()
+            {
+                app.view.account.convert_source_profile_id = active_local.local_profile_id.clone();
+                app.view.account.convert_source_nickname = active_local.nickname.clone();
+                app.view.account.convert_source_notebook_count = app.session.notebooks.len();
+            }
+            if app.view.account.server_url.trim().is_empty() && app.session.is_server_configured() {
+                app.view.account.server_url = app.session.preferred_server_url().to_string();
+            }
             app.view.account.invalidate_probe_if_url_changed();
-            app.view.account.profile_probe_pending = true;
-            app.view.account.convert_error = None;
-            app.view.account.convert_busy = false;
-            app.view.account.convert_focus_pending = true;
+            app.view.account.profile_probe_pending = app.session.is_server_configured();
+            if !app.view.account.convert_busy {
+                app.view.account.convert_error = None;
+                app.view.account.convert_focus_pending = true;
+            }
         }
         ActiveModal::AccountSync => {
             crate::account_modal::sync_draft_from_session(app);
-            app.view.account.profile_probe_pending = true;
+            app.view.account.modal_mode = crate::account_modal::AccountModalMode::Edit;
+            app.view.account.edit_server_section = crate::account_modal::EditServerSection::Profile;
+            app.view.account.edit_local_section =
+                crate::account_modal::EditLocalSection::LocalProfile;
+            if !app.session.is_signed_in()
+                && let Some(active_local) = app.session.active_local_profile()
+            {
+                app.view.account.convert_source_profile_id = active_local.local_profile_id.clone();
+                app.view.account.convert_source_nickname = active_local.nickname.clone();
+                app.view.account.convert_source_notebook_count = app.session.notebooks.len();
+            }
+            app.view.account.profile_probe_pending = app.session.is_server_configured();
             let auth_key = if app.view.account.password_reset.active {
                 2
             } else if app.view.account.tab == crate::account_modal::AuthTab::CreateAccount {
@@ -544,7 +573,13 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.motion.account_banner.reset();
         }
         ActiveModal::AddAccount => {
-            app.view.account.server_url = app.session.preferred_server_url().to_string();
+            app.view.account.modal_mode = crate::account_modal::AccountModalMode::Add;
+            app.view.account.server_url = if app.session.is_server_configured() {
+                app.session.preferred_server_url().to_string()
+            } else {
+                String::new()
+            };
+            app.view.account.clear_url_probe_debounce();
             app.view.account.invalidate_probe_if_url_changed();
             app.view.account.new_profile_name.clear();
             app.view.account.select_local_new_name.clear();
@@ -552,7 +587,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.account.select_local_focus_pending =
                 app.view.account.add_account_mode == crate::account_modal::AddAccountMode::Local;
             app.view.account.clear_auth_form_credentials();
-            app.view.account.profile_probe_pending = true;
+            app.view.account.profile_probe_pending = app.session.is_server_configured();
             app.view.motion.auth_flow.sync(0, 0);
             app.view.motion.account_banner.reset();
         }
@@ -819,22 +854,18 @@ fn show_inner_with_motion(
             customization_modals::render_insert_pdf_position_body,
             customization_modals::render_insert_pdf_position_footer,
         ),
-        ActiveModal::AccountSync => show_dialog(
-            app,
-            ui,
-            active,
-            motion,
-            crate::account_modal::render_body,
-            crate::account_modal::render_footer,
-        ),
-        ActiveModal::AddAccount => show_dialog(
-            app,
-            ui,
-            active,
-            motion,
-            crate::account_modal::render_add_account_body,
-            crate::account_modal::render_add_account_footer,
-        ),
+        ActiveModal::AccountSync | ActiveModal::AddAccount | ActiveModal::ConvertLocalAccount => {
+            crate::account_modal::show_unified_modal(
+                app,
+                ui,
+                active,
+                motion.eased,
+                motion.backdrop_eased,
+                motion.interactive,
+                motion.flow_opacity,
+                motion.flow_offset_x,
+            )
+        }
         ActiveModal::FirstAccessNickname => show_dialog(
             app,
             ui,
@@ -850,14 +881,6 @@ fn show_inner_with_motion(
             motion,
             crate::account_modal::render_select_local_account_body,
             crate::account_modal::render_select_local_account_footer,
-        ),
-        ActiveModal::ConvertLocalAccount => show_dialog(
-            app,
-            ui,
-            active,
-            motion,
-            crate::account_modal::render_convert_local_account_body,
-            crate::account_modal::render_convert_local_account_footer,
         ),
         ActiveModal::TransferPages => show_dialog(
             app,
@@ -1061,6 +1084,23 @@ fn active_step_index(app: &PaperCraftApp, active: ActiveModal) -> usize {
             crate::SaveStickerStep::ChooseCollection => 0,
             crate::SaveStickerStep::CreateCollection => 1,
         },
+        ActiveModal::AddAccount | ActiveModal::AccountSync | ActiveModal::ConvertLocalAccount => {
+            match app.view.account.modal_mode {
+                crate::account_modal::AccountModalMode::Add => {
+                    match app.view.account.add_account_mode {
+                        crate::account_modal::AddAccountMode::Server => 0,
+                        crate::account_modal::AddAccountMode::Local => 1,
+                    }
+                }
+                crate::account_modal::AccountModalMode::Edit => {
+                    if app.session.is_signed_in() {
+                        app.view.account.edit_server_section.flow_order().max(0) as usize
+                    } else {
+                        app.view.account.edit_local_section.flow_order().max(0) as usize
+                    }
+                }
+            }
+        }
         _ => 0,
     }
 }
@@ -1104,6 +1144,11 @@ pub(crate) fn is_modal_closable(app: &PaperCraftApp, active: ActiveModal) -> boo
         && active != ActiveModal::E2eeUnlock
         && !(active == ActiveModal::SelectLocalAccount && !is_account_picker_dismissible(app))
         && !(active == ActiveModal::ConvertLocalAccount && app.view.account.convert_busy)
+        && !(active == ActiveModal::AccountSync
+            && (app.view.account.convert_busy
+                || app.view.account.profile_save_busy
+                || app.view.account.change_email_busy
+                || app.view.account.change_password_busy))
         && !(active == ActiveModal::EncryptionModeChoice && app.view.encryption_mode_choice.busy)
         && !(active == ActiveModal::E2eeRecoveryKey && app.view.e2ee_recovery.busy)
         && !(active == ActiveModal::AppUpdate && is_app_update_downloading(app))
@@ -1135,6 +1180,10 @@ pub(crate) fn allow_backdrop_dismiss(app: &PaperCraftApp, active: ActiveModal) -
         ActiveModal::AccountSync | ActiveModal::AddAccount => {
             !app.view.account.auth_busy
                 && !app.view.account.password_reset.busy
+                && !app.view.account.convert_busy
+                && !app.view.account.profile_save_busy
+                && !app.view.account.change_email_busy
+                && !app.view.account.change_password_busy
                 && app.view.account.pending_delete_profile_id.is_none()
                 && app.view.account.pending_forget_server_key.is_none()
                 && app.view.account.pending_unsynced_switch.is_none()

@@ -5464,6 +5464,7 @@ impl PaperCraftApp {
         ) || (modal == modal::ActiveModal::InfiniteTheme
             && self.session.should_show_infinite_theme_notice())
             || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy)
+            || (modal == modal::ActiveModal::AccountSync && self.view.account.convert_busy)
             || (modal == modal::ActiveModal::EncryptionModeChoice
                 && self.view.encryption_mode_choice.busy);
         if non_dismissible {
@@ -5483,7 +5484,10 @@ impl PaperCraftApp {
             self.view.account.clear_pending_delete_profile();
             self.view.account.clear_pending_forget_server();
             self.view.account.clear_pending_unsynced_switch();
-        } else if modal == modal::ActiveModal::AddAccount && self.view.account.password_reset.active
+        } else if matches!(
+            modal,
+            modal::ActiveModal::AddAccount | modal::ActiveModal::AccountSync
+        ) && self.view.account.password_reset.active
         {
             if !self.view.account.password_reset.busy {
                 self.view.account.exit_password_reset_flow();
@@ -5517,6 +5521,7 @@ impl PaperCraftApp {
         ) || (modal == modal::ActiveModal::InfiniteTheme
             && self.session.should_show_infinite_theme_notice())
             || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy)
+            || (modal == modal::ActiveModal::AccountSync && self.view.account.convert_busy)
             || (modal == modal::ActiveModal::EncryptionModeChoice
                 && self.view.encryption_mode_choice.busy);
         !non_dismissible
@@ -9585,21 +9590,6 @@ pub(crate) fn open_profile_drawer(app: &mut PaperCraftApp) {
     prepare_profile_drawer(app);
     app.view.library_sidebar_drawer_open = false;
     app.view.inspector_open = true;
-}
-
-/// Closes any open account modal, opens Home's Profile drawer, and lands directly on the Sync tab.
-pub(crate) fn open_profile_sync_drawer(app: &mut PaperCraftApp) {
-    crate::modal::close(app);
-    if app.view.screen != AppScreen::Home {
-        return_to_home(app);
-    }
-    open_profile_drawer(app);
-    app.view.account.profile_section = account_modal::ProfileSection::Sync;
-    let sync_order = account_modal::ProfileSection::Sync.flow_order();
-    app.view
-        .motion
-        .profile_section
-        .sync((app.session.is_signed_in(), sync_order as u8), sync_order);
 }
 
 const SAFE_VIEWPORT_DATA_ID: &str = "papercraft_safe_viewport_rect";
@@ -14800,7 +14790,7 @@ mod tests {
         assert_eq!(hide_kbd_calls.get(), 0);
 
         // Tap Email input in portrait (ime_bottom == 0).
-        let email_pos = find_lowest_text_rect_matching(&shapes, "Enter email address...").center();
+        let email_pos = find_lowest_text_rect_matching(&shapes, "you@example.com").center();
         let (ime_down, _) = step_ui_screen(
             &mut app,
             &ctx,
@@ -14867,7 +14857,7 @@ mod tests {
         assert_eq!(hide_kbd_calls.get(), 0);
 
         // Tap Password input while keyboard is open.
-        let pw_pos = find_lowest_text_rect_matching(&shapes, "Minimum 8 characters").center();
+        let pw_pos = find_lowest_text_rect_matching(&shapes, "Enter your server password").center();
         let (ime_pw_tap, s) = tap_ui_screen(&mut app, &ctx, screen_size, &mut time_s, pw_pos);
         shapes = s;
         sim.apply(ime_pw_tap);
@@ -15652,11 +15642,10 @@ mod tests {
                 assert!(home.bottom() <= safe.bottom() + 1.0);
             }
 
-            // Profile drawer across all 4 sections.
+            // Profile drawer across all 3 sections.
             app.view.inspector_open = true;
             for section in [
                 account_modal::ProfileSection::Accounts,
-                account_modal::ProfileSection::Sync,
                 account_modal::ProfileSection::Appearance,
                 account_modal::ProfileSection::System,
             ] {

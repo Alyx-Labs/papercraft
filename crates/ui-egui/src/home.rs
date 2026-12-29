@@ -7404,7 +7404,7 @@ mod tests {
                 .any(|(label, _)| label == "Profile & Settings"),
             "expected Profile & Settings drawer when clicking Home Profile tab, got {inspector_texts:?}"
         );
-        for expected_tab in ["Profile", "Sync", "Appearance", "System"] {
+        for expected_tab in ["Profile", "Appearance", "System"] {
             assert!(
                 inspector_texts
                     .iter()
@@ -7412,6 +7412,10 @@ mod tests {
                 "expected {expected_tab:?} tab in Home drawer, got {inspector_texts:?}"
             );
         }
+        assert!(
+            !inspector_texts.iter().any(|(label, _)| label == "Sync"),
+            "Home drawer must not show standalone Sync tab, got {inspector_texts:?}"
+        );
         assert!(
             !inspector_texts.iter().any(|(label, _)| label == "Settings"),
             "Home drawer must not show separate Settings switch, got {inspector_texts:?}"

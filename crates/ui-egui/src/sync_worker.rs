@@ -1868,7 +1868,12 @@ fn apply_convert_local_ok_event(
     app.sync_worker.startup_sync_queued = true;
     app.sync_worker.last_attempt_ui_ms = ctx.input(|i| i.time * 1000.0);
     finish_workspace_switch(app, ctx);
-    if app.view.active_modal == Some(crate::modal::ActiveModal::ConvertLocalAccount) {
+    if matches!(
+        app.view.active_modal,
+        Some(
+            crate::modal::ActiveModal::ConvertLocalAccount | crate::modal::ActiveModal::AccountSync
+        )
+    ) {
         crate::modal::close(app);
     }
     if let Some(kctx) = unlocked_key_ctx {
@@ -2052,6 +2057,7 @@ pub(crate) fn apply_worker_event(
             if app.view.active_modal == Some(crate::modal::ActiveModal::SelectLocalAccount) {
                 app.view.account.selector_other_server_open = true;
             } else {
+                app.view.account.modal_mode = crate::account_modal::AccountModalMode::Add;
                 app.view.account.add_account_mode = crate::account_modal::AddAccountMode::Server;
                 if app.view.active_modal != Some(crate::modal::ActiveModal::AddAccount)
                     && app.view.active_modal != Some(crate::modal::ActiveModal::AccountSync)

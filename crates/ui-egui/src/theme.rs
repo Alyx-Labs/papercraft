@@ -1804,6 +1804,29 @@ pub(crate) fn brand_wordmark_job(font_size: f32, t: &Tokens) -> egui::text::Layo
     job
 }
 
+/// Builds the single-line `"Paper Craft"` wordmark sized and contrast-adjusted for interior
+/// surfaces such as modal rails (`t.panel_bg`), independent of header foreground colors.
+pub(crate) fn brand_wordmark_on_surface_job(
+    font_size: f32,
+    surface_bg: Color32,
+    t: &Tokens,
+) -> egui::text::LayoutJob {
+    let family = egui::FontFamily::Name(crate::BRAND_DISPLAY_FAMILY.into());
+    let base = egui::TextFormat {
+        font_id: egui::FontId::new(font_size, family),
+        color: t.text,
+        extra_letter_spacing: -0.25,
+        ..Default::default()
+    };
+    let mut craft = base.clone();
+    craft.color = ensure_contrast_against(t.accent, &[surface_bg], 4.5, None);
+
+    let mut job = egui::text::LayoutJob::default();
+    job.append("Paper ", 0.0, base);
+    job.append("Craft", 0.0, craft);
+    job
+}
+
 /// Registered medium (500) sans-serif UI font family for interactive controls and emphasis.
 pub(crate) const UI_MEDIUM_FONT_FAMILY: &str = "RichSansMedium";
 

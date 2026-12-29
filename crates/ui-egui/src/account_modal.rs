@@ -15,8 +15,7 @@ use serde_json::json;
 
 use crate::PaperCraftApp;
 use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, section_card_header,
-    segmented_switch,
+    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
 };
 use crate::modal::{danger_action_button, primary_action_button, secondary_action_button};
 use crate::sync_worker::{
@@ -27,8 +26,51 @@ use crate::sync_worker::{
 use crate::theme::Tokens;
 
 const INPUT_HEIGHT: f32 = crate::modal::ACTION_BUTTON_HEIGHT;
+const MODAL_INPUT_HEIGHT: f32 = 38.0;
 const CARD_RADIUS: f32 = 10.0;
 const CONTROL_RADIUS: f32 = 9.0;
+const SERVER_URL_PROBE_DEBOUNCE_S: f64 = 0.45;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccountModalMode {
+    #[default]
+    Add,
+    Edit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditServerSection {
+    #[default]
+    Profile,
+    Security,
+    SyncServer,
+}
+
+impl EditServerSection {
+    pub(crate) const fn flow_order(self) -> isize {
+        match self {
+            Self::Profile => 0,
+            Self::Security => 1,
+            Self::SyncServer => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditLocalSection {
+    #[default]
+    LocalProfile,
+    SyncToServer,
+}
+
+impl EditLocalSection {
+    pub(crate) const fn flow_order(self) -> isize {
+        match self {
+            Self::LocalProfile => 0,
+            Self::SyncToServer => 1,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AuthTab {
@@ -48,8 +90,6 @@ pub enum AddAccountMode {
 pub enum ProfileSection {
     #[default]
     Accounts,
-    Profile,
-    Sync,
     Appearance,
     System,
 }
@@ -58,10 +98,8 @@ impl ProfileSection {
     pub(crate) const fn flow_order(self) -> isize {
         match self {
             Self::Accounts => 0,
-            Self::Profile => 1,
-            Self::Sync => 2,
-            Self::Appearance => 3,
-            Self::System => 4,
+            Self::Appearance => 1,
+            Self::System => 2,
         }
     }
 }
@@ -174,16 +212,24 @@ impl ServerProbeState {
 
 #[derive(Clone, Debug)]
 pub struct AccountDraftState {
+    pub modal_mode: AccountModalMode,
+    pub edit_server_section: EditServerSection,
+    pub edit_local_section: EditLocalSection,
     pub tab: AuthTab,
     pub add_account_mode: AddAccountMode,
     pub profile_section: ProfileSection,
     pub profile_probe_pending: bool,
     pub server_url: String,
+    pub url_probe_debounce_url: Option<String>,
+    pub url_probe_debounce_deadline_s: Option<f64>,
+    pub url_probe_last_auto_url: Option<String>,
     pub email_or_username: String,
     pub signup_username: String,
     pub display_name: String,
     pub password: String,
     pub show_password: bool,
+    pub confirm_password: String,
+    pub show_confirm_password: bool,
     pub auth_busy: bool,
     pub password_reset: PasswordResetFlowState,
     pub probe: ServerProbeState,
@@ -210,6 +256,7 @@ pub struct AccountDraftState {
     pub convert_source_notebook_count: usize,
     pub convert_email: String,
     pub convert_password: String,
+    pub convert_confirm_password: String,
     pub convert_show_password: bool,
     pub convert_busy: bool,
     pub convert_progress_stage: String,
@@ -247,16 +294,24 @@ pub struct AccountDraftState {
 impl Default for AccountDraftState {
     fn default() -> Self {
         Self {
+            modal_mode: AccountModalMode::Add,
+            edit_server_section: EditServerSection::Profile,
+            edit_local_section: EditLocalSection::LocalProfile,
             tab: AuthTab::SignIn,
             add_account_mode: AddAccountMode::Server,
             profile_section: ProfileSection::Accounts,
             profile_probe_pending: false,
             server_url: DEFAULT_SERVER_URL.to_string(),
+            url_probe_debounce_url: None,
+            url_probe_debounce_deadline_s: None,
+            url_probe_last_auto_url: None,
             email_or_username: String::new(),
             signup_username: String::new(),
             display_name: String::new(),
             password: String::new(),
             show_password: false,
+            confirm_password: String::new(),
+            show_confirm_password: false,
             auth_busy: false,
             password_reset: PasswordResetFlowState::default(),
             probe: ServerProbeState::Untested,
@@ -283,6 +338,7 @@ impl Default for AccountDraftState {
             convert_source_notebook_count: 0,
             convert_email: String::new(),
             convert_password: String::new(),
+            convert_confirm_password: String::new(),
             convert_show_password: false,
             convert_busy: false,
             convert_progress_stage: String::new(),
@@ -411,7 +467,6 @@ impl AccountDraftState {
         };
         self.server_probes.insert(norm.clone(), state.clone());
         if urls_match(&self.server_url, &norm) {
-            self.server_url = norm;
             self.probe = state;
             self.profile_probe_pending = false;
             self.error_message = None;
@@ -525,12 +580,19 @@ impl AccountDraftState {
         self.reauth_pending = false;
     }
 
+    pub(crate) fn clear_url_probe_debounce(&mut self) {
+        self.url_probe_debounce_url = None;
+        self.url_probe_debounce_deadline_s = None;
+        self.url_probe_last_auto_url = None;
+    }
+
     fn clear_convert_draft(&mut self) {
         self.convert_source_profile_id.clear();
         self.convert_source_nickname.clear();
         self.convert_source_notebook_count = 0;
         self.convert_email.clear();
         self.convert_password.clear();
+        self.convert_confirm_password.clear();
         self.convert_show_password = false;
         self.convert_busy = false;
         self.convert_progress_stage.clear();
@@ -550,6 +612,8 @@ impl AccountDraftState {
         self.display_name.clear();
         self.password.clear();
         self.show_password = false;
+        self.confirm_password.clear();
+        self.show_confirm_password = false;
         self.error_message = None;
         self.status_message = None;
         self.clear_pending_unsynced_switch();
@@ -583,7 +647,10 @@ impl AccountDraftState {
         self.display_name.clear();
         self.password.clear();
         self.show_password = false;
+        self.confirm_password.clear();
+        self.show_confirm_password = false;
         self.signup_username.clear();
+        self.clear_url_probe_debounce();
         self.password_reset = PasswordResetFlowState::default();
         self.clear_quick_login_draft();
         self.clear_reauth_draft();
@@ -699,9 +766,6 @@ impl AccountDraftState {
         self.edit_display_name = display_name.to_string();
         self.error_message = None;
         self.status_message = Some(format!("Profile updated (@{username})."));
-        if self.profile_section == ProfileSection::Profile {
-            self.profile_section = ProfileSection::Accounts;
-        }
     }
 
     /// Applies a profile update error message.
@@ -719,9 +783,6 @@ impl AccountDraftState {
         self.confirm_new_password_draft.clear();
         self.error_message = None;
         self.status_message = Some("Account password updated.".to_string());
-        if self.profile_section == ProfileSection::Profile {
-            self.profile_section = ProfileSection::Accounts;
-        }
     }
 
     /// Applies a password change error message.
@@ -740,9 +801,6 @@ impl AccountDraftState {
         self.error_message = None;
         let label = new_email.unwrap_or("updated email");
         self.status_message = Some(format!("Account email updated to {label}."));
-        if self.profile_section == ProfileSection::Profile {
-            self.profile_section = ProfileSection::Accounts;
-        }
     }
 
     /// Applies an email change error message.
@@ -780,7 +838,10 @@ impl AccountDraftState {
         self.display_name.clear();
         self.password.clear();
         self.show_password = false;
+        self.confirm_password.clear();
+        self.show_confirm_password = false;
         self.signup_username.clear();
+        self.clear_url_probe_debounce();
         self.edit_display_name.clear();
         self.edit_username.clear();
         self.profile_save_busy = false;
@@ -797,7 +858,12 @@ impl AccountDraftState {
 }
 
 pub(crate) fn sync_draft_from_session(app: &mut PaperCraftApp) {
-    app.view.account.server_url = app.session.preferred_server_url().to_string();
+    app.view.account.server_url = if app.session.is_server_configured() {
+        app.session.preferred_server_url().to_string()
+    } else {
+        String::new()
+    };
+    app.view.account.clear_url_probe_debounce();
     app.view
         .account
         .sync_identity_from_session(app.session.active_account_session());
@@ -830,8 +896,14 @@ pub(crate) fn sync_draft_from_session(app: &mut PaperCraftApp) {
 pub(crate) fn probe_all_known_servers(app: &mut PaperCraftApp, ctx: &egui::Context) {
     let mut targets = BTreeSet::new();
     if app.session.is_server_configured() {
-        targets.insert(norm_probe_url_key(app.session.server_url()));
-        targets.insert(norm_probe_url_key(app.session.preferred_server_url()));
+        let active_url = app.session.server_url();
+        if !active_url.trim().is_empty() {
+            targets.insert(norm_probe_url_key(active_url));
+        }
+        let pref_url = app.session.preferred_server_url();
+        if !pref_url.trim().is_empty() {
+            targets.insert(norm_probe_url_key(pref_url));
+        }
         if !app.view.account.server_url.trim().is_empty() {
             targets.insert(norm_probe_url_key(&app.view.account.server_url));
         }
@@ -873,253 +945,6 @@ pub(crate) fn probe_all_known_servers(app: &mut PaperCraftApp, ctx: &egui::Conte
     }
 }
 
-/// Renders an inline setup reminder when no sync server URL has been configured yet.
-/// Returns `true` when the user clicked `Open Sync Settings` and the caller should close its modal.
-pub(crate) fn render_unconfigured_server_notice(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    allow_open_sync: bool,
-) -> bool {
-    if app.session.is_server_configured() {
-        return false;
-    }
-    let mut opened_sync = false;
-    egui::Frame::new()
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.surface_rim()))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(ui.painter(), ir, Icon::AlertCircle, t.warning_fg);
-                ui.label(
-                    egui::RichText::new("Sync Server Not Configured")
-                        .size(12.5)
-                        .strong()
-                        .color(t.text),
-                );
-            });
-            ui.add_space(4.0);
-            let body_msg = if allow_open_sync {
-                "Configure your Paper Craft Sync URL in Profile → Sync before signing in or creating a server account."
-            } else {
-                "Open a local account first, then configure your Paper Craft Sync URL in Profile → Sync."
-            };
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(body_msg)
-                        .size(11.0)
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
-            if allow_open_sync {
-                ui.add_space(8.0);
-                if secondary_action_button(ui, "Open Sync Settings", true, t).clicked() {
-                    crate::open_profile_sync_drawer(app);
-                    opened_sync = true;
-                }
-            }
-        });
-    opened_sync
-}
-
-pub(crate) fn render_add_account_body(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> bool {
-    if std::mem::take(&mut app.view.account.profile_probe_pending) {
-        probe_all_known_servers(app, ui.ctx());
-    }
-
-    let mut should_close = false;
-    ui.spacing_mut().item_spacing.y = 0.0;
-
-    let mode_options = [
-        SwitchOption::new(
-            Some(Icon::Server),
-            Some("Server Account"),
-            "Sign in or create an account on a Paper Craft Sync",
-            true,
-        ),
-        SwitchOption::new(
-            Some(Icon::Account),
-            Some("Local Account"),
-            "Create an offline account stored only on this device",
-            true,
-        ),
-    ];
-    let active_idx = match app.view.account.add_account_mode {
-        AddAccountMode::Server => 0,
-        AddAccountMode::Local => 1,
-    };
-    let (clicked_idx, _) = segmented_switch(
-        ui,
-        "modal_add_account_mode_switch",
-        &mode_options,
-        Some(active_idx),
-        SwitchLayout::EqualWidth,
-        t,
-    );
-    if let Some(idx) = clicked_idx {
-        let next = if idx == 0 {
-            AddAccountMode::Server
-        } else {
-            AddAccountMode::Local
-        };
-        if app.view.account.add_account_mode != next {
-            app.view.account.add_account_mode = next;
-            app.view.account.error_message = None;
-            app.view.account.status_message = None;
-            app.view.account.select_local_error = None;
-            if next == AddAccountMode::Local {
-                app.view.account.select_local_focus_pending = true;
-            } else {
-                app.view.account.profile_probe_pending = true;
-            }
-        }
-    }
-    ui.add_space(10.0);
-
-    let subflow_id: u8 = match app.view.account.add_account_mode {
-        AddAccountMode::Server => 0,
-        AddAccountMode::Local => 1,
-    };
-    crate::modal::apply_subflow_motion(
-        app,
-        ui,
-        crate::modal::ActiveModal::AddAccount,
-        subflow_id,
-        isize::from(subflow_id),
-        |app, ui| match app.view.account.add_account_mode {
-            AddAccountMode::Server => {
-                if render_unconfigured_server_notice(app, ui, t, true) {
-                    should_close = true;
-                    return;
-                }
-                if !app.session.is_server_configured() {
-                    ui.add_space(9.0);
-                }
-                let mut submit_on_enter = false;
-                draw_section_card(ui, t, |ui| {
-                    submit_on_enter = render_auth_card_contents(app, ui, t, false);
-                });
-                render_unsynced_switch_confirmation(app, ui, t);
-                render_auth_banners(app, ui, t);
-                if submit_on_enter {
-                    handle_auth_submit_on_enter(app, ui.ctx());
-                }
-            }
-            AddAccountMode::Local => {
-                let mut submitted = false;
-                let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
-                draw_section_card(ui, t, |ui| {
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), ir, acct_icon, icon_fg);
-                        ui.label(
-                            egui::RichText::new("New Local Account")
-                                .size(13.0)
-                                .strong()
-                                .color(t.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            draw_account_type_badge(ui, false, false, t);
-                        });
-                    });
-                    ui.add_space(3.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "Stored only on this device. Switch anytime without a password.",
-                            )
-                            .size(11.0)
-                            .color(t.text_muted),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(8.0);
-                    draw_field_label_row(
-                        ui,
-                        "Nickname",
-                        FieldHint::Muted("Used to identify this account"),
-                        t,
-                    );
-                    ui.add_space(4.0);
-                    let resp = draw_text_input(
-                        ui,
-                        InputFieldSpec {
-                            id_salt: "add_account_local_nickname_input",
-                            width: ui.available_width(),
-                            hint: "Enter nickname...",
-                            border_color: None,
-                            trailing: InputTrailing::None,
-                        },
-                        &mut app.view.account.new_profile_name,
-                        t,
-                    );
-                    if std::mem::take(&mut app.view.account.select_local_focus_pending) {
-                        let focus_id = account_input_id(ui, "add_account_local_nickname_input");
-                        ui.memory_mut(|m| m.request_focus(focus_id));
-                    }
-                    if resp.changed {
-                        app.view.account.select_local_error = None;
-                        app.view.account.error_message = None;
-                    }
-                    if resp.enter_pressed {
-                        submitted = true;
-                    }
-                });
-
-                if let Some(ref err) = app.view.account.select_local_error {
-                    ui.add_space(8.0);
-                    draw_status_banner(ui, BannerTone::Error, err, t);
-                } else {
-                    render_auth_banners(app, ui, t);
-                }
-
-                if submitted && submit_add_local_account(app, ui.ctx()) {
-                    should_close = true;
-                }
-            }
-        },
-    );
-
-    should_close
-}
-
-pub(crate) fn render_add_account_footer(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> bool {
-    match app.view.account.add_account_mode {
-        AddAccountMode::Server => render_server_auth_footer(app, ui, t),
-        AddAccountMode::Local => {
-            let mut should_close = false;
-            ui.horizontal(|ui| {
-                if secondary_action_button(ui, "Cancel", true, t).clicked() {
-                    app.view.account.select_local_error = None;
-                    should_close = true;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let valid = !app.view.account.new_profile_name.trim().is_empty();
-                    if primary_action_button(ui, "Create Local Account", valid, t).clicked()
-                        && submit_add_local_account(app, ui.ctx())
-                    {
-                        should_close = true;
-                    }
-                });
-            });
-            should_close
-        }
-    }
-}
-
 fn submit_add_local_account(app: &mut PaperCraftApp, ctx: &egui::Context) -> bool {
     let nick = app.view.account.new_profile_name.trim().to_string();
     if nick.is_empty() {
@@ -1155,36 +980,6 @@ fn submit_add_local_account(app: &mut PaperCraftApp, ctx: &egui::Context) -> boo
             app.view.account.select_local_error = Some(err);
             false
         }
-    }
-}
-
-pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    if std::mem::take(&mut app.view.account.profile_probe_pending) {
-        probe_all_known_servers(app, ui.ctx());
-    }
-    if app.session.is_signed_in() {
-        let mut should_close = false;
-        crate::modal::apply_subflow_motion(
-            app,
-            ui,
-            crate::modal::ActiveModal::AccountSync,
-            3,
-            3,
-            |app, ui| {
-                should_close = render_signed_in_body(app, ui, t);
-            },
-        );
-        should_close
-    } else {
-        render_signed_out_body(app, ui, t)
-    }
-}
-
-pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    if app.session.is_signed_in() {
-        render_signed_in_footer(app, ui, t)
-    } else {
-        render_signed_out_footer(app, ui, t)
     }
 }
 
@@ -1414,14 +1209,6 @@ pub(crate) fn render_select_local_account_body(
         isize::from(subflow_id),
         |app, ui| {
             if app.view.account.selector_other_server_open {
-                let can_open_sync = crate::modal::is_account_picker_dismissible(app);
-                if render_unconfigured_server_notice(app, ui, t, can_open_sync) {
-                    should_close = true;
-                    return;
-                }
-                if !app.session.is_server_configured() {
-                    ui.add_space(9.0);
-                }
                 let mut submit_on_enter = false;
                 draw_section_card(ui, t, |ui| {
                     submit_on_enter = render_auth_card_contents(app, ui, t, true);
@@ -2194,29 +1981,6 @@ fn banner_tone_for_error(message: &str) -> BannerTone {
     }
 }
 
-fn connected_probe_input_style(
-    compatibility: &ServerCompatibilityStatus,
-    t: &Tokens,
-) -> (Option<Color32>, InputTrailing) {
-    if compatibility.is_blocked() {
-        (
-            Some(t.danger_border),
-            InputTrailing::Icon(
-                Icon::AlertCircle,
-                t.danger_fg,
-                "Server version or protocol is incompatible",
-            ),
-        )
-    } else if compatibility.is_warning() {
-        (
-            Some(t.warning_fg),
-            InputTrailing::Icon(Icon::AlertCircle, t.warning_fg, "Server update recommended"),
-        )
-    } else {
-        (None, InputTrailing::None)
-    }
-}
-
 fn failed_probe_input_style(message: &str, t: &Tokens) -> (Option<Color32>, InputTrailing) {
     match crate::sync_worker::classify_browser_permission_error(message) {
         crate::sync_worker::BrowserPermissionStatus::Blocked => (
@@ -2240,144 +2004,6 @@ fn failed_probe_input_style(message: &str, t: &Tokens) -> (Option<Color32>, Inpu
             InputTrailing::Icon(Icon::AlertCircle, t.danger_fg, "Server connection failed"),
         ),
     }
-}
-
-pub(crate) fn render_convert_local_account_body(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> bool {
-    if std::mem::take(&mut app.view.account.profile_probe_pending) {
-        probe_all_known_servers(app, ui.ctx());
-    }
-    let mut submit_now = false;
-    let busy = app.view.account.convert_busy;
-    let server_configured = app.session.is_server_configured();
-    let nick = if app.view.account.convert_source_nickname.trim().is_empty() {
-        "Local Account".to_string()
-    } else {
-        app.view.account.convert_source_nickname.clone()
-    };
-    let count_label = format_notebook_count(app.view.account.convert_source_notebook_count);
-    let target_url = app.view.account.server_url.trim().to_string();
-    let target_desc = if server_configured && !target_url.is_empty() {
-        format!("on {target_url}")
-    } else {
-        "on your configured Paper Craft Sync".to_string()
-    };
-
-    ui.spacing_mut().item_spacing.y = 0.0;
-    draw_section_card(ui, t, |ui| {
-        ui.horizontal(|ui| {
-            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            paint_icon(ui.painter(), ir, Icon::Sync, t.accent_icon_fg());
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("Convert '{nick}' to Server Account?"))
-                        .size(13.0)
-                        .strong()
-                        .color(t.text),
-                )
-                .wrap(),
-            );
-        });
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!(
-                    "All {count_label}, folders, and settings stored locally in '{nick}' will be uploaded to your new server account {target_desc}. Your local copy stays right here on this device as the active Offline-First cache so you can continue working offline anytime."
-                ))
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
-    });
-
-    ui.add_space(10.0);
-
-    if !server_configured {
-        if render_unconfigured_server_notice(app, ui, t, !busy) {
-            return true;
-        }
-        ui.add_space(10.0);
-    }
-
-    draw_section_card(ui, t, |ui| {
-        if app.view.account.is_registration_closed() {
-            draw_status_banner(
-                ui,
-                BannerTone::Warning,
-                "Registration is closed on this server. Only an existing account or an open server can accept new registrations.",
-                t,
-            );
-            ui.add_space(8.0);
-        }
-        draw_field_label_row(
-            ui,
-            "Email Address",
-            FieldHint::Muted("Used to sign in to your new server account"),
-            t,
-        );
-        ui.add_space(4.0);
-        ui.add_enabled_ui(!busy, |ui| {
-            let email_resp = draw_text_input(
-                ui,
-                InputFieldSpec {
-                    id_salt: "convert_local_email_input",
-                    width: ui.available_width(),
-                    hint: "Enter email address...",
-                    border_color: None,
-                    trailing: InputTrailing::None,
-                },
-                &mut app.view.account.convert_email,
-                t,
-            );
-            if app.view.account.convert_focus_pending {
-                let focus_id = account_input_id(ui, "convert_local_email_input");
-                ui.memory_mut(|m| m.request_focus(focus_id));
-                app.view.account.convert_focus_pending = false;
-            }
-            if email_resp.changed {
-                app.view.account.convert_error = None;
-            }
-            if email_resp.enter_pressed {
-                submit_now = true;
-            }
-
-            ui.add_space(10.0);
-            draw_field_label_row(ui, "Password", FieldHint::Muted("At least 8 characters"), t);
-            ui.add_space(4.0);
-            let pw_resp = draw_password_input(
-                ui,
-                "convert_local_password_input",
-                ui.available_width(),
-                &mut app.view.account.convert_password,
-                &mut app.view.account.convert_show_password,
-                t,
-            );
-            if pw_resp.changed {
-                app.view.account.convert_error = None;
-            }
-            if pw_resp.enter_pressed {
-                submit_now = true;
-            }
-        });
-    });
-
-    if let Some(ref err) = app.view.account.convert_error {
-        ui.add_space(8.0);
-        draw_status_banner(ui, banner_tone_for_error(err), err, t);
-    }
-    if busy {
-        ui.add_space(8.0);
-        render_convert_progress_card(app, ui, t);
-    }
-
-    if submit_now && !busy && !app.view.account.is_registration_closed() {
-        submit_convert_local_account(app, ui.ctx());
-    }
-    false
 }
 
 fn render_convert_progress_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -2420,52 +2046,18 @@ fn render_convert_progress_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         });
 }
 
-pub(crate) fn render_convert_local_account_footer(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> bool {
-    let mut should_close = false;
-    let busy = app.view.account.convert_busy;
-    let blocked_closed = app.view.account.is_registration_closed();
-    ui.horizontal(|ui| {
-        if secondary_action_button(ui, "Cancel", !busy, t).clicked() {
-            app.view.account.convert_error = None;
-            should_close = true;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let cta = if busy {
-                "Syncing to Server..."
-            } else {
-                "Create Server Account & Sync"
-            };
-            if primary_action_button(ui, cta, !busy && !blocked_closed, t).clicked() {
-                submit_convert_local_account(app, ui.ctx());
-            }
-        });
-    });
-    should_close
-}
-
 fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
-    if !app.session.is_server_configured() {
-        app.view.account.convert_error = Some(
-            "No sync server configured yet. Configure your server URL in Profile → Sync first."
-                .to_string(),
-        );
-        return;
-    }
+    let url = match ensure_server_configured_url(app) {
+        Ok(norm) => norm,
+        Err(err) => {
+            app.view.account.convert_error = Some(err);
+            return;
+        }
+    };
     if app.view.account.is_registration_closed() {
         app.view.account.convert_error = Some("Registration is closed on this server.".to_string());
         return;
     }
-    let url = match normalize_server_url(&app.view.account.server_url) {
-        Ok(norm) => norm,
-        Err(err) => {
-            app.view.account.convert_error = Some(err.to_string());
-            return;
-        }
-    };
     let (email, _) = match normalize_email(&app.view.account.convert_email) {
         Ok(pair) => pair,
         Err(err) => {
@@ -2477,8 +2069,19 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
         app.view.account.convert_error = Some(err.to_string());
         return;
     }
+    if app.view.account.convert_confirm_password != app.view.account.convert_password {
+        app.view.account.convert_error = Some("Passwords do not match.".to_string());
+        return;
+    }
 
-    let source_profile_id = app.view.account.convert_source_profile_id.clone();
+    let source_profile_id = if app.view.account.convert_source_profile_id.trim().is_empty() {
+        app.session
+            .active_local_profile()
+            .map(|p| p.local_profile_id.clone())
+            .unwrap_or_default()
+    } else {
+        app.view.account.convert_source_profile_id.clone()
+    };
     let (source_nickname, batch) = match app
         .session
         .prepare_local_account_conversion_batch(&source_profile_id)
@@ -2493,6 +2096,8 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
     let device_name = app.session.device_name().to_string();
     let password = zeroize::Zeroizing::new(app.view.account.convert_password.clone());
     app.view.account.server_url = url.clone();
+    let _ = app.session.set_server_url_preference(&url);
+    app.flush_web_storage(true);
     app.view.account.convert_error = None;
     let action = crate::e2ee_modal::PendingEncryptionChoiceAction::ConvertLocalAccount {
         server_url: url,
@@ -2504,45 +2109,6 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
         upload_batch: Box::new(batch),
     };
     crate::e2ee_modal::open_encryption_mode_choice_modal(app, action);
-}
-
-pub(crate) fn summary_account_label(summary: &SyncStatusSummary) -> String {
-    summary
-        .email
-        .clone()
-        .or_else(|| summary.username.as_ref().map(|u| format!("@{u}")))
-        .unwrap_or_else(|| "your account".to_string())
-}
-
-fn render_signed_out_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let mut submit_on_enter = false;
-
-    draw_section_card(ui, t, |ui| {
-        render_signed_out_local_workspace_card(app, ui, t);
-    });
-
-    ui.add_space(9.0);
-
-    if render_unconfigured_server_notice(app, ui, t, true) {
-        return true;
-    }
-    if !app.session.is_server_configured() {
-        ui.add_space(9.0);
-    }
-
-    draw_section_card(ui, t, |ui| {
-        if render_auth_card_contents(app, ui, t, false) {
-            submit_on_enter = true;
-        }
-    });
-
-    render_auth_banners(app, ui, t);
-
-    if submit_on_enter {
-        handle_auth_submit_on_enter(app, ui.ctx());
-    }
-    false
 }
 
 fn is_active_server_known_offline(app: &PaperCraftApp) -> bool {
@@ -2605,11 +2171,11 @@ pub(crate) fn render_auth_card_contents(
         render_auth_tab_explanation(app, ui, t);
         ui.add_space(8.0);
 
-        if app.session.is_server_configured() && is_active_server_known_offline(app) {
+        if !app.view.account.server_url.trim().is_empty() && is_active_server_known_offline(app) {
             draw_status_banner(
                 ui,
                 BannerTone::Warning,
-                "Last check could not reach your sync server — you can still retry signing in or check settings in Profile → Sync.",
+                "Could not reach this sync server — check the URL or retry signing in.",
                 t,
             );
             ui.add_space(8.0);
@@ -2731,16 +2297,15 @@ fn render_password_reset_flow_card(
 
     ui.add_space(8.0);
     draw_field_label_row(ui, "Email", FieldHint::Muted("Account being recovered"), t);
-    ui.add_space(3.0);
-    if draw_text_input(
+    ui.add_space(4.0);
+    if draw_modal_text_input(
         ui,
-        InputFieldSpec {
-            id_salt: "acct_reset_identifier",
-            width: ui.available_width(),
-            hint: "Enter email address...",
-            border_color: None,
-            trailing: InputTrailing::None,
-        },
+        "acct_reset_identifier",
+        ui.available_width(),
+        "you@example.com",
+        Some(Icon::Inbox),
+        None,
+        InputTrailing::None,
         &mut app.view.account.password_reset.identifier,
         t,
     )
@@ -2749,18 +2314,20 @@ fn render_password_reset_flow_card(
         submit_on_enter = true;
     }
 
-    ui.add_space(7.0);
+    ui.add_space(9.0);
     let code_hint = if app.view.account.password_reset.code_preverified {
         FieldHint::Success("Recovery code verified")
     } else {
         FieldHint::Muted("Code generated on server")
     };
     draw_field_label_row(ui, "Temporary Recovery Code", code_hint, t);
-    ui.add_space(3.0);
-    if draw_password_input(
+    ui.add_space(4.0);
+    if draw_modal_password_input(
         ui,
         "acct_reset_code",
         ui.available_width(),
+        "Enter temporary recovery code",
+        Some(Icon::ShieldKey),
         &mut app.view.account.password_reset.recovery_code,
         &mut app.view.account.password_reset.show_recovery_code,
         t,
@@ -2770,7 +2337,7 @@ fn render_password_reset_flow_card(
         submit_on_enter = true;
     }
 
-    ui.add_space(7.0);
+    ui.add_space(9.0);
     let pw_chars = app.view.account.password_reset.new_password.chars().count();
     let pw_hint = if pw_chars == 0 {
         FieldHint::Muted("Minimum 8 characters")
@@ -2780,11 +2347,13 @@ fn render_password_reset_flow_card(
         FieldHint::Warning(format!("{pw_chars}/{MIN_PASSWORD_LEN} characters"))
     };
     draw_field_label_row(ui, "New Password", pw_hint, t);
-    ui.add_space(3.0);
-    if draw_password_input(
+    ui.add_space(4.0);
+    if draw_modal_password_input(
         ui,
         "acct_reset_new_pw",
         ui.available_width(),
+        "Minimum 8 characters",
+        Some(Icon::Lock),
         &mut app.view.account.password_reset.new_password,
         &mut app.view.account.password_reset.show_new_password,
         t,
@@ -2794,7 +2363,7 @@ fn render_password_reset_flow_card(
         submit_on_enter = true;
     }
 
-    ui.add_space(7.0);
+    ui.add_space(9.0);
     let confirm_hint = if app.view.account.password_reset.confirm_password.is_empty() {
         FieldHint::Muted("Re-enter new password")
     } else if app.view.account.password_reset.new_password
@@ -2805,11 +2374,13 @@ fn render_password_reset_flow_card(
         FieldHint::Warning("Passwords do not match".to_string())
     };
     draw_field_label_row(ui, "Confirm New Password", confirm_hint, t);
-    ui.add_space(3.0);
-    if draw_password_input(
+    ui.add_space(4.0);
+    if draw_modal_password_input(
         ui,
         "acct_reset_confirm_pw",
         ui.available_width(),
+        "Re-enter new password",
+        Some(Icon::ShieldKey),
         &mut app.view.account.password_reset.confirm_password,
         &mut app.view.account.password_reset.show_new_password,
         t,
@@ -2819,12 +2390,12 @@ fn render_password_reset_flow_card(
         submit_on_enter = true;
     }
 
-    if app.session.is_server_configured() && is_active_server_known_offline(app) {
+    if !app.view.account.server_url.trim().is_empty() && is_active_server_known_offline(app) {
         ui.add_space(6.0);
         draw_status_banner(
             ui,
             BannerTone::Warning,
-            "Last check could not reach your sync server — you can still retry resetting your password or check settings in Profile → Sync.",
+            "Could not reach this sync server — check the URL or retry resetting your password.",
             t,
         );
     }
@@ -2867,88 +2438,6 @@ fn render_password_reset_flow_card(
     submit_on_enter
 }
 
-fn render_signed_out_local_workspace_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let active_name = app
-        .session
-        .active_local_profile()
-        .map_or_else(|| "Personal".to_string(), |p| p.nickname.clone());
-    let nb_count = app.session.notebooks.len();
-    let profile_count = app.session.accessible_local_profiles().len();
-
-    let stack_local_header = ui.available_width() < 360.0;
-    ui.horizontal(|ui| {
-        let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, acct_icon, icon_fg);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!("On This Device: {active_name}"))
-                    .size(13.0)
-                    .strong()
-                    .color(t.text),
-            )
-            .truncate(),
-        );
-        if !stack_local_header {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let toggle_lbl = if app.view.account.profiles_panel_open {
-                    "Hide Profiles"
-                } else {
-                    "Profiles"
-                };
-                if fixed_secondary_button(ui, toggle_lbl, 86.0, true, t)
-                    .on_hover_text(format!("Manage {profile_count} offline profile(s)"))
-                    .clicked()
-                {
-                    app.view.account.profiles_panel_open = !app.view.account.profiles_panel_open;
-                }
-                draw_account_type_badge(ui, false, false, t);
-            });
-        }
-    });
-    if stack_local_header {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-            draw_account_type_badge(ui, false, false, t);
-            let toggle_lbl = if app.view.account.profiles_panel_open {
-                "Hide Profiles"
-            } else {
-                "Profiles"
-            };
-            if fixed_secondary_button(ui, toggle_lbl, 86.0, true, t)
-                .on_hover_text(format!("Manage {profile_count} offline profile(s)"))
-                .clicked()
-            {
-                app.view.account.profiles_panel_open = !app.view.account.profiles_panel_open;
-            }
-        });
-    }
-    ui.add_space(3.0);
-    ui.label(
-        egui::RichText::new(format!(
-            "{nb_count} notebook(s) in this local workspace. Sync options become available after signing in to an account."
-        ))
-        .size(11.0)
-        .color(t.text_muted),
-    );
-
-    let collapse_id = ui.make_persistent_id("signed_out_local_profiles_collapse");
-    crate::motion::animated_collapse_with_duration(
-        ui,
-        collapse_id,
-        app.view.account.profiles_panel_open,
-        148.0,
-        crate::motion::MICRO_DURATION_S,
-        |ui| {
-            ui.add_space(8.0);
-            draw_hairline(ui, t);
-            ui.add_space(8.0);
-            render_local_profiles_manager(app, ui, true, false, t);
-        },
-    );
-}
-
 fn render_auth_tab_explanation(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let msg = match app.view.account.tab {
         AuthTab::SignIn => "Sign in with your account email and password.",
@@ -2968,16 +2457,15 @@ fn render_signup_username_column(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         }
     };
     draw_field_label_row(ui, "Username", uname_hint, t);
-    ui.add_space(3.0);
-    draw_text_input(
+    ui.add_space(4.0);
+    draw_modal_text_input(
         ui,
-        InputFieldSpec {
-            id_salt: "acct_signup_username",
-            width: ui.available_width(),
-            hint: "Username (auto if empty)",
-            border_color: None,
-            trailing: InputTrailing::None,
-        },
+        "acct_signup_username",
+        ui.available_width(),
+        "Username (auto if empty)",
+        Some(Icon::Account),
+        None,
+        InputTrailing::None,
         &mut app.view.account.signup_username,
         t,
     )
@@ -2990,16 +2478,15 @@ fn render_signup_display_name_column(
     t: &Tokens,
 ) -> bool {
     draw_field_label_row(ui, "Display Name", FieldHint::Muted("Optional"), t);
-    ui.add_space(3.0);
-    draw_text_input(
+    ui.add_space(4.0);
+    draw_modal_text_input(
         ui,
-        InputFieldSpec {
-            id_salt: "acct_display_name",
-            width: ui.available_width(),
-            hint: "Shown across devices",
-            border_color: None,
-            trailing: InputTrailing::None,
-        },
+        "acct_display_name",
+        ui.available_width(),
+        "Shown across devices",
+        None,
+        None,
+        InputTrailing::None,
         &mut app.view.account.display_name,
         t,
     )
@@ -3015,6 +2502,27 @@ fn render_account_credentials_fields(
     let tab = app.view.account.tab;
     let is_create = matches!(tab, AuthTab::CreateAccount);
 
+    draw_field_label_row(
+        ui,
+        "Server URL",
+        FieldHint::Muted("Checked automatically"),
+        t,
+    );
+    ui.add_space(4.0);
+    if render_auto_verified_server_url_field(
+        app,
+        ui,
+        "acct_auth_server_url",
+        ui.available_width(),
+        is_create,
+        t,
+    )
+    .enter_pressed
+    {
+        submit_on_enter = true;
+    }
+
+    ui.add_space(9.0);
     let id_hint = if app.view.account.email_or_username.trim().is_empty() {
         if is_create {
             FieldHint::Muted("Unique account email")
@@ -3027,23 +2535,22 @@ fn render_account_credentials_fields(
         FieldHint::Warning("Enter a valid email address".to_string())
     };
 
-    draw_field_label_row(ui, "Email", id_hint, t);
-    ui.add_space(3.0);
+    draw_field_label_row(ui, "Email address", id_hint, t);
+    ui.add_space(4.0);
 
     let user_trailing = if normalize_email(&app.view.account.email_or_username).is_ok() {
         InputTrailing::GreenCheck("Valid email format")
     } else {
         InputTrailing::None
     };
-    let resp = draw_text_input(
+    let resp = draw_modal_text_input(
         ui,
-        InputFieldSpec {
-            id_salt: "acct_email_or_username",
-            width: ui.available_width(),
-            hint: "Enter email address...",
-            border_color: None,
-            trailing: user_trailing,
-        },
+        "acct_email_or_username",
+        ui.available_width(),
+        "you@example.com",
+        Some(Icon::Inbox),
+        None,
+        user_trailing,
         &mut app.view.account.email_or_username,
         t,
     );
@@ -3052,7 +2559,7 @@ fn render_account_credentials_fields(
     }
 
     if is_create {
-        ui.add_space(7.0);
+        ui.add_space(9.0);
         let avail_w = ui.available_width();
         if avail_w >= 360.0 {
             let col_gap = 10.0_f32;
@@ -3084,16 +2591,16 @@ fn render_account_credentials_fields(
             if render_signup_username_column(app, ui, t) {
                 submit_on_enter = true;
             }
-            ui.add_space(7.0);
+            ui.add_space(9.0);
             if render_signup_display_name_column(app, ui, t) {
                 submit_on_enter = true;
             }
         }
     }
 
-    ui.add_space(7.0);
+    ui.add_space(9.0);
     let pw_chars = app.view.account.password.chars().count();
-    let pw_hint = if tab == AuthTab::CreateAccount && pw_chars > 0 {
+    let pw_hint = if is_create && pw_chars > 0 {
         if pw_chars >= MIN_PASSWORD_LEN {
             FieldHint::Success("Ready (8+ characters)")
         } else {
@@ -3103,17 +2610,45 @@ fn render_account_credentials_fields(
         FieldHint::Muted("Minimum 8 characters")
     };
     draw_field_label_row(ui, "Password", pw_hint, t);
-    ui.add_space(3.0);
-    let pw_resp = draw_password_input(
+    ui.add_space(4.0);
+    let pw_resp = draw_modal_password_input(
         ui,
         "acct_password",
         ui.available_width(),
+        "Enter your server password",
+        Some(Icon::Lock),
         &mut app.view.account.password,
         &mut app.view.account.show_password,
         t,
     );
     if pw_resp.enter_pressed {
         submit_on_enter = true;
+    }
+
+    if is_create {
+        ui.add_space(9.0);
+        let confirm_hint = if app.view.account.confirm_password.is_empty() {
+            FieldHint::Muted("Re-enter password")
+        } else if app.view.account.confirm_password == app.view.account.password {
+            FieldHint::Success("Passwords match")
+        } else {
+            FieldHint::Warning("Passwords do not match".to_string())
+        };
+        draw_field_label_row(ui, "Confirm Password", confirm_hint, t);
+        ui.add_space(4.0);
+        let confirm_resp = draw_modal_password_input(
+            ui,
+            "acct_confirm_password",
+            ui.available_width(),
+            "Re-enter your server password",
+            Some(Icon::ShieldKey),
+            &mut app.view.account.confirm_password,
+            &mut app.view.account.show_confirm_password,
+            t,
+        );
+        if confirm_resp.enter_pressed {
+            submit_on_enter = true;
+        }
     }
 
     submit_on_enter
@@ -3136,183 +2671,6 @@ fn save_server_url_preference(app: &mut PaperCraftApp) {
             app.view.account.error_message = Some(err);
         }
     }
-}
-
-fn draw_server_probe_url_input(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    width: f32,
-    border_override: Option<Color32>,
-    trailing: InputTrailing,
-    t: &Tokens,
-) -> bool {
-    let url_resp = draw_text_input(
-        ui,
-        InputFieldSpec {
-            id_salt,
-            width,
-            hint: "http://127.0.0.1:8787",
-            border_color: border_override,
-            trailing,
-        },
-        &mut app.view.account.server_url,
-        t,
-    );
-    if url_resp.changed {
-        app.view.account.invalidate_probe_if_url_changed();
-        app.view.account.error_message = None;
-    }
-    url_resp.enter_pressed
-}
-
-pub(crate) fn render_server_probe_section(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    show_examples: bool,
-) -> bool {
-    let mut test_on_enter = false;
-    let probe = app.view.account.probe.clone();
-    let configured = app.session.is_server_configured();
-
-    let stack_probe_hdr = ui.available_width() < 240.0;
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Server, t.accent_icon_fg());
-        ui.add(egui::Label::new(crate::theme::ui_heading("Sync Server", 15.5, t.text)).truncate());
-        if !stack_probe_hdr {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                draw_probe_status_pill_with_config(ui, &probe, configured, t);
-            });
-        }
-    });
-    if stack_probe_hdr {
-        ui.add_space(4.0);
-        draw_probe_status_pill_with_config(ui, &probe, configured, t);
-    }
-    ui.add(
-        egui::Label::new(crate::theme::ui_subtitle(
-            "Connect to a self-hosted Paper Craft Sync.",
-            t.text_muted,
-        ))
-        .wrap(),
-    );
-    ui.add_space(8.0);
-
-    let (border_override, trailing) = match &probe {
-        ServerProbeState::Connected { compatibility, .. } => {
-            connected_probe_input_style(compatibility, t)
-        }
-        ServerProbeState::Failed { message, .. } => failed_probe_input_style(message, t),
-        ServerProbeState::Checking { .. } => (
-            None,
-            InputTrailing::Icon(Icon::Sync, t.accent_icon_fg(), "Checking connection..."),
-        ),
-        ServerProbeState::Untested => (None, InputTrailing::None),
-    };
-
-    let testing = app.view.account.is_testing();
-    let gap = 6.0_f32;
-    let avail_w = ui.available_width();
-    let test_lbl = if testing { "Testing..." } else { "Test" };
-    let can_save = !app.view.account.server_url.trim().is_empty()
-        && (!configured
-            || !urls_match(
-                &app.view.account.server_url,
-                app.session.preferred_server_url(),
-            ));
-    let show_localhost_link = matches!(probe, ServerProbeState::Untested)
-        && app.view.account.server_url.trim() != DEFAULT_SERVER_URL;
-    let mut clicked_test = false;
-    let mut clicked_save = false;
-    let mut clicked_localhost = false;
-
-    if avail_w < 330.0 {
-        test_on_enter = draw_server_probe_url_input(
-            app,
-            ui,
-            "acct_server_url_signed_out",
-            avail_w,
-            border_override,
-            trailing,
-            t,
-        );
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(gap, 6.0);
-            if secondary_action_button(ui, test_lbl, !testing, t)
-                .on_hover_text("Verify server reachability (Enter)")
-                .clicked()
-            {
-                clicked_test = true;
-            }
-            if secondary_action_button(ui, "Save", can_save, t)
-                .on_hover_text("Save this sync server URL and enable server sign-in")
-                .clicked()
-            {
-                clicked_save = true;
-            }
-            if show_localhost_link
-                && draw_inline_text_link(ui, "Use localhost", "Fill http://127.0.0.1:8787", t)
-            {
-                clicked_localhost = true;
-            }
-        });
-    } else {
-        let test_w = estimate_action_button_width(ui, test_lbl) + 8.0;
-        let save_w = estimate_action_button_width(ui, "Save") + 8.0;
-        let input_w = (avail_w - test_w - save_w - gap * 2.0).max(110.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            test_on_enter = draw_server_probe_url_input(
-                app,
-                ui,
-                "acct_server_url_signed_out",
-                input_w,
-                border_override,
-                trailing,
-                t,
-            );
-            if secondary_action_button(ui, test_lbl, !testing, t)
-                .on_hover_text("Verify server reachability (Enter)")
-                .clicked()
-            {
-                clicked_test = true;
-            }
-            if secondary_action_button(ui, "Save", can_save, t)
-                .on_hover_text("Save this sync server URL and enable server sign-in")
-                .clicked()
-            {
-                clicked_save = true;
-            }
-        });
-        if show_localhost_link {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if draw_inline_text_link(ui, "Use localhost", "Fill http://127.0.0.1:8787", t) {
-                    clicked_localhost = true;
-                }
-            });
-        }
-    }
-    if clicked_test {
-        trigger_test_connection(app, ui.ctx());
-    }
-    if clicked_save {
-        save_server_url_preference(app);
-    }
-    if clicked_localhost {
-        app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
-        app.view.account.invalidate_probe_if_url_changed();
-        app.view.account.error_message = None;
-    }
-
-    ui.add_space(7.0);
-    render_probe_feedback_row(app, ui, &probe, show_examples, configured, None, t);
-    draw_server_download_link_row(app, ui, t);
-
-    test_on_enter
 }
 
 fn draw_inline_text_link(ui: &mut egui::Ui, label: &str, tooltip: &str, t: &Tokens) -> bool {
@@ -3377,119 +2735,6 @@ fn draw_server_download_link_row(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     if open_github {
         let _ = crate::open_external_url(app, ui.ctx(), crate::GITHUB_REPO_URL);
     }
-}
-
-fn render_probe_feedback_row(
-    _app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    probe: &ServerProbeState,
-    show_examples: bool,
-    _configured: bool,
-    last_sync_ms: Option<i64>,
-    t: &Tokens,
-) {
-    match probe {
-        ServerProbeState::Untested => {
-            let help = if show_examples {
-                "Example: http://127.0.0.1:8787 (local) or VPN address."
-            } else {
-                "Press Enter or click Test to verify connection."
-            };
-            ui.add(egui::Label::new(crate::theme::ui_caption(help, t.text_muted)).wrap());
-        }
-        ServerProbeState::Checking { .. } => {
-            ui.add(
-                egui::Label::new(crate::theme::ui_caption(
-                    "Checking server reachability...",
-                    t.text_muted,
-                ))
-                .wrap(),
-            );
-        }
-        ServerProbeState::Connected {
-            version,
-            protocol_version,
-            registration_open,
-            storage_engine,
-            max_notebook_bytes,
-            compatibility,
-            ..
-        } => {
-            if compatibility.is_blocked() {
-                if let Some(msg) = compatibility.user_message() {
-                    draw_status_banner(ui, BannerTone::Error, &msg, t);
-                }
-            } else {
-                draw_connected_server_details(
-                    ui,
-                    version,
-                    *protocol_version,
-                    *registration_open,
-                    storage_engine,
-                    *max_notebook_bytes,
-                    last_sync_ms,
-                    t,
-                );
-                if let Some(warn) = compatibility.user_message() {
-                    ui.add_space(6.0);
-                    draw_status_banner(ui, BannerTone::Warning, &warn, t);
-                }
-            }
-        }
-        ServerProbeState::Failed { message, .. } => {
-            draw_status_banner(ui, banner_tone_for_error(message), message, t);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_connected_server_details(
-    ui: &mut egui::Ui,
-    version: &str,
-    protocol_version: u32,
-    registration_open: bool,
-    storage_engine: &str,
-    max_notebook_bytes: usize,
-    last_sync_ms: Option<i64>,
-    t: &Tokens,
-) {
-    let mut meta_parts = vec![format!("Protocol v{protocol_version}")];
-    if !storage_engine.trim().is_empty() {
-        meta_parts.push(format!("Storage: {storage_engine}"));
-    }
-    let version_tip = meta_parts.join(" · ");
-    let version_value = if version.trim().is_empty() {
-        "Paper Craft Sync".to_string()
-    } else {
-        format!("v{version}")
-    };
-    let (reg_lbl, reg_fg) = if registration_open {
-        ("Open", t.success_fg)
-    } else {
-        ("Closed", t.warning_fg)
-    };
-
-    crate::inspector::recessed_well_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 5.0;
-        crate::inspector::draw_info_row(
-            ui,
-            "Version",
-            &version_value,
-            t.text,
-            Some(&version_tip),
-            t,
-        );
-        crate::inspector::draw_info_row(ui, "Registration", reg_lbl, reg_fg, None, t);
-        if max_notebook_bytes > 0 {
-            let max_str = crate::inspector::format_storage_bytes(max_notebook_bytes as u64);
-            crate::inspector::draw_info_row(ui, "Max notebook", &max_str, t.text, None, t);
-        }
-        if last_sync_ms.is_some() {
-            let last_sync = format_last_sync(last_sync_ms);
-            crate::inspector::draw_info_row(ui, "Last sync", &last_sync, t.text, None, t);
-        }
-    });
 }
 
 fn draw_probe_status_pill(ui: &mut egui::Ui, probe: &ServerProbeState, t: &Tokens) {
@@ -3591,222 +2836,6 @@ fn draw_probe_status_pill_with_config(
                 label,
             );
         }
-    }
-}
-
-fn render_signed_out_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    render_server_auth_footer(app, ui, t)
-}
-
-fn render_server_auth_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    let mut should_close = false;
-    ui.horizontal(|ui| {
-        if app.view.account.password_reset.active {
-            let busy = app.view.account.password_reset.busy;
-            let narrow = ui.available_width() < 310.0;
-            let cta = if busy {
-                "Updating..."
-            } else if narrow {
-                "Reset & Sign In"
-            } else {
-                "Set New Password & Sign In"
-            };
-            if secondary_action_button(ui, "Back to Sign In", !busy, t).clicked() {
-                app.view.account.exit_password_reset_flow();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_action_button(ui, cta, !busy, t).clicked() {
-                    submit_complete_password_reset(app, ui.ctx());
-                }
-            });
-            return;
-        }
-
-        if secondary_action_button(ui, "Cancel", true, t).clicked() {
-            should_close = true;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let busy = app.view.account.auth_busy;
-            let blocked_closed = app.view.account.tab == AuthTab::CreateAccount
-                && app.view.account.is_registration_closed();
-            let cta = match (app.view.account.tab, busy) {
-                (AuthTab::SignIn, false) => "Sign In",
-                (AuthTab::SignIn, true) => "Signing In...",
-                (AuthTab::CreateAccount, false) => "Create Account",
-                (AuthTab::CreateAccount, true) => "Creating...",
-            };
-            if primary_action_button(ui, cta, !busy && !blocked_closed, t).clicked() {
-                submit_auth_request(app, ui.ctx());
-            }
-        });
-    });
-    should_close
-}
-
-fn render_signed_in_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let summary = app.session.sync_status_summary();
-    let cloud_pending = app.session.cloud_pending_changes_count();
-
-    draw_section_card(ui, t, |ui| {
-        render_signed_in_account_card(app, ui, &summary, cloud_pending, t);
-    });
-
-    if app.session.is_session_expired()
-        && let Some(acct) = app.session.active_account_session().cloned()
-    {
-        ui.add_space(6.0);
-        render_expired_session_reauth_box(app, ui, &acct, cloud_pending, "modal_reauth_pw", t);
-    }
-
-    if let Some(ref err) = summary.last_error
-        && app.view.account.error_message.is_none()
-    {
-        ui.add_space(8.0);
-        draw_status_banner(ui, banner_tone_for_error(err), err, t);
-    } else if app.view.account.error_message.is_none()
-        && let Some(compat) = app.view.account.compatibility_for(&summary.server_url)
-        && compat.is_warning()
-        && let Some(warn) = compat.user_message()
-    {
-        ui.add_space(8.0);
-        draw_status_banner(ui, BannerTone::Warning, &warn, t);
-    }
-    if summary.last_error.is_none() || app.view.account.error_message.is_some() {
-        render_auth_banners(app, ui, t);
-    }
-    false
-}
-
-pub(crate) fn render_signed_in_account_card(
-    _app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    summary: &SyncStatusSummary,
-    cloud_pending: usize,
-    t: &Tokens,
-) {
-    let display = summary
-        .display_name
-        .clone()
-        .unwrap_or_else(|| "Account".to_string());
-    let primary_id = if summary.signed_in {
-        summary_account_label(summary)
-    } else {
-        "Server Account".to_string()
-    };
-
-    let card_w = ui.available_width();
-    let stack_header_pill = card_w < 360.0;
-    ui.horizontal(|ui| {
-        let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-        ui.painter()
-            .rect_filled(avatar_rect, CornerRadius::same(9), t.accent_soft);
-        ui.painter().rect_stroke(
-            avatar_rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, t.accent.gamma_multiply(0.35)),
-            StrokeKind::Inside,
-        );
-        paint_icon(
-            ui.painter(),
-            avatar_rect.shrink(7.0),
-            Icon::Account,
-            t.accent_icon_fg(),
-        );
-
-        ui.add_space(6.0);
-        let text_max_w = if stack_header_pill {
-            (card_w - 46.0).max(80.0)
-        } else {
-            (card_w - 150.0).max(80.0)
-        };
-        ui.allocate_ui_with_layout(
-            Vec2::new(text_max_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(text_max_w);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&display)
-                                .size(14.0)
-                                .strong()
-                                .color(t.text),
-                        )
-                        .truncate(),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&primary_id)
-                                .size(11.5)
-                                .color(t.text_muted),
-                        )
-                        .truncate(),
-                    );
-                });
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "Device: {} · Offline-First Local Cache",
-                            summary.device_name
-                        ))
-                        .size(11.0)
-                        .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
-            },
-        );
-
-        if !stack_header_pill {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                draw_sync_connection_pill(ui, summary.connection, t);
-            });
-        }
-    });
-    if stack_header_pill {
-        ui.add_space(6.0);
-        draw_sync_connection_pill(ui, summary.connection, t);
-    }
-
-    ui.add_space(9.0);
-    draw_hairline(ui, t);
-    ui.add_space(8.0);
-
-    let queue_value = if summary.connection == SyncConnectionState::Offline {
-        match cloud_pending {
-            0 => "Saved locally".to_string(),
-            1 => "1 queued offline".to_string(),
-            n => format!("{n} queued offline"),
-        }
-    } else {
-        match cloud_pending {
-            0 => "Synced to server".to_string(),
-            1 => "1 pending sync".to_string(),
-            n => format!("{n} pending syncs"),
-        }
-    };
-    let last_sync_value = format_last_sync(summary.last_sync_at_ms);
-    let mode_value = if summary.connection == SyncConnectionState::Offline {
-        "Offline • Cached locally".to_string()
-    } else {
-        "Offline-First • Synced".to_string()
-    };
-
-    if card_w < 340.0 {
-        draw_metric_cell(ui, "SYNC QUEUE", &queue_value, t);
-        ui.add_space(6.0);
-        draw_metric_cell(ui, "LAST SYNC", &last_sync_value, t);
-        ui.add_space(6.0);
-        draw_metric_cell(ui, "STORAGE", &mode_value, t);
-    } else {
-        ui.columns(3, |cols| {
-            draw_metric_cell(&mut cols[0], "SYNC QUEUE", &queue_value, t);
-            draw_metric_cell(&mut cols[1], "LAST SYNC", &last_sync_value, t);
-            draw_metric_cell(&mut cols[2], "STORAGE", &mode_value, t);
-        });
     }
 }
 
@@ -3934,329 +2963,6 @@ fn render_account_email_row(
             });
         },
     );
-}
-
-pub(crate) fn render_local_profile_identity_card(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) {
-    let nb_count = app.session.notebooks.len();
-    let count_label = format_notebook_count(nb_count);
-    let active = app.session.active_local_profile().cloned();
-    let Some(active) = active else {
-        let subtitle = format!("{count_label} in temporary local workspace.");
-        section_card_header(ui, Icon::Account, "Local Account", &subtitle, t);
-        return;
-    };
-
-    let subtitle = format!("{count_label} stored on this device.");
-    section_card_header(ui, Icon::Account, "Local Account", &subtitle, t);
-    ui.add_space(6.0);
-
-    draw_field_label_row(
-        ui,
-        "Local Nickname",
-        FieldHint::Muted("Displayed in Accounts"),
-        t,
-    );
-    ui.add_space(4.0);
-    let mut submit_rename = false;
-    let resp = draw_text_input(
-        ui,
-        InputFieldSpec {
-            id_salt: "profile_local_nickname_edit",
-            width: ui.available_width(),
-            hint: "Local nickname...",
-            border_color: None,
-            trailing: InputTrailing::None,
-        },
-        &mut app.view.account.local_profile_rename_draft,
-        t,
-    );
-    if resp.enter_pressed {
-        submit_rename = true;
-    }
-
-    let clean_draft = app
-        .view
-        .account
-        .local_profile_rename_draft
-        .trim()
-        .to_string();
-    let dirty = !clean_draft.is_empty() && clean_draft != active.nickname;
-    let save_nick_id = ui.make_persistent_id(("acct_save_nickname_btn", &active.local_profile_id));
-
-    ui.add_space(10.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-        if secondary_action_button(ui, "Reset", dirty, t).clicked() {
-            crate::motion::clear_reject_shake(ui.ctx(), save_nick_id);
-            app.view.account.local_profile_rename_draft = active.nickname.clone();
-            app.view.account.error_message = None;
-            crate::mark_text_edit_programmatically_mutated(ui.ctx());
-        }
-        let save_clicked = crate::modal::primary_action_button_rejectable(
-            ui,
-            "Save Nickname",
-            dirty,
-            true,
-            Some(save_nick_id),
-            t,
-        )
-        .clicked();
-        if save_clicked || submit_rename {
-            if !dirty {
-                crate::motion::trigger_reject_shake(ui.ctx(), save_nick_id);
-            } else {
-                match app.session.execute(
-                    "profile.rename",
-                    &json!({
-                        "profile_id": active.local_profile_id,
-                        "nickname": clean_draft,
-                    }),
-                ) {
-                    Ok(_) => {
-                        crate::motion::clear_reject_shake(ui.ctx(), save_nick_id);
-                        app.view.account.error_message = None;
-                        app.view.account.status_message =
-                            Some(format!("Local account renamed to '{clean_draft}'."));
-                        app.view.account.profile_section = ProfileSection::Accounts;
-                        app.flush_web_storage(true);
-                    }
-                    Err(err) => {
-                        crate::motion::trigger_reject_shake(ui.ctx(), save_nick_id);
-                        app.view.account.status_message = None;
-                        app.view.account.error_message = Some(err.to_string());
-                    }
-                }
-            }
-        }
-    });
-}
-
-pub(crate) fn render_profile_identity_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let Some(sess) = app.session.active_account_session().cloned() else {
-        return;
-    };
-    section_card_header(
-        ui,
-        Icon::Account,
-        "Profile Details",
-        "Name and @username on synced devices.",
-        t,
-    );
-    ui.add_space(6.0);
-
-    let mut submit_on_enter = false;
-    draw_field_label_row(
-        ui,
-        "Display Name",
-        FieldHint::Muted("Shown on synced devices"),
-        t,
-    );
-    ui.add_space(3.0);
-    if draw_text_input(
-        ui,
-        InputFieldSpec {
-            id_salt: "profile_edit_display_name",
-            width: ui.available_width(),
-            hint: "Your name",
-            border_color: None,
-            trailing: InputTrailing::None,
-        },
-        &mut app.view.account.edit_display_name,
-        t,
-    )
-    .enter_pressed
-    {
-        submit_on_enter = true;
-    }
-
-    ui.add_space(8.0);
-    let username_validation = normalize_username(&app.view.account.edit_username);
-    let username_hint = match &username_validation {
-        Ok((clean, _)) => {
-            if *clean == sess.user.username {
-                FieldHint::Muted("Current @username")
-            } else {
-                FieldHint::Success("Valid @username")
-            }
-        }
-        Err(err) => FieldHint::Warning(err.to_string()),
-    };
-    draw_field_label_row(ui, "Username", username_hint, t);
-    ui.add_space(3.0);
-    let trailing = match &username_validation {
-        Ok((clean, _)) if *clean != sess.user.username => {
-            InputTrailing::GreenCheck("Valid username format")
-        }
-        _ => InputTrailing::None,
-    };
-    if draw_text_input(
-        ui,
-        InputFieldSpec {
-            id_salt: "profile_edit_username",
-            width: ui.available_width(),
-            hint: "Enter username...",
-            border_color: None,
-            trailing,
-        },
-        &mut app.view.account.edit_username,
-        t,
-    )
-    .enter_pressed
-    {
-        submit_on_enter = true;
-    }
-
-    let clean_display = sanitize_display_name(
-        &app.view.account.edit_display_name,
-        username_validation
-            .as_ref()
-            .map_or(sess.user.username.as_str(), |(u, _)| u.as_str()),
-    );
-    let username_changed = username_validation
-        .as_ref()
-        .is_ok_and(|(u, _)| *u != sess.user.username);
-    let display_changed = clean_display != sess.user.display_name;
-    let dirty = username_changed || display_changed;
-    let valid = username_validation.is_ok();
-    let busy = app.view.account.profile_save_busy;
-
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if secondary_action_button(ui, "Reset", dirty && !busy, t).clicked() {
-            app.view.account.sync_identity_from_session(Some(&sess));
-            app.view.account.error_message = None;
-            crate::mark_text_edit_programmatically_mutated(ui.ctx());
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let save_lbl = if busy { "Saving..." } else { "Save Profile" };
-            if primary_action_button(ui, save_lbl, dirty && valid && !busy, t).clicked()
-                || (submit_on_enter && dirty && valid && !busy)
-            {
-                submit_update_profile(app, ui.ctx());
-            }
-        });
-    });
-}
-
-pub(crate) fn render_account_email_card(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    summary: &SyncStatusSummary,
-    t: &Tokens,
-) {
-    section_card_header(
-        ui,
-        Icon::Link,
-        "Email Address",
-        "Email used to sign in across devices.",
-        t,
-    );
-    ui.add_space(4.0);
-    render_account_email_row(app, ui, summary, t);
-}
-
-pub(crate) fn render_change_password_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    section_card_header(
-        ui,
-        Icon::Reset,
-        "Change Password",
-        "Update the password for this account.",
-        t,
-    );
-    ui.add_space(6.0);
-
-    let mut submit_on_enter = false;
-    draw_field_label_row(
-        ui,
-        "Current Password",
-        FieldHint::Muted("Verify your identity"),
-        t,
-    );
-    ui.add_space(3.0);
-    if draw_password_input(
-        ui,
-        "profile_change_pw_current",
-        ui.available_width(),
-        &mut app.view.account.current_password_draft,
-        &mut app.view.account.show_change_pw_current,
-        t,
-    )
-    .enter_pressed
-    {
-        submit_on_enter = true;
-    }
-
-    ui.add_space(8.0);
-    let new_chars = app.view.account.new_password_draft.chars().count();
-    let new_hint = if new_chars == 0 {
-        FieldHint::Muted("Minimum 8 characters")
-    } else if new_chars >= MIN_PASSWORD_LEN {
-        FieldHint::Success("Ready (8+ characters)")
-    } else {
-        FieldHint::Warning(format!("{new_chars}/{MIN_PASSWORD_LEN} characters"))
-    };
-    draw_field_label_row(ui, "New Password", new_hint, t);
-    ui.add_space(3.0);
-    if draw_password_input(
-        ui,
-        "profile_change_pw_new",
-        ui.available_width(),
-        &mut app.view.account.new_password_draft,
-        &mut app.view.account.show_change_pw_new,
-        t,
-    )
-    .enter_pressed
-    {
-        submit_on_enter = true;
-    }
-
-    ui.add_space(8.0);
-    let confirm_hint = if app.view.account.confirm_new_password_draft.is_empty() {
-        FieldHint::Muted("Re-enter new password")
-    } else if app.view.account.new_password_draft == app.view.account.confirm_new_password_draft {
-        FieldHint::Success("Passwords match")
-    } else {
-        FieldHint::Warning("Passwords do not match".to_string())
-    };
-    draw_field_label_row(ui, "Confirm New Password", confirm_hint, t);
-    ui.add_space(3.0);
-    if draw_password_input(
-        ui,
-        "profile_change_pw_confirm",
-        ui.available_width(),
-        &mut app.view.account.confirm_new_password_draft,
-        &mut app.view.account.show_change_pw_new,
-        t,
-    )
-    .enter_pressed
-    {
-        submit_on_enter = true;
-    }
-
-    let busy = app.view.account.change_password_busy;
-    let ready = !app.view.account.current_password_draft.is_empty()
-        && validate_password(&app.view.account.new_password_draft).is_ok()
-        && app.view.account.new_password_draft == app.view.account.confirm_new_password_draft;
-
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let lbl = if busy {
-                "Updating..."
-            } else {
-                "Update Password"
-            };
-            if primary_action_button(ui, lbl, ready && !busy, t).clicked()
-                || (submit_on_enter && ready && !busy)
-            {
-                submit_change_password(app, ui.ctx());
-            }
-        });
-    });
 }
 
 pub(crate) fn format_notebook_count(count: usize) -> String {
@@ -5328,178 +4034,6 @@ fn dispatch_quick_login_now(
     }
 }
 
-pub(crate) fn render_local_profiles_manager(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    show_inline_create: bool,
-    exclude_active: bool,
-    t: &Tokens,
-) {
-    let all_profiles = app.session.saved_local_profiles().to_vec();
-    let active_local_id = app
-        .session
-        .active_local_profile()
-        .map(|p| p.local_profile_id.clone())
-        .unwrap_or_default();
-    let viewing_cloud = app.session.is_viewing_cloud();
-    let can_delete = viewing_cloud || all_profiles.len() > 1;
-    let visible_profiles: Vec<_> = all_profiles
-        .iter()
-        .filter(|p| !(exclude_active && !viewing_cloud && p.local_profile_id == active_local_id))
-        .collect();
-    if let Some(ref pending_del) = app.view.account.pending_delete_profile_id
-        && (!can_delete
-            || !visible_profiles
-                .iter()
-                .any(|p| p.local_profile_id == *pending_del))
-    {
-        app.view.account.clear_pending_delete_profile();
-    }
-
-    if visible_profiles.is_empty() {
-        let empty_msg = if exclude_active && !viewing_cloud && !all_profiles.is_empty() {
-            "No other local accounts on this device."
-        } else {
-            "No local accounts saved yet."
-        };
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(empty_msg)
-                    .size(11.5)
-                    .color(t.text_muted),
-            )
-            .wrap(),
-        );
-    } else {
-        for (idx, profile) in visible_profiles.into_iter().enumerate() {
-            if idx > 0 {
-                ui.add_space(8.0);
-            }
-            let is_active = !viewing_cloud && profile.local_profile_id == active_local_id;
-            render_local_profile_block(app, ui, profile, is_active, can_delete, t);
-        }
-    }
-
-    if !show_inline_create {
-        return;
-    }
-
-    ui.add_space(8.0);
-    draw_hairline(ui, t);
-    ui.add_space(8.0);
-    let avail_w = ui.available_width();
-    let stack_profile_create = avail_w < 260.0;
-    let create_w = 88.0_f32;
-    let gap = 8.0_f32;
-    let input_w = if stack_profile_create {
-        avail_w.max(100.0)
-    } else {
-        (avail_w - create_w - gap).max(120.0)
-    };
-    let mut create_submitted = false;
-    let mut trigger_create = false;
-    let add_profile_id = ui.make_persistent_id("acct_add_profile_btn");
-    if stack_profile_create {
-        let resp = draw_text_input(
-            ui,
-            InputFieldSpec {
-                id_salt: "acct_new_local_profile_name",
-                width: input_w,
-                hint: "New local profile nickname...",
-                border_color: None,
-                trailing: InputTrailing::None,
-            },
-            &mut app.view.account.new_profile_name,
-            t,
-        );
-        if resp.enter_pressed {
-            create_submitted = true;
-        }
-        ui.add_space(6.0);
-        let has_name = !app.view.account.new_profile_name.trim().is_empty();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if fixed_secondary_button_rejectable(
-                ui,
-                "Add Profile",
-                create_w,
-                has_name,
-                true,
-                Some(add_profile_id),
-                t,
-            )
-            .clicked()
-                || create_submitted
-            {
-                trigger_create = true;
-            }
-        });
-    } else {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            let resp = draw_text_input(
-                ui,
-                InputFieldSpec {
-                    id_salt: "acct_new_local_profile_name",
-                    width: input_w,
-                    hint: "New local profile nickname...",
-                    border_color: None,
-                    trailing: InputTrailing::None,
-                },
-                &mut app.view.account.new_profile_name,
-                t,
-            );
-            if resp.enter_pressed {
-                create_submitted = true;
-            }
-            let has_name = !app.view.account.new_profile_name.trim().is_empty();
-            if fixed_secondary_button_rejectable(
-                ui,
-                "Add Profile",
-                create_w,
-                has_name,
-                true,
-                Some(add_profile_id),
-                t,
-            )
-            .clicked()
-                || create_submitted
-            {
-                trigger_create = true;
-            }
-        });
-    }
-    if trigger_create {
-        let name = app.view.account.new_profile_name.trim().to_string();
-        if name.is_empty() {
-            crate::motion::trigger_reject_shake(ui.ctx(), add_profile_id);
-        } else {
-            let switch_now = !app.session.is_signed_in();
-            let res = if switch_now {
-                create_local_account_and_switch(app, ui.ctx(), &name)
-            } else {
-                crate::canvas::commit_pending_text(app);
-                app.session
-                    .execute(
-                        "profile.create",
-                        &json!({ "nickname": name, "switch_now": false }),
-                    )
-                    .map(|_| {
-                        app.flush_web_storage(true);
-                    })
-                    .map_err(|e| e.to_string())
-            };
-            if let Err(err) = res {
-                crate::motion::trigger_reject_shake(ui.ctx(), add_profile_id);
-                app.view.account.error_message = Some(err);
-            } else {
-                crate::motion::clear_reject_shake(ui.ctx(), add_profile_id);
-                app.view.account.new_profile_name.clear();
-                app.view.account.error_message = None;
-            }
-        }
-    }
-}
-
 fn execute_local_profile_delete(
     app: &mut PaperCraftApp,
     ui: &egui::Ui,
@@ -5783,17 +4317,6 @@ fn render_active_local_profile_contents(
     }
 }
 
-fn render_local_profile_block(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    profile: &papercraft_sync::LocalProfile,
-    is_active: bool,
-    can_delete: bool,
-    t: &Tokens,
-) {
-    render_local_profile_block_styled(app, ui, profile, is_active, can_delete, false, t);
-}
-
 fn render_local_profile_block_styled(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -5910,255 +4433,6 @@ fn render_local_profile_block_styled(
     }
 }
 
-pub(crate) fn render_signed_in_server_card(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    summary: &SyncStatusSummary,
-    t: &Tokens,
-) -> bool {
-    let mut test_on_enter = false;
-    let probe = app.view.account.probe.clone();
-    let preferred_url = app.session.preferred_server_url().to_string();
-    let url_matches_saved = urls_match(&app.view.account.server_url, &preferred_url);
-    let url_matches_active = urls_match(&app.view.account.server_url, &summary.server_url);
-    let synced_active = url_matches_active && summary.connection == SyncConnectionState::Synced;
-
-    let stack_server_pill = ui.available_width() < 240.0;
-    let show_status_pill = matches!(probe, ServerProbeState::Untested) && synced_active
-        || !matches!(probe, ServerProbeState::Untested);
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Server, t.accent_icon_fg());
-        ui.add(egui::Label::new(crate::theme::ui_heading("Sync Server", 15.5, t.text)).truncate());
-        if !stack_server_pill && show_status_pill {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if matches!(probe, ServerProbeState::Untested) && synced_active {
-                    draw_pill_badge(
-                        ui,
-                        PillStyle {
-                            fill: t.success_bg,
-                            border: t.success_border,
-                            fg: t.success_fg,
-                            icon: PillIcon::GreenCheck(t),
-                        },
-                        "Connected",
-                    );
-                } else {
-                    draw_probe_status_pill(ui, &probe, t);
-                }
-            });
-        }
-    });
-    if stack_server_pill && show_status_pill {
-        ui.add_space(4.0);
-        if matches!(probe, ServerProbeState::Untested) && synced_active {
-            draw_pill_badge(
-                ui,
-                PillStyle {
-                    fill: t.success_bg,
-                    border: t.success_border,
-                    fg: t.success_fg,
-                    icon: PillIcon::GreenCheck(t),
-                },
-                "Connected",
-            );
-        } else {
-            draw_probe_status_pill(ui, &probe, t);
-        }
-    }
-    ui.add(
-        egui::Label::new(crate::theme::ui_subtitle(
-            "Self-hosted server for syncing notebooks.",
-            t.text_muted,
-        ))
-        .wrap(),
-    );
-    if !url_matches_active {
-        ui.add_space(3.0);
-        let active_note = format!("Active account: {}", summary.server_url);
-        ui.add(egui::Label::new(crate::theme::ui_caption(&active_note, t.text_muted)).truncate())
-            .on_hover_text(&summary.server_url);
-    }
-    ui.add_space(8.0);
-
-    let (border_override, trailing) = match &probe {
-        ServerProbeState::Connected { compatibility, .. } => {
-            connected_probe_input_style(compatibility, t)
-        }
-        ServerProbeState::Failed { message, .. } => failed_probe_input_style(message, t),
-        ServerProbeState::Checking { .. } => (
-            None,
-            InputTrailing::Icon(Icon::Sync, t.accent_icon_fg(), "Checking connection..."),
-        ),
-        ServerProbeState::Untested => (None, InputTrailing::None),
-    };
-
-    let testing = app.view.account.is_testing();
-    let gap = 6.0_f32;
-    let avail_w = ui.available_width();
-    let test_lbl = if testing { "Testing..." } else { "Test" };
-    let can_apply = !app.view.account.server_url.trim().is_empty() && !url_matches_saved;
-    let mut clicked_test = false;
-    let mut clicked_save = false;
-
-    if avail_w < 345.0 {
-        let url_resp = draw_text_input(
-            ui,
-            InputFieldSpec {
-                id_salt: "acct_server_url_signed_in",
-                width: avail_w,
-                hint: "http://127.0.0.1:8787",
-                border_color: border_override,
-                trailing,
-            },
-            &mut app.view.account.server_url,
-            t,
-        );
-        if url_resp.changed {
-            app.view.account.invalidate_probe_if_url_changed();
-            app.view.account.error_message = None;
-        }
-        if url_resp.enter_pressed {
-            test_on_enter = true;
-        }
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(gap, 6.0);
-            if secondary_action_button(ui, test_lbl, !testing, t)
-                .on_hover_text("Test server connection (Enter)")
-                .clicked()
-            {
-                clicked_test = true;
-            }
-            if secondary_action_button(ui, "Save Default", can_apply, t)
-                .on_hover_text("Save this default server address for new logins")
-                .clicked()
-            {
-                clicked_save = true;
-            }
-        });
-    } else {
-        let test_w = estimate_action_button_width(ui, test_lbl) + 8.0;
-        let apply_w = estimate_action_button_width(ui, "Save Default") + 8.0;
-        let input_w = (avail_w - test_w - apply_w - gap * 2.0).max(120.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            let url_resp = draw_text_input(
-                ui,
-                InputFieldSpec {
-                    id_salt: "acct_server_url_signed_in",
-                    width: input_w,
-                    hint: "http://127.0.0.1:8787",
-                    border_color: border_override,
-                    trailing,
-                },
-                &mut app.view.account.server_url,
-                t,
-            );
-            if url_resp.changed {
-                app.view.account.invalidate_probe_if_url_changed();
-                app.view.account.error_message = None;
-            }
-            if url_resp.enter_pressed {
-                test_on_enter = true;
-            }
-
-            if secondary_action_button(ui, test_lbl, !testing, t)
-                .on_hover_text("Test server connection (Enter)")
-                .clicked()
-            {
-                clicked_test = true;
-            }
-            if secondary_action_button(ui, "Save Default", can_apply, t)
-                .on_hover_text("Save this default server address for new logins")
-                .clicked()
-            {
-                clicked_save = true;
-            }
-        });
-    }
-    if clicked_test {
-        trigger_test_connection(app, ui.ctx());
-    }
-    if clicked_save {
-        match app
-            .session
-            .set_server_url_preference(&app.view.account.server_url)
-        {
-            Ok(norm) => {
-                app.view.account.server_url = norm.clone();
-                app.view.account.invalidate_probe_if_url_changed();
-                app.view.account.error_message = None;
-                app.view.account.status_message = Some(format!("Server URL updated to {norm}."));
-                app.flush_web_storage(true);
-            }
-            Err(err) => {
-                app.view.account.status_message = None;
-                app.view.account.error_message = Some(err);
-            }
-        }
-    }
-
-    if !matches!(probe, ServerProbeState::Untested) {
-        ui.add_space(7.0);
-        render_probe_feedback_row(app, ui, &probe, false, true, summary.last_sync_at_ms, t);
-    }
-    draw_server_download_link_row(app, ui, t);
-
-    test_on_enter
-}
-
-fn render_signed_in_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    let mut should_close = false;
-    let in_flight = app.session.is_sync_in_flight();
-    let sync_lbl = if in_flight { "Syncing..." } else { "Sync Now" };
-    let can_sync = !in_flight && app.session.is_viewing_cloud();
-    if ui.available_width() < 350.0 {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-            if danger_action_button(ui, "Sign Out", true, t).clicked() {
-                complete_sign_out(app, ui.ctx());
-            }
-            if secondary_action_button(ui, "Switch Account", true, t).clicked() {
-                crate::modal::open(app, crate::modal::ActiveModal::SelectLocalAccount);
-            }
-        });
-        ui.add_space(6.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if primary_action_button(ui, sync_lbl, can_sync, t).clicked() {
-                app.view.account.error_message = None;
-                app.view.account.status_message = None;
-                trigger_manual_sync(app, ui.ctx());
-            }
-            if secondary_action_button(ui, "Close", true, t).clicked() {
-                should_close = true;
-            }
-        });
-    } else {
-        ui.horizontal(|ui| {
-            if danger_action_button(ui, "Sign Out", true, t).clicked() {
-                complete_sign_out(app, ui.ctx());
-            }
-            if secondary_action_button(ui, "Switch Account", true, t).clicked() {
-                crate::modal::open(app, crate::modal::ActiveModal::SelectLocalAccount);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if primary_action_button(ui, sync_lbl, can_sync, t).clicked() {
-                    app.view.account.error_message = None;
-                    app.view.account.status_message = None;
-                    trigger_manual_sync(app, ui.ctx());
-                }
-                if secondary_action_button(ui, "Close", true, t).clicked() {
-                    should_close = true;
-                }
-            });
-        });
-    }
-    should_close
-}
-
 fn draw_auth_mode_tabs(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let options = [
         SwitchOption::new(
@@ -6196,42 +4470,6 @@ fn draw_auth_mode_tabs(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             app.view.account.tab = tab;
             app.view.account.error_message = None;
             app.view.account.status_message = None;
-        }
-    }
-}
-
-pub(crate) fn trigger_test_connection(app: &mut PaperCraftApp, ctx: &egui::Context) {
-    let raw_url = app.view.account.server_url.trim().to_string();
-    match normalize_server_url(&raw_url) {
-        Ok(norm) => {
-            app.view.account.server_url = norm.clone();
-            let _ = app.session.set_server_url_preference(&norm);
-            app.flush_web_storage(true);
-            app.view.account.error_message = None;
-            let checking = ServerProbeState::Checking {
-                server_url: norm.clone(),
-            };
-            app.view
-                .account
-                .server_probes
-                .insert(norm.clone(), checking.clone());
-            app.view.account.probe = checking;
-            if !crate::sync_worker::dispatch_command(
-                app,
-                Some(ctx),
-                SyncWorkerCommand::TestConnection {
-                    server_url: norm.clone(),
-                },
-            ) {
-                app.view
-                    .account
-                    .mark_server_offline(&norm, "Background network worker is unavailable.");
-            }
-        }
-        Err(err) => {
-            app.view
-                .account
-                .mark_server_offline(&raw_url, &err.to_string());
         }
     }
 }
@@ -6359,13 +4597,11 @@ pub(crate) fn render_unsynced_switch_confirmation(
 }
 
 fn ensure_server_configured_url(app: &PaperCraftApp) -> Result<String, String> {
-    if !app.session.is_server_configured() {
-        return Err(
-            "No sync server configured yet. Configure your server URL in Profile → Sync first."
-                .to_string(),
-        );
+    let raw = app.view.account.server_url.trim();
+    if raw.is_empty() {
+        return Err("Enter your sync server URL.".to_string());
     }
-    normalize_server_url(&app.view.account.server_url).map_err(|e| e.to_string())
+    normalize_server_url(raw).map_err(|e| e.to_string())
 }
 
 fn validate_and_build_auth_form_command(
@@ -6400,6 +4636,9 @@ fn validate_and_build_auth_form_command(
                 return Err("Registration is closed on this server.".to_string());
             }
             validate_password(&app.view.account.password).map_err(|e| e.to_string())?;
+            if app.view.account.confirm_password != app.view.account.password {
+                return Err("Passwords do not match.".to_string());
+            }
             let (email, _) =
                 normalize_email(&app.view.account.email_or_username).map_err(|e| e.to_string())?;
             let username = if app.view.account.signup_username.trim().is_empty() {
@@ -6468,6 +4707,10 @@ fn dispatch_auth_form_now(app: &mut PaperCraftApp, ctx: &egui::Context) {
             app.view.account.error_message = Some(msg.to_string());
             return;
         }
+        if app.view.account.confirm_password != app.view.account.password {
+            app.view.account.error_message = Some("Passwords do not match.".to_string());
+            return;
+        }
         let (email, _) = match normalize_email(&app.view.account.email_or_username) {
             Ok(p) => p,
             Err(msg) => {
@@ -6488,6 +4731,9 @@ fn dispatch_auth_form_now(app: &mut PaperCraftApp, ctx: &egui::Context) {
         };
         let disp_raw = app.view.account.display_name.trim().to_string();
         let display_name = (!disp_raw.is_empty()).then_some(disp_raw);
+        app.view.account.server_url = url.clone();
+        let _ = app.session.set_server_url_preference(&url);
+        app.flush_web_storage(true);
         let action = crate::e2ee_modal::PendingEncryptionChoiceAction::Register {
             server_url: url,
             email,
@@ -6806,6 +5052,23 @@ enum InputTrailing {
     Icon(Icon, Color32, &'static str),
 }
 
+enum OwnedInputTrailing {
+    None,
+    GreenCheck(String),
+    Checking(&'static str),
+    Icon(Icon, Color32, String),
+}
+
+impl From<InputTrailing> for OwnedInputTrailing {
+    fn from(value: InputTrailing) -> Self {
+        match value {
+            InputTrailing::None => Self::None,
+            InputTrailing::GreenCheck(tip) => Self::GreenCheck(tip.to_string()),
+            InputTrailing::Icon(icon, color, tip) => Self::Icon(icon, color, tip.to_string()),
+        }
+    }
+}
+
 struct InputFieldSpec<'a> {
     id_salt: &'a str,
     width: f32,
@@ -6817,29 +5080,35 @@ struct InputFieldSpec<'a> {
 struct InputBoxOutcome {
     changed: bool,
     enter_pressed: bool,
+    lost_focus: bool,
 }
 
 fn account_input_id(ui: &egui::Ui, id_salt: &str) -> egui::Id {
     egui::Id::unique(("papercraft_account_input", ui.layer_id().id, id_salt))
 }
 
-fn draw_input_shell(
+fn draw_input_shell_sized(
     ui: &mut egui::Ui,
     id_salt: &str,
     width: f32,
+    height: f32,
     border_override: Option<Color32>,
+    outlined_at_rest: bool,
     t: &Tokens,
 ) -> (Rect, egui::Id) {
     let input_width = width.max(0.0).min(ui.available_width().max(0.0));
-    let (box_rect, _) =
-        ui.allocate_exact_size(Vec2::new(input_width, INPUT_HEIGHT), Sense::hover());
+    let (box_rect, _) = ui.allocate_exact_size(Vec2::new(input_width, height), Sense::hover());
     let edit_id = account_input_id(ui, id_salt);
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let is_hovered = !has_focus && ui.is_enabled() && ui.rect_contains_pointer(box_rect);
     let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);
     let hover_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("hover_t"), is_hovered);
-    let rest_fill = t.segmented_track_bg();
-    let hover_fill = crate::motion::lerp_color(rest_fill, t.accent_soft, 0.30);
+    let rest_fill = if outlined_at_rest {
+        t.field_bg
+    } else {
+        t.segmented_track_bg()
+    };
+    let hover_fill = crate::motion::lerp_color(rest_fill, t.accent_soft, 0.24);
     let fill = crate::motion::lerp_color(rest_fill, hover_fill, hover_t);
     let stroke = if let Some(semantic) = border_override {
         Stroke::new(
@@ -6847,7 +5116,21 @@ fn draw_input_shell(
             crate::motion::lerp_color(semantic, t.accent, focus_t),
         )
     } else if focus_t > 0.01 {
-        Stroke::new(1.5, t.accent.gamma_multiply(focus_t))
+        let base_border = if outlined_at_rest {
+            t.control_border()
+        } else {
+            Color32::TRANSPARENT
+        };
+        Stroke::new(
+            crate::motion::lerp_f32(1.0, 1.5, focus_t),
+            crate::motion::lerp_color(base_border, t.accent, focus_t),
+        )
+    } else if outlined_at_rest {
+        let hover_border = crate::motion::lerp_color(t.control_border(), t.text_muted, 0.30);
+        Stroke::new(
+            1.0,
+            crate::motion::lerp_color(t.control_border(), hover_border, hover_t),
+        )
     } else {
         Stroke::NONE
     };
@@ -6870,15 +5153,19 @@ struct ManualInputOutcome {
     paste_blocked: bool,
 }
 
-fn paint_input_trailing(ui: &mut egui::Ui, trailing: InputTrailing, t: &Tokens) {
+fn paint_input_trailing_owned(ui: &mut egui::Ui, trailing: OwnedInputTrailing, t: &Tokens) {
     match trailing {
-        InputTrailing::None => {}
-        InputTrailing::GreenCheck(tip) => {
+        OwnedInputTrailing::None => {}
+        OwnedInputTrailing::GreenCheck(tip) => {
             let (ir, icon_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             paint_green_check_badge(ui.painter(), ir, t);
             let _ = icon_resp.on_hover_text(tip);
         }
-        InputTrailing::Icon(icon, color, tip) => {
+        OwnedInputTrailing::Checking(tip) => {
+            let resp = ui.add(egui::Spinner::new().size(14.0).color(t.accent_icon_fg()));
+            let _ = resp.on_hover_text(tip);
+        }
+        OwnedInputTrailing::Icon(icon, color, tip) => {
             let (ir, icon_resp) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
             paint_icon(ui.painter(), ir, icon, color);
             let _ = icon_resp.on_hover_text(tip);
@@ -6964,23 +5251,40 @@ fn suppress_clipboard_events(ui: &egui::Ui, edit_id: egui::Id, box_rect: Rect) -
     paste_blocked
 }
 
-fn draw_text_input_inner(
+#[allow(clippy::too_many_arguments)]
+fn draw_text_input_owned(
     ui: &mut egui::Ui,
-    spec: InputFieldSpec<'_>,
+    id_salt: &str,
+    width: f32,
+    height: f32,
+    hint: &str,
+    leading_icon: Option<Icon>,
+    border_override: Option<Color32>,
+    outlined_at_rest: bool,
+    trailing: OwnedInputTrailing,
     value: &mut String,
     allow_clipboard: bool,
     t: &Tokens,
 ) -> ManualInputOutcome {
-    let (box_rect, edit_id) = draw_input_shell(ui, spec.id_salt, spec.width, spec.border_color, t);
+    let (box_rect, edit_id) = draw_input_shell_sized(
+        ui,
+        id_salt,
+        width,
+        height,
+        border_override,
+        outlined_at_rest,
+        t,
+    );
     let paste_blocked = if allow_clipboard {
         false
     } else {
         suppress_clipboard_events(ui, edit_id, box_rect)
     };
-    let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
-    let has_trailing = !matches!(spec.trailing, InputTrailing::None);
+    let inner_rect = box_rect.shrink2(Vec2::new(11.0, 2.0));
+    let leading_w = if leading_icon.is_some() { 22.0 } else { 0.0 };
+    let has_trailing = !matches!(trailing, OwnedInputTrailing::None);
     let trailing_w = if has_trailing { 22.0 } else { 0.0 };
-    let text_w = (inner_rect.width() - trailing_w).max(40.0);
+    let text_w = (inner_rect.width() - leading_w - trailing_w).max(40.0);
 
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -6989,6 +5293,17 @@ fn draw_text_input_inner(
     );
     child.spacing_mut().item_spacing.x = 6.0;
     child.set_width(inner_rect.width());
+
+    if let Some(icon) = leading_icon {
+        let has_focus = child.ctx().memory(|m| m.has_focus(edit_id));
+        let icon_color = if has_focus {
+            t.accent_icon_fg()
+        } else {
+            t.icon_fg_muted
+        };
+        let (ir, _) = child.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        paint_icon(child.painter(), ir, icon, icon_color);
+    }
 
     let resp = child.add_sized(
         Vec2::new(text_w, inner_rect.height()),
@@ -6999,20 +5314,74 @@ fn draw_text_input_inner(
             .margin(egui::Margin::ZERO)
             .align(egui::Align2::LEFT_CENTER)
             .frame(egui::Frame::NONE)
-            .hint_text(spec.hint),
+            .hint_text(hint),
     );
     crate::record_text_edit_snapshot(child.ctx(), &resp, value, false, false);
-    let enter_pressed = resp.lost_focus() && child.input(|i| i.key_pressed(egui::Key::Enter));
-    paint_input_trailing(&mut child, spec.trailing, t);
+    let lost_focus = resp.lost_focus();
+    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
+    paint_input_trailing_owned(&mut child, trailing, t);
 
     ManualInputOutcome {
         edit_id,
         outcome: InputBoxOutcome {
             changed: resp.changed(),
             enter_pressed,
+            lost_focus,
         },
         paste_blocked,
     }
+}
+
+fn draw_text_input_inner(
+    ui: &mut egui::Ui,
+    spec: InputFieldSpec<'_>,
+    value: &mut String,
+    allow_clipboard: bool,
+    t: &Tokens,
+) -> ManualInputOutcome {
+    draw_text_input_owned(
+        ui,
+        spec.id_salt,
+        spec.width,
+        INPUT_HEIGHT,
+        spec.hint,
+        None,
+        spec.border_color,
+        false,
+        spec.trailing.into(),
+        value,
+        allow_clipboard,
+        t,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_modal_text_input(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    hint: &str,
+    leading_icon: Option<Icon>,
+    border_override: Option<Color32>,
+    trailing: InputTrailing,
+    value: &mut String,
+    t: &Tokens,
+) -> InputBoxOutcome {
+    draw_text_input_owned(
+        ui,
+        id_salt,
+        width,
+        MODAL_INPUT_HEIGHT,
+        hint,
+        leading_icon,
+        border_override,
+        true,
+        trailing.into(),
+        value,
+        true,
+        t,
+    )
+    .outcome
 }
 
 fn draw_text_input(
@@ -7033,26 +5402,52 @@ fn draw_manual_confirm_input(
     draw_text_input_inner(ui, spec, value, false, t)
 }
 
-fn draw_password_input(
+#[allow(clippy::too_many_arguments)]
+fn draw_password_input_styled(
     ui: &mut egui::Ui,
     id_salt: &str,
     width: f32,
+    height: f32,
+    hint: &str,
+    leading_icon: Option<Icon>,
+    border_override: Option<Color32>,
+    outlined_at_rest: bool,
     password: &mut String,
     show_password: &mut bool,
     t: &Tokens,
 ) -> InputBoxOutcome {
-    let (box_rect, edit_id) = draw_input_shell(ui, id_salt, width, None, t);
-    let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+    let (box_rect, edit_id) = draw_input_shell_sized(
+        ui,
+        id_salt,
+        width,
+        height,
+        border_override,
+        outlined_at_rest,
+        t,
+    );
+    let inner_rect = box_rect.shrink2(Vec2::new(11.0, 2.0));
+    let leading_w = if leading_icon.is_some() { 22.0 } else { 0.0 };
     let toggle_w = 24.0_f32;
-    let text_w = (inner_rect.width() - toggle_w - 4.0).max(40.0);
+    let text_w = (inner_rect.width() - leading_w - toggle_w - 4.0).max(40.0);
 
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child.spacing_mut().item_spacing.x = 4.0;
+    child.spacing_mut().item_spacing.x = 5.0;
     child.set_width(inner_rect.width());
+
+    if let Some(icon) = leading_icon {
+        let has_focus = child.ctx().memory(|m| m.has_focus(edit_id));
+        let icon_color = if has_focus {
+            t.accent_icon_fg()
+        } else {
+            t.icon_fg_muted
+        };
+        let (ir, _) = child.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        paint_icon(child.painter(), ir, icon, icon_color);
+    }
 
     let resp = child.add_sized(
         Vec2::new(text_w, inner_rect.height()),
@@ -7064,10 +5459,11 @@ fn draw_password_input(
             .margin(egui::Margin::ZERO)
             .align(egui::Align2::LEFT_CENTER)
             .frame(egui::Frame::NONE)
-            .hint_text("Minimum 8 characters"),
+            .hint_text(hint),
     );
     crate::record_text_edit_snapshot(child.ctx(), &resp, password, false, true);
-    let enter_pressed = resp.lost_focus() && child.input(|i| i.key_pressed(egui::Key::Enter));
+    let lost_focus = resp.lost_focus();
+    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
 
     let (btn_rect, btn_resp) = child.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     if child.is_rect_visible(btn_rect) {
@@ -7101,7 +5497,263 @@ fn draw_password_input(
     InputBoxOutcome {
         changed: resp.changed(),
         enter_pressed,
+        lost_focus,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_modal_password_input(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    hint: &str,
+    leading_icon: Option<Icon>,
+    password: &mut String,
+    show_password: &mut bool,
+    t: &Tokens,
+) -> InputBoxOutcome {
+    draw_password_input_styled(
+        ui,
+        id_salt,
+        width,
+        MODAL_INPUT_HEIGHT,
+        hint,
+        leading_icon,
+        None,
+        true,
+        password,
+        show_password,
+        t,
+    )
+}
+
+fn draw_password_input(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    password: &mut String,
+    show_password: &mut bool,
+    t: &Tokens,
+) -> InputBoxOutcome {
+    draw_password_input_styled(
+        ui,
+        id_salt,
+        width,
+        INPUT_HEIGHT,
+        "Minimum 8 characters",
+        None,
+        None,
+        false,
+        password,
+        show_password,
+        t,
+    )
+}
+
+fn step_auto_server_url_probe(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    changed: bool,
+    lost_focus: bool,
+) {
+    let now_s = ctx.input(|i| i.time);
+    let trimmed = app.view.account.server_url.trim().to_string();
+
+    if changed {
+        app.view.account.invalidate_probe_if_url_changed();
+        app.view.account.error_message = None;
+        if trimmed.is_empty() {
+            app.view.account.clear_url_probe_debounce();
+            app.view.account.probe = ServerProbeState::Untested;
+            return;
+        }
+        let deadline_s = if now_s.is_finite() {
+            now_s + SERVER_URL_PROBE_DEBOUNCE_S
+        } else {
+            0.0
+        };
+        app.view.account.url_probe_debounce_url = Some(trimmed);
+        app.view.account.url_probe_debounce_deadline_s = Some(deadline_s);
+        ctx.request_repaint_after(std::time::Duration::from_millis(470));
+        return;
+    }
+
+    if lost_focus && app.view.account.url_probe_debounce_url.is_some() {
+        app.view.account.url_probe_debounce_deadline_s = Some(now_s);
+    }
+
+    let (Some(pending_url), Some(deadline_s)) = (
+        app.view.account.url_probe_debounce_url.clone(),
+        app.view.account.url_probe_debounce_deadline_s,
+    ) else {
+        return;
+    };
+
+    if now_s.is_finite() && deadline_s.is_finite() && now_s < deadline_s {
+        let remaining_ms = ((deadline_s - now_s) * 1000.0).ceil().clamp(16.0, 500.0) as u64;
+        ctx.request_repaint_after(std::time::Duration::from_millis(remaining_ms));
+        return;
+    }
+
+    app.view.account.url_probe_debounce_url = None;
+    app.view.account.url_probe_debounce_deadline_s = None;
+    if pending_url != trimmed || trimmed.is_empty() {
+        return;
+    }
+
+    match normalize_server_url(&trimmed) {
+        Ok(norm) => {
+            let already_active = matches!(
+                app.view.account.probe_for(&norm),
+                ServerProbeState::Connected { .. } | ServerProbeState::Checking { .. }
+            );
+            if app.view.account.url_probe_last_auto_url.as_deref() == Some(norm.as_str())
+                && already_active
+            {
+                return;
+            }
+            app.view.account.url_probe_last_auto_url = Some(norm.clone());
+            let checking = ServerProbeState::Checking {
+                server_url: norm.clone(),
+            };
+            app.view
+                .account
+                .server_probes
+                .insert(norm.clone(), checking.clone());
+            if urls_match(&app.view.account.server_url, &norm) {
+                app.view.account.probe = checking;
+            }
+            if !crate::sync_worker::dispatch_command(
+                app,
+                Some(ctx),
+                SyncWorkerCommand::TestConnection {
+                    server_url: norm.clone(),
+                },
+            ) {
+                app.view
+                    .account
+                    .mark_server_offline(&norm, "Background network worker is unavailable.");
+            }
+        }
+        Err(err) => {
+            app.view.account.url_probe_last_auto_url = None;
+            app.view.account.probe = ServerProbeState::Failed {
+                server_url: trimmed,
+                message: err.to_string(),
+            };
+        }
+    }
+}
+
+fn auto_probe_visual_state(
+    app: &PaperCraftApp,
+    allow_closed_reg_warning: bool,
+    t: &Tokens,
+) -> (Option<Color32>, OwnedInputTrailing) {
+    let trimmed = app.view.account.server_url.trim();
+    if trimmed.is_empty() {
+        return (None, OwnedInputTrailing::None);
+    }
+    if app.view.account.url_probe_debounce_url.is_some() {
+        return (
+            None,
+            OwnedInputTrailing::Checking("Verifying sync server..."),
+        );
+    }
+    let probe = app.view.account.probe_for(trimmed);
+    match &probe {
+        ServerProbeState::Checking { .. } => (
+            None,
+            OwnedInputTrailing::Checking("Verifying sync server..."),
+        ),
+        ServerProbeState::Connected {
+            version,
+            registration_open,
+            compatibility,
+            ..
+        } => {
+            if compatibility.is_blocked() {
+                let tip = compatibility
+                    .user_message()
+                    .unwrap_or_else(|| "Server version or protocol is incompatible.".to_string());
+                (
+                    Some(t.danger_border),
+                    OwnedInputTrailing::Icon(Icon::AlertCircle, t.danger_fg, tip),
+                )
+            } else if compatibility.is_warning() {
+                let tip = compatibility
+                    .user_message()
+                    .unwrap_or_else(|| "Server update recommended.".to_string());
+                (
+                    Some(t.warning_fg),
+                    OwnedInputTrailing::Icon(Icon::AlertCircle, t.warning_fg, tip),
+                )
+            } else if allow_closed_reg_warning && !registration_open {
+                (
+                    Some(t.warning_fg),
+                    OwnedInputTrailing::Icon(
+                        Icon::AlertCircle,
+                        t.warning_fg,
+                        "Connected, but registration is closed on this server.".to_string(),
+                    ),
+                )
+            } else {
+                let ver_label = if version.trim().is_empty() {
+                    "Connected".to_string()
+                } else {
+                    format!("Connected · Paper Craft Sync v{version}")
+                };
+                let reg_note = if *registration_open {
+                    "Registration open"
+                } else {
+                    "Registration closed"
+                };
+                (
+                    None,
+                    OwnedInputTrailing::GreenCheck(format!("{ver_label} ({reg_note})")),
+                )
+            }
+        }
+        ServerProbeState::Failed { message, .. } => {
+            let (border, trailing) = failed_probe_input_style(message, t);
+            let owned = match trailing {
+                InputTrailing::Icon(icon, color, _) => {
+                    OwnedInputTrailing::Icon(icon, color, message.clone())
+                }
+                other => other.into(),
+            };
+            (border, owned)
+        }
+        ServerProbeState::Untested => (None, OwnedInputTrailing::None),
+    }
+}
+
+fn render_auto_verified_server_url_field(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    allow_closed_reg_warning: bool,
+    t: &Tokens,
+) -> InputBoxOutcome {
+    let (border_override, trailing) = auto_probe_visual_state(app, allow_closed_reg_warning, t);
+    let outcome = draw_text_input_owned(
+        ui,
+        id_salt,
+        width,
+        MODAL_INPUT_HEIGHT,
+        "https://sync.yourdomain.com",
+        Some(Icon::Globe),
+        border_override,
+        true,
+        trailing,
+        &mut app.view.account.server_url,
+        true,
+        t,
+    )
+    .outcome;
+    step_auto_server_url_probe(app, ui.ctx(), outcome.changed, outcome.lost_focus);
+    outcome
 }
 
 pub(crate) fn fixed_secondary_button(
@@ -7261,14 +5913,6 @@ pub(crate) fn draw_hairline(ui: &mut egui::Ui, t: &Tokens) {
     );
 }
 
-fn draw_metric_cell(ui: &mut egui::Ui, label: &str, value: &str, t: &Tokens) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(egui::RichText::new(label).size(11.0).color(t.text_muted));
-        ui.label(egui::RichText::new(value).size(13.0).color(t.text));
-    });
-}
-
 pub(crate) fn render_auth_banners(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let active_key = if let Some(ref err) = app.view.account.error_message {
         format!("err:{err}")
@@ -7357,7 +6001,6 @@ pub(crate) enum PillIcon<'a> {
     None,
     Vector(Icon),
     GreenCheck(&'a Tokens),
-    Dot,
 }
 
 pub(crate) struct PillStyle<'a> {
@@ -7385,10 +6028,6 @@ pub(crate) fn draw_pill_badge(ui: &mut egui::Ui, style: PillStyle<'_>, label: &s
                     PillIcon::GreenCheck(t) => {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         paint_green_check_badge(ui.painter(), ir, t);
-                    }
-                    PillIcon::Dot => {
-                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 3.5, style.fg);
                     }
                 }
                 ui.label(crate::theme::ui_label_strong(label, 11.5, style.fg));
@@ -7459,38 +6098,6 @@ pub(crate) const fn sync_status_colors(
             ),
         }
     }
-}
-
-pub(crate) fn draw_sync_connection_pill(ui: &mut egui::Ui, state: SyncConnectionState, t: &Tokens) {
-    let (label, fg) = status_badge_style(state, t);
-    let (_, fill, border) = sync_status_colors(state, t.is_dark);
-    let style = match state {
-        SyncConnectionState::Synced => PillStyle {
-            fill,
-            border,
-            fg,
-            icon: PillIcon::GreenCheck(t),
-        },
-        SyncConnectionState::Syncing => PillStyle {
-            fill,
-            border,
-            fg,
-            icon: PillIcon::Vector(Icon::Sync),
-        },
-        SyncConnectionState::Error => PillStyle {
-            fill,
-            border,
-            fg,
-            icon: PillIcon::Vector(Icon::AlertCircle),
-        },
-        SyncConnectionState::Offline | SyncConnectionState::SignedOut => PillStyle {
-            fill,
-            border,
-            fg,
-            icon: PillIcon::Dot,
-        },
-    };
-    draw_pill_badge(ui, style, label);
 }
 
 /// Paints a solid green circular status badge containing a crisp white checkmark.
@@ -7597,6 +6204,2086 @@ pub(crate) const fn notebook_status_sync_icon(status: EntitySyncStatus) -> Icon 
 
 pub(crate) fn urls_match(a: &str, b: &str) -> bool {
     papercraft_sync::server_urls_equivalent(a, b)
+}
+
+pub(crate) const UNIFIED_ACCOUNT_MODAL_WIDTH: f32 = 780.0;
+pub(crate) const UNIFIED_ACCOUNT_MODAL_HEIGHT: f32 = 592.0;
+const UNIFIED_LEFT_RAIL_W: f32 = 248.0;
+const UNIFIED_HEADER_H: f32 = 72.0;
+const UNIFIED_FOOTER_H: f32 = 60.0;
+const UNIFIED_CONTENT_PAD_X: f32 = 20.0;
+const UNIFIED_CONTENT_PAD_Y: f32 = 14.0;
+
+#[derive(Clone, Copy, Debug)]
+struct UnifiedRailOption<'a> {
+    icon: Icon,
+    title: &'a str,
+    subtitle: &'a str,
+    selected: bool,
+}
+
+struct UnifiedModalOutcome {
+    close_clicked: bool,
+    close_btn_rect: Rect,
+    body_rect: Rect,
+    footer_rect: Rect,
+}
+
+impl Default for UnifiedModalOutcome {
+    fn default() -> Self {
+        Self {
+            close_clicked: false,
+            close_btn_rect: Rect::NOTHING,
+            body_rect: Rect::NOTHING,
+            footer_rect: Rect::NOTHING,
+        }
+    }
+}
+
+/// Renders the unified fixed-dimension split-pane modal for Add Account (Sign In / Create / Local)
+/// and Edit Account (Profile / Security / Sync Server / Local Account / Sync to Server).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_unified_modal(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active: crate::modal::ActiveModal,
+    eased: f32,
+    backdrop_eased: f32,
+    interactive: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+) -> crate::modal::ModalMetrics {
+    use egui::emath::GuiRounding as _;
+
+    app.install_rich_fonts_if_needed(ui.ctx());
+    if std::mem::take(&mut app.view.account.profile_probe_pending) {
+        if app.session.is_server_configured() {
+            probe_all_known_servers(app, ui.ctx());
+        } else if !app.view.account.server_url.trim().is_empty() {
+            app.view.account.url_probe_debounce_url =
+                Some(app.view.account.server_url.trim().to_string());
+            app.view.account.url_probe_debounce_deadline_s = Some(ui.ctx().input(|i| i.time));
+        }
+    }
+
+    let ctx = ui.ctx().clone();
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let full_viewport = ctx.content_rect();
+    let viewport = crate::safe_viewport_rect(app, &ctx);
+
+    let narrow_vp = viewport.width() < 480.0;
+    let short_vp = viewport.height() < 460.0;
+    let h_gutter = if narrow_vp && viewport.width() < 440.0 {
+        16.0
+    } else {
+        32.0
+    };
+    let max_dialog_w = if viewport.width() >= 300.0 {
+        (viewport.width() - h_gutter).max(240.0)
+    } else {
+        viewport.width().max(120.0)
+    };
+    let dialog_width = UNIFIED_ACCOUNT_MODAL_WIDTH.min(max_dialog_w).floor_ui();
+
+    let outer_v_pad = if short_vp {
+        16.0
+    } else if viewport.height() < 640.0 {
+        28.0
+    } else {
+        60.0
+    };
+    let safe_vp_h = if viewport.height().is_finite() {
+        viewport.height().max(120.0)
+    } else {
+        480.0
+    };
+    let max_dialog_h = (safe_vp_h - outer_v_pad)
+        .max(120.0)
+        .min(safe_vp_h)
+        .floor_ui();
+    let dialog_height = UNIFIED_ACCOUNT_MODAL_HEIGHT.min(max_dialog_h).floor_ui();
+    let inner_w = (dialog_width - 2.0).max(160.0).floor_ui();
+    let inner_h = (dialog_height - 2.0).max(160.0).floor_ui();
+    let split_layout = dialog_width >= 640.0 && dialog_height >= 420.0;
+
+    let tag = active.id_tag();
+    let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
+    let modal_id = ui.make_persistent_id(("papercraft_modal_surface", tag));
+
+    let backdrop_resp = egui::Area::new(backdrop_id)
+        .order(egui::Order::Middle)
+        .fixed_pos(full_viewport.min)
+        .fade_in(false)
+        .interactable(interactive)
+        .show(&ctx, |ui| {
+            let (_rect, resp) = ui.allocate_exact_size(full_viewport.size(), Sense::click());
+            let backdrop_alpha = crate::motion::backdrop_max_alpha(t.is_dark);
+            ui.painter().rect_filled(
+                full_viewport,
+                0.0,
+                Color32::from_black_alpha(backdrop_alpha).gamma_multiply(backdrop_eased),
+            );
+            resp
+        })
+        .inner;
+
+    let modal_frame = crate::squircle::SquircleFrame::new()
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.surface_rim()))
+        .corner_radius(18)
+        .inner_margin(Margin::ZERO)
+        .shadow(t.modal_shadow());
+
+    let settle_offset = egui::vec2(
+        0.0,
+        ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
+    );
+    let safe_shift = viewport.center() - full_viewport.center();
+    let allow_close = crate::modal::is_modal_closable(app, active);
+
+    let mut outcome = UnifiedModalOutcome::default();
+    let modal_resp = egui::Area::new(modal_id)
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
+        .default_size(Vec2::new(dialog_width, dialog_height))
+        .constrain_to(viewport)
+        .fade_in(false)
+        .interactable(interactive)
+        .show(&ctx, |ui| {
+            ui.multiply_opacity(eased);
+            modal_frame.show(ui, |ui| {
+                ui.set_min_size(Vec2::new(inner_w, inner_h));
+                ui.set_max_size(Vec2::new(inner_w, inner_h));
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                outcome = if split_layout {
+                    draw_unified_split_layout(
+                        app,
+                        ui,
+                        active,
+                        inner_w,
+                        inner_h,
+                        allow_close,
+                        flow_opacity,
+                        flow_offset_x,
+                        &t,
+                    )
+                } else {
+                    draw_unified_compact_layout(
+                        app,
+                        ui,
+                        active,
+                        inner_w,
+                        inner_h,
+                        allow_close,
+                        flow_opacity,
+                        flow_offset_x,
+                        &t,
+                    )
+                };
+            });
+        });
+
+    let modal_rect = modal_resp.response.rect;
+    #[cfg(test)]
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(("papercraft_test_modal_rect", tag)),
+            modal_rect,
+        );
+    });
+
+    if interactive {
+        let pointer_in_modal = backdrop_resp
+            .interact_pointer_pos()
+            .is_some_and(|pos| modal_rect.contains(pos));
+        if crate::modal::allow_backdrop_dismiss(app, active)
+            && backdrop_resp.clicked()
+            && !pointer_in_modal
+        {
+            outcome.close_clicked = true;
+        }
+        if outcome.close_clicked {
+            crate::modal::close(app);
+        }
+    }
+
+    crate::modal::ModalMetrics {
+        modal_rect,
+        close_btn_rect: outcome.close_btn_rect,
+        body_rect: outcome.body_rect,
+        footer_rect: outcome.footer_rect,
+        inner_margin: if split_layout {
+            UNIFIED_CONTENT_PAD_X + 1.0
+        } else {
+            15.0
+        },
+    }
+}
+
+fn unified_rail_context(app: &PaperCraftApp) -> (String, String) {
+    match app.view.account.modal_mode {
+        AccountModalMode::Add => (
+            "Add Account".to_string(),
+            "Choose where your notebooks are stored and synced.".to_string(),
+        ),
+        AccountModalMode::Edit => {
+            if app.session.is_signed_in() {
+                let summary = app.session.sync_status_summary();
+                let name = summary
+                    .display_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or(summary.username.as_deref())
+                    .unwrap_or("Server Account")
+                    .to_string();
+                let sub = summary
+                    .username
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|u| format!("@{u}"))
+                    .or(summary.email)
+                    .unwrap_or_else(|| "Synced account".to_string());
+                (format!("Manage {name}"), sub)
+            } else {
+                let nick = app
+                    .session
+                    .active_local_profile()
+                    .map(|p| p.nickname.clone())
+                    .unwrap_or_else(|| "Local Account".to_string());
+                (
+                    format!("Manage {nick}"),
+                    "Offline account on this device.".to_string(),
+                )
+            }
+        }
+    }
+}
+
+fn unified_right_header(app: &PaperCraftApp) -> (&'static str, &'static str) {
+    match app.view.account.modal_mode {
+        AccountModalMode::Add => match app.view.account.add_account_mode {
+            AddAccountMode::Server => {
+                if app.view.account.password_reset.active {
+                    (
+                        "Reset Password",
+                        "Enter the recovery code from your server and set a new password.",
+                    )
+                } else {
+                    ("Sync Server", "Connect to your self-hosted sync server.")
+                }
+            }
+            AddAccountMode::Local => (
+                "Local Account",
+                "Offline workspace stored only on this device.",
+            ),
+        },
+        AccountModalMode::Edit => {
+            if app.session.is_signed_in() {
+                match app.view.account.edit_server_section {
+                    EditServerSection::Profile => (
+                        "Profile Details",
+                        "Update your name, @username, and sign-in email.",
+                    ),
+                    EditServerSection::Security => (
+                        "Security & Privacy",
+                        "Change your password and review account encryption.",
+                    ),
+                    EditServerSection::SyncServer => (
+                        "Sync Server",
+                        "Monitor connection status, server address, and session.",
+                    ),
+                }
+            } else {
+                match app.view.account.edit_local_section {
+                    EditLocalSection::LocalProfile => (
+                        "Local Account",
+                        "Rename this offline account or inspect its workspace.",
+                    ),
+                    EditLocalSection::SyncToServer => (
+                        "Sync to Server",
+                        "Upload local notebooks to a new server account.",
+                    ),
+                }
+            }
+        }
+    }
+}
+
+fn paint_selected_check_circle(painter: &egui::Painter, rect: Rect, t: &Tokens) {
+    let radius = rect.width().min(rect.height()) * 0.5;
+    painter.circle_filled(rect.center(), radius, t.accent);
+    paint_icon(
+        painter,
+        rect.shrink(radius * 0.34),
+        Icon::Check,
+        t.on_accent,
+    );
+}
+
+fn draw_rail_option_card(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    width: f32,
+    opt: UnifiedRailOption<'_>,
+    t: &Tokens,
+) -> egui::Response {
+    let id = ui.make_persistent_id(id_salt);
+    let card_h = 62.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(120.0), card_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let sel_t = crate::motion::hover_factor(ui.ctx(), id.with("sel"), opt.selected);
+        let hov_t =
+            crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() && !opt.selected);
+        let prs_t =
+            crate::motion::press_factor(ui.ctx(), id.with("prs"), resp.is_pointer_button_down_on());
+        let idle_fill = crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hov_t * 0.55);
+        let sel_fill = if t.is_dark {
+            crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.85)
+        } else {
+            crate::motion::lerp_color(t.field_bg, t.accent_soft, 0.55)
+        };
+        let fill = crate::motion::lerp_color(idle_fill, sel_fill, sel_t);
+        let idle_border =
+            crate::motion::lerp_color(t.surface_rim(), t.control_border(), hov_t * 0.85);
+        let border = crate::motion::lerp_color(idle_border, t.accent, sel_t);
+        let stroke_w = crate::motion::lerp_f32(1.0, 1.35, sel_t);
+        let paint_rect = rect.shrink(0.5 * prs_t);
+
+        crate::squircle::paint_squircle_surface(
+            ui.painter(),
+            paint_rect,
+            crate::squircle::SquircleSurface {
+                fill,
+                stroke: Stroke::new(stroke_w, border),
+                corner_radius: 12,
+                shadow: (sel_t > 0.05).then(|| t.button_shadow(sel_t * 0.6)),
+            },
+        );
+        if resp.has_focus() {
+            crate::squircle::paint_squircle_stroke(
+                ui.painter(),
+                paint_rect.expand(1.5),
+                13.0,
+                Stroke::new(2.0, t.focus_ring_color()),
+            );
+        }
+
+        let icon_tile_sz = 34.0_f32;
+        let icon_tile = Rect::from_min_size(
+            egui::pos2(
+                paint_rect.left() + 12.0,
+                paint_rect.center().y - icon_tile_sz * 0.5,
+            ),
+            Vec2::splat(icon_tile_sz),
+        );
+        let tile_bg = crate::motion::lerp_color(t.segmented_track_bg(), t.accent_soft, sel_t);
+        let tile_fg = crate::motion::lerp_color(t.icon_fg_muted, t.accent_icon_fg(), sel_t);
+        crate::squircle::paint_squircle_surface(
+            ui.painter(),
+            icon_tile,
+            crate::squircle::SquircleSurface {
+                fill: tile_bg,
+                stroke: Stroke::NONE,
+                corner_radius: 9,
+                shadow: None,
+            },
+        );
+        paint_icon(ui.painter(), icon_tile.shrink(8.0), opt.icon, tile_fg);
+
+        let check_reserve = if opt.selected { 28.0 } else { 10.0 };
+        let text_left = icon_tile.right() + 10.0;
+        let text_max_w = (paint_rect.right() - text_left - check_reserve).max(40.0);
+        let title_galley = ui.painter().layout(
+            opt.title.to_string(),
+            crate::theme::ui_bold_font(13.0),
+            t.text,
+            text_max_w,
+        );
+        let sub_galley = ui.painter().layout(
+            opt.subtitle.to_string(),
+            crate::theme::ui_regular_font(11.0),
+            t.text_muted,
+            text_max_w,
+        );
+        let title_h = title_galley.size().y;
+        let total_text_h = title_h + 2.0 + sub_galley.size().y;
+        let text_top =
+            egui::emath::GuiRounding::round_ui(paint_rect.center().y - total_text_h * 0.5);
+        ui.painter()
+            .galley(egui::pos2(text_left, text_top), title_galley, t.text);
+        let sub_y = egui::emath::GuiRounding::round_ui(text_top + title_h + 2.0);
+        ui.painter()
+            .galley(egui::pos2(text_left, sub_y), sub_galley, t.text_muted);
+
+        if opt.selected {
+            let check_rect = Rect::from_center_size(
+                egui::pos2(paint_rect.right() - 18.0, paint_rect.center().y),
+                Vec2::splat(19.0),
+            );
+            paint_selected_check_circle(ui.painter(), check_rect, t);
+        }
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::RadioButton, true, opt.title));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn draw_unified_left_rail(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    rail_w: f32,
+    rail_h: f32,
+    t: &Tokens,
+) {
+    let pad_x = 18.0_f32;
+    let pad_y = 20.0_f32;
+    let content_w = (rail_w - pad_x * 2.0).max(120.0);
+    let inner_rect = Rect::from_min_size(
+        ui.max_rect().min + Vec2::new(pad_x, pad_y),
+        Vec2::new(content_w, (rail_h - pad_y * 2.0).max(100.0)),
+    );
+    let mut rail_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    rail_ui.set_width(content_w);
+    rail_ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+    // Brand Identity (PaperCraft logo badge + contrast-safe wordmark)
+    rail_ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+        crate::home::paint_brand_logo_badge(ui.painter(), ui.ctx(), badge_rect, t);
+        ui.add(
+            egui::Label::new(crate::theme::brand_wordmark_on_surface_job(
+                15.5, t.panel_bg, t,
+            ))
+            .selectable(false),
+        );
+    });
+
+    rail_ui.add_space(18.0);
+    let (ctx_title, ctx_sub) = unified_rail_context(app);
+    rail_ui.add(
+        egui::Label::new(crate::theme::ui_heading(&ctx_title, 15.5, t.text))
+            .truncate()
+            .selectable(false),
+    );
+    rail_ui.add_space(3.0);
+    rail_ui.add(
+        egui::Label::new(crate::theme::ui_label(&ctx_sub, 12.0, t.text_muted))
+            .wrap()
+            .selectable(false),
+    );
+
+    rail_ui.add_space(18.0);
+    let busy = app.view.account.auth_busy
+        || app.view.account.password_reset.busy
+        || app.view.account.convert_busy;
+    rail_ui.add_enabled_ui(!busy, |ui| match app.view.account.modal_mode {
+        AccountModalMode::Add => {
+            if draw_rail_option_card(
+                ui,
+                "unified_rail_add_server",
+                content_w,
+                UnifiedRailOption {
+                    icon: Icon::Server,
+                    title: "Sync Server",
+                    subtitle: "Self-hosted sync server",
+                    selected: app.view.account.add_account_mode == AddAccountMode::Server,
+                },
+                t,
+            )
+            .clicked()
+                && app.view.account.add_account_mode != AddAccountMode::Server
+            {
+                app.view.account.add_account_mode = AddAccountMode::Server;
+                app.view.account.error_message = None;
+                app.view.account.status_message = None;
+                app.view.account.select_local_error = None;
+            }
+            ui.add_space(10.0);
+            if draw_rail_option_card(
+                ui,
+                "unified_rail_add_local",
+                content_w,
+                UnifiedRailOption {
+                    icon: Icon::FolderLaptop,
+                    title: "Local Account",
+                    subtitle: "Offline only on this device",
+                    selected: app.view.account.add_account_mode == AddAccountMode::Local,
+                },
+                t,
+            )
+            .clicked()
+                && app.view.account.add_account_mode != AddAccountMode::Local
+            {
+                app.view.account.add_account_mode = AddAccountMode::Local;
+                app.view.account.error_message = None;
+                app.view.account.status_message = None;
+                app.view.account.select_local_error = None;
+                app.view.account.select_local_focus_pending = true;
+            }
+        }
+        AccountModalMode::Edit => {
+            if app.session.is_signed_in() {
+                let items = [
+                    (
+                        EditServerSection::Profile,
+                        "unified_rail_edit_profile",
+                        Icon::Account,
+                        "Profile",
+                        "Name, @username & email",
+                    ),
+                    (
+                        EditServerSection::Security,
+                        "unified_rail_edit_security",
+                        Icon::Lock,
+                        "Security",
+                        "Password & encryption",
+                    ),
+                    (
+                        EditServerSection::SyncServer,
+                        "unified_rail_edit_sync",
+                        Icon::Server,
+                        "Sync Server",
+                        "URL, status & session",
+                    ),
+                ];
+                for (idx, (section, salt, icon, title, sub)) in items.into_iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(10.0);
+                    }
+                    if draw_rail_option_card(
+                        ui,
+                        salt,
+                        content_w,
+                        UnifiedRailOption {
+                            icon,
+                            title,
+                            subtitle: sub,
+                            selected: app.view.account.edit_server_section == section,
+                        },
+                        t,
+                    )
+                    .clicked()
+                        && app.view.account.edit_server_section != section
+                    {
+                        app.view.account.edit_server_section = section;
+                        app.view.account.error_message = None;
+                        app.view.account.status_message = None;
+                        app.view.account.clear_pending_forget_server();
+                    }
+                }
+            } else {
+                let items = [
+                    (
+                        EditLocalSection::LocalProfile,
+                        "unified_rail_local_profile",
+                        Icon::FolderLaptop,
+                        "Local Account",
+                        "Nickname & workspace",
+                    ),
+                    (
+                        EditLocalSection::SyncToServer,
+                        "unified_rail_local_sync",
+                        Icon::Sync,
+                        "Sync to Server",
+                        "Upload to a sync server",
+                    ),
+                ];
+                for (idx, (section, salt, icon, title, sub)) in items.into_iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(10.0);
+                    }
+                    if draw_rail_option_card(
+                        ui,
+                        salt,
+                        content_w,
+                        UnifiedRailOption {
+                            icon,
+                            title,
+                            subtitle: sub,
+                            selected: app.view.account.edit_local_section == section,
+                        },
+                        t,
+                    )
+                    .clicked()
+                        && app.view.account.edit_local_section != section
+                    {
+                        app.view.account.edit_local_section = section;
+                        app.view.account.error_message = None;
+                        app.view.account.status_message = None;
+                        app.view.account.convert_error = None;
+                        if section == EditLocalSection::SyncToServer {
+                            app.view.account.convert_focus_pending = true;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Bottom privacy note pinned to the bottom of the left rail.
+    let note_rect = Rect::from_min_max(
+        egui::pos2(
+            inner_rect.left(),
+            (inner_rect.bottom() - 40.0).max(inner_rect.top()),
+        ),
+        inner_rect.max,
+    );
+    let mut note_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(note_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    note_ui.spacing_mut().item_spacing.x = 7.0;
+    let (ir, _) = note_ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+    paint_icon(note_ui.painter(), ir, Icon::ShieldKey, t.success_fg);
+    note_ui.add(
+        egui::Label::new(
+            egui::RichText::new("Document paper, ink, and exports stay private in every mode.")
+                .size(11.0)
+                .color(t.text_muted),
+        )
+        .wrap()
+        .selectable(false),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_unified_split_layout(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active: crate::modal::ActiveModal,
+    inner_w: f32,
+    inner_h: f32,
+    allow_close: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+    t: &Tokens,
+) -> UnifiedModalOutcome {
+    use egui::emath::GuiRounding as _;
+
+    let left_w = UNIFIED_LEFT_RAIL_W.min(inner_w * 0.36).floor_ui();
+    let right_w = (inner_w - left_w - 1.0).max(320.0).floor_ui();
+    let (full_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, inner_h), Sense::hover());
+    let left_rect = Rect::from_min_size(full_rect.min, Vec2::new(left_w, inner_h));
+    let sep_x = left_rect.right();
+    let right_rect = Rect::from_min_size(
+        egui::pos2(sep_x + 1.0, full_rect.top()),
+        Vec2::new(right_w, inner_h),
+    );
+
+    let p = ui.painter();
+    p.rect_filled(
+        left_rect,
+        CornerRadius {
+            nw: 17,
+            sw: 17,
+            ne: 0,
+            se: 0,
+        },
+        t.panel_bg,
+    );
+    p.vline(
+        sep_x + 0.5,
+        full_rect.y_range(),
+        Stroke::new(1.0, t.hairline()),
+    );
+
+    let mut left_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+    draw_unified_left_rail(app, &mut left_ui, left_w, inner_h, t);
+
+    draw_unified_right_pane(
+        app,
+        ui,
+        active,
+        right_rect,
+        allow_close,
+        flow_opacity,
+        flow_offset_x,
+        t,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_unified_compact_layout(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active: crate::modal::ActiveModal,
+    inner_w: f32,
+    inner_h: f32,
+    allow_close: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+    t: &Tokens,
+) -> UnifiedModalOutcome {
+    let (full_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, inner_h), Sense::hover());
+    let top_h = 98.0_f32.min(inner_h * 0.28).max(84.0);
+    let top_rect = Rect::from_min_size(full_rect.min, Vec2::new(inner_w, top_h));
+    let mut top_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(top_rect.shrink2(Vec2::new(14.0, 14.0)))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    top_ui.spacing_mut().item_spacing.y = 8.0;
+
+    let mut close_clicked = false;
+    let mut close_btn_rect = Rect::NOTHING;
+    top_ui.horizontal(|ui| {
+        let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        crate::home::paint_brand_logo_badge(ui.painter(), ui.ctx(), badge_rect, t);
+        ui.add(
+            egui::Label::new(crate::theme::brand_wordmark_on_surface_job(
+                14.5, t.field_bg, t,
+            ))
+            .selectable(false),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if allow_close {
+                let resp = crate::icons::icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Close dialog (Esc)");
+                close_btn_rect = resp.rect;
+                if resp.clicked() {
+                    close_clicked = true;
+                }
+            }
+        });
+    });
+
+    match app.view.account.modal_mode {
+        AccountModalMode::Add => {
+            let opts = [
+                SwitchOption::new(
+                    Some(Icon::Server),
+                    Some("Sync Server"),
+                    "Self-hosted server",
+                    true,
+                ),
+                SwitchOption::new(
+                    Some(Icon::FolderLaptop),
+                    Some("Local Account"),
+                    "Offline on this device",
+                    true,
+                ),
+            ];
+            let active_idx =
+                usize::from(app.view.account.add_account_mode == AddAccountMode::Local);
+            let (clicked, _) = segmented_switch(
+                &mut top_ui,
+                "unified_compact_add_switch",
+                &opts,
+                Some(active_idx),
+                SwitchLayout::EqualWidth,
+                t,
+            );
+            if let Some(idx) = clicked {
+                let next = if idx == 0 {
+                    AddAccountMode::Server
+                } else {
+                    AddAccountMode::Local
+                };
+                if app.view.account.add_account_mode != next {
+                    app.view.account.add_account_mode = next;
+                    app.view.account.error_message = None;
+                    app.view.account.status_message = None;
+                    app.view.account.select_local_error = None;
+                    if next == AddAccountMode::Local {
+                        app.view.account.select_local_focus_pending = true;
+                    }
+                }
+            }
+        }
+        AccountModalMode::Edit if app.session.is_signed_in() => {
+            let opts = [
+                SwitchOption::new(
+                    Some(Icon::Account),
+                    Some("Profile"),
+                    "Identity & email",
+                    true,
+                ),
+                SwitchOption::new(
+                    Some(Icon::Lock),
+                    Some("Security"),
+                    "Password & privacy",
+                    true,
+                ),
+                SwitchOption::new(
+                    Some(Icon::Server),
+                    Some("Sync"),
+                    "Server URL & status",
+                    true,
+                ),
+            ];
+            let active_idx = app.view.account.edit_server_section.flow_order().max(0) as usize;
+            let (clicked, _) = segmented_switch(
+                &mut top_ui,
+                "unified_compact_edit_srv_switch",
+                &opts,
+                Some(active_idx),
+                SwitchLayout::EqualWidth,
+                t,
+            );
+            if let Some(idx) = clicked {
+                app.view.account.edit_server_section = match idx {
+                    0 => EditServerSection::Profile,
+                    1 => EditServerSection::Security,
+                    _ => EditServerSection::SyncServer,
+                };
+                app.view.account.error_message = None;
+                app.view.account.status_message = None;
+            }
+        }
+        AccountModalMode::Edit => {
+            let opts = [
+                SwitchOption::new(
+                    Some(Icon::FolderLaptop),
+                    Some("Local"),
+                    "Nickname & workspace",
+                    true,
+                ),
+                SwitchOption::new(
+                    Some(Icon::Sync),
+                    Some("Sync"),
+                    "Upload to a sync server",
+                    true,
+                ),
+            ];
+            let active_idx = app.view.account.edit_local_section.flow_order().max(0) as usize;
+            let (clicked, _) = segmented_switch(
+                &mut top_ui,
+                "unified_compact_edit_local_switch",
+                &opts,
+                Some(active_idx),
+                SwitchLayout::EqualWidth,
+                t,
+            );
+            if let Some(idx) = clicked {
+                let next = if idx == 0 {
+                    EditLocalSection::LocalProfile
+                } else {
+                    EditLocalSection::SyncToServer
+                };
+                if app.view.account.edit_local_section != next {
+                    app.view.account.edit_local_section = next;
+                    app.view.account.error_message = None;
+                    app.view.account.status_message = None;
+                    app.view.account.convert_error = None;
+                    if next == EditLocalSection::SyncToServer {
+                        app.view.account.convert_focus_pending = true;
+                    }
+                }
+            }
+        }
+    }
+
+    ui.painter().hline(
+        full_rect.x_range(),
+        top_rect.bottom(),
+        Stroke::new(1.0, t.hairline()),
+    );
+
+    let footer_h = UNIFIED_FOOTER_H.min(inner_h * 0.22).max(50.0);
+    let footer_top = (full_rect.bottom() - footer_h).max(top_rect.bottom() + 40.0);
+    let body_outer = Rect::from_min_max(
+        egui::pos2(full_rect.left(), top_rect.bottom() + 1.0),
+        egui::pos2(full_rect.right(), footer_top - 1.0),
+    );
+    let mut out = draw_unified_body_and_footer(
+        app,
+        ui,
+        active,
+        body_outer,
+        Rect::from_min_max(egui::pos2(full_rect.left(), footer_top), full_rect.max),
+        14.0,
+        flow_opacity,
+        flow_offset_x,
+        t,
+    );
+    out.close_clicked |= close_clicked;
+    out.close_btn_rect = close_btn_rect;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_unified_right_pane(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active: crate::modal::ActiveModal,
+    right_rect: Rect,
+    allow_close: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+    t: &Tokens,
+) -> UnifiedModalOutcome {
+    let header_rect = Rect::from_min_size(
+        right_rect.min,
+        Vec2::new(right_rect.width(), UNIFIED_HEADER_H),
+    );
+    let (title, subtitle) = unified_right_header(app);
+    let mut close_clicked = false;
+    let mut close_btn_rect = Rect::NOTHING;
+
+    let hdr_inner = Rect::from_min_max(
+        egui::pos2(
+            header_rect.left() + UNIFIED_CONTENT_PAD_X,
+            header_rect.top() + UNIFIED_CONTENT_PAD_X,
+        ),
+        egui::pos2(
+            header_rect.right() - UNIFIED_CONTENT_PAD_X,
+            (header_rect.bottom() - 10.0).max(header_rect.top() + UNIFIED_CONTENT_PAD_X + 20.0),
+        ),
+    );
+    let mut hdr_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(hdr_inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Min)),
+    );
+    let close_reserve = if allow_close { 38.0 } else { 0.0 };
+    let text_w = (hdr_inner.width() - close_reserve).max(80.0);
+    hdr_ui.allocate_ui_with_layout(
+        Vec2::new(text_w, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(text_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(crate::theme::ui_heading(title, 18.0, t.text));
+            ui.add(egui::Label::new(crate::theme::ui_subtitle(subtitle, t.text_muted)).truncate());
+        },
+    );
+    if allow_close {
+        hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let resp = crate::icons::icon_button(ui, Icon::Close, None, false, true, t)
+                .on_hover_text("Close dialog (Esc)");
+            close_btn_rect = resp.rect;
+            if resp.clicked() {
+                close_clicked = true;
+            }
+        });
+    }
+
+    ui.painter().hline(
+        right_rect.x_range(),
+        header_rect.bottom(),
+        Stroke::new(1.0, t.hairline()),
+    );
+
+    let footer_top = (right_rect.bottom() - UNIFIED_FOOTER_H).max(header_rect.bottom() + 40.0);
+    let body_outer = Rect::from_min_max(
+        egui::pos2(right_rect.left(), header_rect.bottom() + 1.0),
+        egui::pos2(right_rect.right(), footer_top - 1.0),
+    );
+    let footer_rect = Rect::from_min_max(egui::pos2(right_rect.left(), footer_top), right_rect.max);
+
+    let mut out = draw_unified_body_and_footer(
+        app,
+        ui,
+        active,
+        body_outer,
+        footer_rect,
+        UNIFIED_CONTENT_PAD_X,
+        flow_opacity,
+        flow_offset_x,
+        t,
+    );
+    out.close_clicked |= close_clicked;
+    out.close_btn_rect = close_btn_rect;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_unified_body_and_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active: crate::modal::ActiveModal,
+    body_outer: Rect,
+    footer_rect: Rect,
+    pad_x: f32,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+    t: &Tokens,
+) -> UnifiedModalOutcome {
+    let mut should_close = false;
+    let body_w = (body_outer.width() - pad_x * 2.0).max(140.0);
+    let scroll_salt = ("papercraft_unified_account_scroll", active.id_tag());
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body_outer)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    body_ui.set_clip_rect(body_outer.intersect(ui.clip_rect()));
+
+    let scroll_id = body_ui.make_persistent_id(scroll_salt);
+    let pending_y = crate::scrollbar::take_pending_offset(body_ui.ctx(), scroll_id);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(scroll_salt)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false]);
+    if let Some(y) = pending_y {
+        area = area.vertical_scroll_offset(y).animated(false);
+    }
+    let scroll_out = area.show(&mut body_ui, |ui| {
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(
+                pad_x.round() as i8,
+                UNIFIED_CONTENT_PAD_Y as i8,
+            ))
+            .show(ui, |ui| {
+                ui.set_min_width(body_w);
+                ui.set_max_width(body_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
+                    if render_unified_modal_body(app, ui, t) {
+                        should_close = true;
+                    }
+                });
+            });
+    });
+
+    if scroll_out.inner_rect.width() >= 24.0 {
+        let rail_right = body_outer.right() - 4.0;
+        let rail_top = body_outer.top() + 4.0;
+        let rail_bottom = (body_outer.bottom() - 4.0).max(rail_top);
+        let rail_rect = Rect::from_min_max(
+            egui::pos2(rail_right - 12.0, rail_top),
+            egui::pos2(rail_right, rail_bottom),
+        );
+        crate::scrollbar::attach_vertical_in_gutter(
+            &mut body_ui,
+            app,
+            &scroll_out,
+            rail_rect,
+            2.0,
+            12.0,
+            true,
+            t,
+        );
+    }
+
+    ui.painter().hline(
+        footer_rect.x_range(),
+        footer_rect.top(),
+        Stroke::new(1.0, t.hairline()),
+    );
+
+    let ftr_inner = footer_rect.shrink2(Vec2::new(pad_x, 12.0));
+    let mut ftr_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ftr_inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    ftr_ui.set_width(ftr_inner.width());
+    ftr_ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+    if render_unified_modal_footer(app, &mut ftr_ui, t) {
+        should_close = true;
+    }
+
+    UnifiedModalOutcome {
+        close_clicked: should_close,
+        close_btn_rect: Rect::NOTHING,
+        body_rect: body_outer.shrink2(Vec2::new(pad_x, UNIFIED_CONTENT_PAD_Y)),
+        footer_rect: ftr_inner,
+    }
+}
+
+fn render_unified_modal_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
+    match app.view.account.modal_mode {
+        AccountModalMode::Add => match app.view.account.add_account_mode {
+            AddAccountMode::Server => {
+                let submit_on_enter = render_auth_card_contents(app, ui, t, false);
+                render_unsynced_switch_confirmation(app, ui, t);
+                render_auth_banners(app, ui, t);
+                if submit_on_enter {
+                    handle_auth_submit_on_enter(app, ui.ctx());
+                }
+                false
+            }
+            AddAccountMode::Local => {
+                let mut submitted = false;
+                draw_field_label_row(
+                    ui,
+                    "Nickname",
+                    FieldHint::Muted("Used to identify this offline account"),
+                    t,
+                );
+                ui.add_space(4.0);
+                let resp = draw_modal_text_input(
+                    ui,
+                    "add_account_local_nickname_input",
+                    ui.available_width(),
+                    "Enter nickname...",
+                    Some(Icon::Account),
+                    None,
+                    InputTrailing::None,
+                    &mut app.view.account.new_profile_name,
+                    t,
+                );
+                if std::mem::take(&mut app.view.account.select_local_focus_pending) {
+                    let focus_id = account_input_id(ui, "add_account_local_nickname_input");
+                    ui.memory_mut(|m| m.request_focus(focus_id));
+                }
+                if resp.changed {
+                    app.view.account.select_local_error = None;
+                    app.view.account.error_message = None;
+                }
+                if resp.enter_pressed {
+                    submitted = true;
+                }
+                ui.add_space(12.0);
+                crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Stored strictly on this device with zero network activity. Switch or upgrade to a synced server account anytime.",
+                            )
+                            .size(12.0)
+                            .color(t.text_muted),
+                        )
+                        .wrap(),
+                    );
+                });
+                if let Some(ref err) = app.view.account.select_local_error {
+                    ui.add_space(10.0);
+                    draw_status_banner(ui, BannerTone::Error, err, t);
+                } else {
+                    render_auth_banners(app, ui, t);
+                }
+                submitted && submit_add_local_account(app, ui.ctx())
+            }
+        },
+        AccountModalMode::Edit => {
+            if app.session.is_signed_in() {
+                match app.view.account.edit_server_section {
+                    EditServerSection::Profile => {
+                        render_unified_edit_server_profile(app, ui, t);
+                    }
+                    EditServerSection::Security => {
+                        render_unified_edit_server_security(app, ui, t);
+                    }
+                    EditServerSection::SyncServer => {
+                        render_unified_edit_server_sync(app, ui, t);
+                    }
+                }
+                false
+            } else {
+                match app.view.account.edit_local_section {
+                    EditLocalSection::LocalProfile => {
+                        render_unified_edit_local_profile(app, ui, t);
+                        false
+                    }
+                    EditLocalSection::SyncToServer => {
+                        render_unified_edit_local_sync(app, ui, t);
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_unified_edit_server_profile(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let Some(sess) = app.session.active_account_session().cloned() else {
+        return;
+    };
+    let summary = app.session.sync_status_summary();
+    let mut submit_on_enter = false;
+
+    draw_field_label_row(
+        ui,
+        "Display Name",
+        FieldHint::Muted("Shown on synced devices"),
+        t,
+    );
+    ui.add_space(4.0);
+    if draw_modal_text_input(
+        ui,
+        "profile_edit_display_name",
+        ui.available_width(),
+        "Your name",
+        Some(Icon::Account),
+        None,
+        InputTrailing::None,
+        &mut app.view.account.edit_display_name,
+        t,
+    )
+    .enter_pressed
+    {
+        submit_on_enter = true;
+    }
+
+    ui.add_space(10.0);
+    let username_validation = normalize_username(&app.view.account.edit_username);
+    let username_hint = match &username_validation {
+        Ok((clean, _)) if *clean == sess.user.username => FieldHint::Muted("Current @username"),
+        Ok(_) => FieldHint::Success("Valid @username"),
+        Err(err) => FieldHint::Warning(err.to_string()),
+    };
+    draw_field_label_row(ui, "Username", username_hint, t);
+    ui.add_space(4.0);
+    let trailing = match &username_validation {
+        Ok((clean, _)) if *clean != sess.user.username => {
+            InputTrailing::GreenCheck("Valid username format")
+        }
+        _ => InputTrailing::None,
+    };
+    if draw_modal_text_input(
+        ui,
+        "profile_edit_username",
+        ui.available_width(),
+        "username",
+        None,
+        None,
+        trailing,
+        &mut app.view.account.edit_username,
+        t,
+    )
+    .enter_pressed
+    {
+        submit_on_enter = true;
+    }
+
+    let clean_display = sanitize_display_name(
+        &app.view.account.edit_display_name,
+        username_validation
+            .as_ref()
+            .map_or(sess.user.username.as_str(), |(u, _)| u.as_str()),
+    );
+    let dirty = username_validation
+        .as_ref()
+        .is_ok_and(|(u, _)| *u != sess.user.username)
+        || clean_display != sess.user.display_name;
+    if submit_on_enter
+        && dirty
+        && username_validation.is_ok()
+        && !app.view.account.profile_save_busy
+    {
+        submit_update_profile(app, ui.ctx());
+    }
+
+    ui.add_space(16.0);
+    draw_hairline(ui, t);
+    ui.add_space(12.0);
+    draw_field_label_row(
+        ui,
+        "Email address",
+        FieldHint::Muted("Used to sign in across devices"),
+        t,
+    );
+    ui.add_space(4.0);
+    render_account_email_row(app, ui, &summary, t);
+    render_auth_banners(app, ui, t);
+}
+
+fn render_unified_edit_server_security(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let summary = app.session.sync_status_summary();
+    let mut submit_on_enter = false;
+
+    draw_field_label_row(
+        ui,
+        "Current Password",
+        FieldHint::Muted("Verify your identity"),
+        t,
+    );
+    ui.add_space(4.0);
+    if draw_modal_password_input(
+        ui,
+        "profile_change_pw_current",
+        ui.available_width(),
+        "Enter current password",
+        Some(Icon::Lock),
+        &mut app.view.account.current_password_draft,
+        &mut app.view.account.show_change_pw_current,
+        t,
+    )
+    .enter_pressed
+    {
+        submit_on_enter = true;
+    }
+
+    ui.add_space(10.0);
+    let new_chars = app.view.account.new_password_draft.chars().count();
+    let new_hint = if new_chars == 0 {
+        FieldHint::Muted("Minimum 8 characters")
+    } else if new_chars >= MIN_PASSWORD_LEN {
+        FieldHint::Success("Ready (8+ characters)")
+    } else {
+        FieldHint::Warning(format!("{new_chars}/{MIN_PASSWORD_LEN} characters"))
+    };
+    draw_field_label_row(ui, "New Password", new_hint, t);
+    ui.add_space(4.0);
+    if draw_modal_password_input(
+        ui,
+        "profile_change_pw_new",
+        ui.available_width(),
+        "Enter new password",
+        Some(Icon::Lock),
+        &mut app.view.account.new_password_draft,
+        &mut app.view.account.show_change_pw_new,
+        t,
+    )
+    .enter_pressed
+    {
+        submit_on_enter = true;
+    }
+
+    ui.add_space(10.0);
+    let confirm_hint = if app.view.account.confirm_new_password_draft.is_empty() {
+        FieldHint::Muted("Re-enter new password")
+    } else if app.view.account.new_password_draft == app.view.account.confirm_new_password_draft {
+        FieldHint::Success("Passwords match")
+    } else {
+        FieldHint::Warning("Passwords do not match".to_string())
+    };
+    draw_field_label_row(ui, "Confirm New Password", confirm_hint, t);
+    ui.add_space(4.0);
+    if draw_modal_password_input(
+        ui,
+        "profile_change_pw_confirm",
+        ui.available_width(),
+        "Re-enter new password",
+        Some(Icon::ShieldKey),
+        &mut app.view.account.confirm_new_password_draft,
+        &mut app.view.account.show_change_pw_new,
+        t,
+    )
+    .enter_pressed
+    {
+        submit_on_enter = true;
+    }
+
+    let ready = !app.view.account.current_password_draft.is_empty()
+        && validate_password(&app.view.account.new_password_draft).is_ok()
+        && app.view.account.new_password_draft == app.view.account.confirm_new_password_draft;
+    if submit_on_enter && ready && !app.view.account.change_password_busy {
+        submit_change_password(app, ui.ctx());
+    }
+
+    ui.add_space(16.0);
+    draw_hairline(ui, t);
+    ui.add_space(12.0);
+    let mut open_info = false;
+    crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (mode_label, mode_fg) = if summary.encryption_mode.is_end_to_end() {
+                ("End-to-End Encrypted (E2EE)", t.warning_fg)
+            } else if summary.encryption_mode.is_server_managed() {
+                ("Standard Encryption", t.accent)
+            } else {
+                ("Unencrypted", t.warning_fg)
+            };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(crate::theme::ui_label_strong(
+                    "Encryption & Privacy",
+                    12.5,
+                    t.text,
+                ));
+                ui.label(crate::theme::ui_caption(mode_label, mode_fg));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::e2ee_modal::draw_encryption_info_button(ui, summary.encryption_mode, t)
+                    .clicked()
+                {
+                    open_info = true;
+                }
+            });
+        });
+    });
+    if open_info {
+        crate::modal::open(app, crate::modal::ActiveModal::EncryptionInfo);
+    }
+    render_auth_banners(app, ui, t);
+}
+
+fn render_unified_edit_server_sync(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let summary = app.session.sync_status_summary();
+    let cloud_pending = app.session.cloud_pending_changes_count();
+
+    draw_field_label_row(
+        ui,
+        "Server URL",
+        FieldHint::Muted("Verified automatically as you type"),
+        t,
+    );
+    ui.add_space(4.0);
+    let url_resp = render_auto_verified_server_url_field(
+        app,
+        ui,
+        "acct_server_url_signed_in",
+        ui.available_width(),
+        false,
+        t,
+    );
+    if url_resp.enter_pressed
+        && !app.view.account.server_url.trim().is_empty()
+        && let Ok(norm) = normalize_server_url(&app.view.account.server_url)
+    {
+        let _ = app.session.set_server_url_preference(&norm);
+        app.view.account.status_message = Some(format!("Server URL saved ({norm})."));
+        app.flush_web_storage(true);
+    }
+
+    if !urls_match(&app.view.account.server_url, &summary.server_url) {
+        ui.add_space(4.0);
+        ui.label(crate::theme::ui_caption(
+            format!("Active account server: {}", summary.server_url),
+            t.text_muted,
+        ));
+    }
+
+    let probe = app.view.account.probe_for(&app.view.account.server_url);
+
+    ui.add_space(12.0);
+    crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.horizontal(|ui| {
+            ui.label(crate::theme::ui_label_strong(
+                "Connection Details",
+                12.5,
+                t.text,
+            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_probe_status_pill_with_config(
+                    ui,
+                    &probe,
+                    app.session.is_server_configured(),
+                    t,
+                );
+            });
+        });
+        let (state_lbl, state_fg) = status_badge_style(summary.connection, t);
+        crate::inspector::draw_info_row(ui, "Status", state_lbl, state_fg, None, t);
+        if let ServerProbeState::Connected {
+            version,
+            registration_open,
+            protocol_version,
+            storage_engine,
+            max_notebook_bytes,
+            compatibility,
+            ..
+        } = &probe
+            && !compatibility.is_blocked()
+        {
+            let ver = if version.trim().is_empty() {
+                "Paper Craft Sync".to_string()
+            } else {
+                format!("v{version}")
+            };
+            let mut tip_parts = vec![format!("Protocol v{protocol_version}")];
+            if !storage_engine.trim().is_empty() {
+                tip_parts.push(format!("Storage: {storage_engine}"));
+            }
+            let tip = tip_parts.join(" · ");
+            crate::inspector::draw_info_row(ui, "Version", &ver, t.text, Some(&tip), t);
+            let (reg_lbl, reg_fg) = if *registration_open {
+                ("Open", t.success_fg)
+            } else {
+                ("Closed", t.warning_fg)
+            };
+            crate::inspector::draw_info_row(ui, "Registration", reg_lbl, reg_fg, None, t);
+            if *max_notebook_bytes > 0 {
+                let max_str = crate::inspector::format_storage_bytes(*max_notebook_bytes as u64);
+                crate::inspector::draw_info_row(ui, "Max notebook", &max_str, t.text, None, t);
+            }
+        }
+        let queue_str = match cloud_pending {
+            0 => "Up to date".to_string(),
+            1 => "1 pending".to_string(),
+            n => format!("{n} pending"),
+        };
+        crate::inspector::draw_info_row(
+            ui,
+            "Pending sync",
+            &queue_str,
+            if cloud_pending > 0 {
+                t.warning_fg
+            } else {
+                t.text
+            },
+            None,
+            t,
+        );
+        let last_sync = format_last_sync(summary.last_sync_at_ms);
+        crate::inspector::draw_info_row(ui, "Last sync", &last_sync, t.text, None, t);
+    });
+
+    if let ServerProbeState::Connected { compatibility, .. } = &probe
+        && let Some(msg) = compatibility.user_message()
+    {
+        ui.add_space(8.0);
+        let tone = if compatibility.is_blocked() {
+            BannerTone::Error
+        } else {
+            BannerTone::Warning
+        };
+        draw_status_banner(ui, tone, &msg, t);
+    } else if let ServerProbeState::Failed { message, .. } = &probe {
+        ui.add_space(8.0);
+        draw_status_banner(ui, banner_tone_for_error(message), message, t);
+    }
+
+    if app.session.is_session_expired()
+        && let Some(acct) = app.session.active_account_session().cloned()
+    {
+        ui.add_space(8.0);
+        render_expired_session_reauth_box(app, ui, &acct, cloud_pending, "modal_reauth_pw", t);
+    }
+
+    if let Some(acct) = app.session.active_account_session().cloned() {
+        let key = (
+            norm_probe_url_key(&acct.server_url),
+            acct.user.user_id.clone(),
+        );
+        let confirming = app.view.account.pending_forget_server_key.as_ref() == Some(&key);
+        let label = acct.user.primary_label();
+        crate::motion::animated_collapse_with_duration(
+            ui,
+            ui.make_persistent_id((
+                "unified_forget_confirm",
+                &acct.server_url,
+                &acct.user.user_id,
+            )),
+            confirming,
+            152.0,
+            crate::motion::MICRO_DURATION_S,
+            |ui| {
+                ui.add_space(8.0);
+                render_forget_server_account_confirmation(
+                    app,
+                    ui,
+                    &acct.server_url,
+                    &acct.user.user_id,
+                    &label,
+                    cloud_pending,
+                    t,
+                );
+            },
+        );
+    }
+
+    draw_server_download_link_row(app, ui, t);
+
+    if let Some(ref err) = summary.last_error
+        && app.view.account.error_message.is_none()
+    {
+        ui.add_space(8.0);
+        draw_status_banner(ui, banner_tone_for_error(err), err, t);
+    } else {
+        render_auth_banners(app, ui, t);
+    }
+}
+
+fn render_unified_edit_local_profile(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let nb_count = app.session.notebooks.len();
+    let count_label = format_notebook_count(nb_count);
+    let Some(active) = app.session.active_local_profile().cloned() else {
+        ui.label(crate::theme::ui_subtitle(
+            format!("{count_label} in temporary local workspace."),
+            t.text_muted,
+        ));
+        return;
+    };
+
+    draw_field_label_row(
+        ui,
+        "Local Nickname",
+        FieldHint::Muted("Displayed in Profile"),
+        t,
+    );
+    ui.add_space(4.0);
+    let resp = draw_modal_text_input(
+        ui,
+        "profile_local_nickname_edit",
+        ui.available_width(),
+        "Enter nickname...",
+        Some(Icon::Account),
+        None,
+        InputTrailing::None,
+        &mut app.view.account.local_profile_rename_draft,
+        t,
+    );
+    let clean_draft = app
+        .view
+        .account
+        .local_profile_rename_draft
+        .trim()
+        .to_string();
+    let dirty = !clean_draft.is_empty() && clean_draft != active.nickname;
+    if resp.enter_pressed && dirty {
+        commit_local_profile_rename(app, &active.local_profile_id, &clean_draft);
+    }
+
+    ui.add_space(12.0);
+    crate::inspector::recessed_well_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 5.0;
+        crate::inspector::draw_info_row(ui, "Storage", "Local device only", t.accent, None, t);
+        crate::inspector::draw_info_row(ui, "Notebooks", &count_label, t.text, None, t);
+    });
+    render_auth_banners(app, ui, t);
+}
+
+fn commit_local_profile_rename(app: &mut PaperCraftApp, profile_id: &str, clean_draft: &str) {
+    match app.session.execute(
+        "profile.rename",
+        &json!({
+            "profile_id": profile_id,
+            "nickname": clean_draft,
+        }),
+    ) {
+        Ok(_) => {
+            app.view.account.error_message = None;
+            app.view.account.status_message =
+                Some(format!("Local account renamed to '{clean_draft}'."));
+            app.flush_web_storage(true);
+        }
+        Err(err) => {
+            app.view.account.status_message = None;
+            app.view.account.error_message = Some(err.to_string());
+        }
+    }
+}
+
+fn render_unified_edit_local_sync(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let mut submit_now = false;
+    let busy = app.view.account.convert_busy;
+    let nick = if app.view.account.convert_source_nickname.trim().is_empty() {
+        app.session
+            .active_local_profile()
+            .map(|p| p.nickname.clone())
+            .unwrap_or_else(|| "Local Account".to_string())
+    } else {
+        app.view.account.convert_source_nickname.clone()
+    };
+    let count_label =
+        format_notebook_count(if app.view.account.convert_source_notebook_count > 0 {
+            app.view.account.convert_source_notebook_count
+        } else {
+            app.session.notebooks.len()
+        });
+
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(format!(
+                "Upload '{nick}' ({count_label}) to a new server account. Your offline copy stays on this device."
+            ))
+            .size(12.0)
+            .color(t.text_muted),
+        )
+        .wrap(),
+    );
+    ui.add_space(10.0);
+
+    if app.view.account.is_registration_closed() {
+        draw_status_banner(
+            ui,
+            BannerTone::Warning,
+            "Registration is closed on this server. Only an open server can accept new registrations.",
+            t,
+        );
+        ui.add_space(8.0);
+    }
+
+    ui.add_enabled_ui(!busy, |ui| {
+        draw_field_label_row(
+            ui,
+            "Server URL",
+            FieldHint::Muted("Checked automatically"),
+            t,
+        );
+        ui.add_space(4.0);
+        let url_resp = render_auto_verified_server_url_field(
+            app,
+            ui,
+            "convert_local_server_url_input",
+            ui.available_width(),
+            true,
+            t,
+        );
+        if url_resp.changed {
+            app.view.account.convert_error = None;
+        }
+        if url_resp.enter_pressed {
+            submit_now = true;
+        }
+
+        ui.add_space(9.0);
+        draw_field_label_row(
+            ui,
+            "Email address",
+            FieldHint::Muted("Used to sign in across devices"),
+            t,
+        );
+        ui.add_space(4.0);
+        let email_resp = draw_modal_text_input(
+            ui,
+            "convert_local_email_input",
+            ui.available_width(),
+            "you@example.com",
+            Some(Icon::Inbox),
+            None,
+            InputTrailing::None,
+            &mut app.view.account.convert_email,
+            t,
+        );
+        if app.view.account.convert_focus_pending {
+            let focus_id = account_input_id(ui, "convert_local_email_input");
+            ui.memory_mut(|m| m.request_focus(focus_id));
+            app.view.account.convert_focus_pending = false;
+        }
+        if email_resp.changed {
+            app.view.account.convert_error = None;
+        }
+        if email_resp.enter_pressed {
+            submit_now = true;
+        }
+
+        ui.add_space(9.0);
+        let pw_chars = app.view.account.convert_password.chars().count();
+        let pw_hint = if pw_chars == 0 {
+            FieldHint::Muted("Minimum 8 characters")
+        } else if pw_chars >= MIN_PASSWORD_LEN {
+            FieldHint::Success("Ready (8+ characters)")
+        } else {
+            FieldHint::Warning(format!("{pw_chars}/{MIN_PASSWORD_LEN} characters"))
+        };
+        draw_field_label_row(ui, "Password", pw_hint, t);
+        ui.add_space(4.0);
+        let pw_resp = draw_modal_password_input(
+            ui,
+            "convert_local_password_input",
+            ui.available_width(),
+            "Enter your server password",
+            Some(Icon::Lock),
+            &mut app.view.account.convert_password,
+            &mut app.view.account.convert_show_password,
+            t,
+        );
+        if pw_resp.changed {
+            app.view.account.convert_error = None;
+        }
+        if pw_resp.enter_pressed {
+            submit_now = true;
+        }
+
+        ui.add_space(9.0);
+        let confirm_hint = if app.view.account.convert_confirm_password.is_empty() {
+            FieldHint::Muted("Re-enter password")
+        } else if app.view.account.convert_confirm_password == app.view.account.convert_password {
+            FieldHint::Success("Passwords match")
+        } else {
+            FieldHint::Warning("Passwords do not match".to_string())
+        };
+        draw_field_label_row(ui, "Confirm Password", confirm_hint, t);
+        ui.add_space(4.0);
+        let confirm_resp = draw_modal_password_input(
+            ui,
+            "convert_local_confirm_password_input",
+            ui.available_width(),
+            "Re-enter your server password",
+            Some(Icon::ShieldKey),
+            &mut app.view.account.convert_confirm_password,
+            &mut app.view.account.convert_show_password,
+            t,
+        );
+        if confirm_resp.changed {
+            app.view.account.convert_error = None;
+        }
+        if confirm_resp.enter_pressed {
+            submit_now = true;
+        }
+    });
+
+    if let Some(ref err) = app.view.account.convert_error {
+        ui.add_space(8.0);
+        draw_status_banner(ui, banner_tone_for_error(err), err, t);
+    }
+    if busy {
+        ui.add_space(8.0);
+        render_convert_progress_card(app, ui, t);
+    }
+    if submit_now && !busy && !app.view.account.is_registration_closed() {
+        submit_convert_local_account(app, ui.ctx());
+    }
+}
+
+fn render_unified_modal_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
+    match app.view.account.modal_mode {
+        AccountModalMode::Add => match app.view.account.add_account_mode {
+            AddAccountMode::Server => render_unified_server_auth_footer(app, ui, t),
+            AddAccountMode::Local => {
+                let mut should_close = false;
+                if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                    app.view.account.select_local_error = None;
+                    should_close = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let valid = !app.view.account.new_profile_name.trim().is_empty();
+                    if primary_action_button(ui, "Create Local Account", valid, t).clicked()
+                        && submit_add_local_account(app, ui.ctx())
+                    {
+                        should_close = true;
+                    }
+                });
+                should_close
+            }
+        },
+        AccountModalMode::Edit => {
+            if app.session.is_signed_in() {
+                match app.view.account.edit_server_section {
+                    EditServerSection::Profile => render_unified_edit_profile_footer(app, ui, t),
+                    EditServerSection::Security => render_unified_edit_security_footer(app, ui, t),
+                    EditServerSection::SyncServer => render_unified_edit_sync_footer(app, ui, t),
+                }
+            } else {
+                match app.view.account.edit_local_section {
+                    EditLocalSection::LocalProfile => {
+                        render_unified_edit_local_profile_footer(app, ui, t)
+                    }
+                    EditLocalSection::SyncToServer => {
+                        let mut should_close = false;
+                        let busy = app.view.account.convert_busy;
+                        let blocked_closed = app.view.account.is_registration_closed();
+                        if secondary_action_button(ui, "Cancel", !busy, t).clicked() {
+                            app.view.account.convert_error = None;
+                            should_close = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let cta = if busy {
+                                "Syncing to Server..."
+                            } else {
+                                "Create & Sync"
+                            };
+                            if primary_action_button(ui, cta, !busy && !blocked_closed, t).clicked()
+                            {
+                                submit_convert_local_account(app, ui.ctx());
+                            }
+                        });
+                        should_close
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_unified_server_auth_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let mut should_close = false;
+    if app.view.account.password_reset.active {
+        let busy = app.view.account.password_reset.busy;
+        if secondary_action_button(ui, "Back to Sign In", !busy, t).clicked() {
+            app.view.account.exit_password_reset_flow();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let cta = if busy {
+                "Updating..."
+            } else {
+                "Reset & Sign In"
+            };
+            if primary_action_button(ui, cta, !busy, t).clicked() {
+                submit_complete_password_reset(app, ui.ctx());
+            }
+        });
+        return false;
+    }
+
+    if secondary_action_button(ui, "Cancel", true, t).clicked() {
+        should_close = true;
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let busy = app.view.account.auth_busy;
+        let blocked_closed = app.view.account.tab == AuthTab::CreateAccount
+            && app.view.account.is_registration_closed();
+        let cta = match (app.view.account.tab, busy) {
+            (AuthTab::SignIn, false) => "Sign In",
+            (AuthTab::SignIn, true) => "Signing In...",
+            (AuthTab::CreateAccount, false) => "Create & Connect",
+            (AuthTab::CreateAccount, true) => "Creating...",
+        };
+        if primary_action_button(ui, cta, !busy && !blocked_closed, t).clicked() {
+            submit_auth_request(app, ui.ctx());
+        }
+    });
+    should_close
+}
+
+fn render_unified_edit_profile_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let mut should_close = false;
+    let Some(sess) = app.session.active_account_session().cloned() else {
+        if secondary_action_button(ui, "Close", true, t).clicked() {
+            return true;
+        }
+        return false;
+    };
+    let username_validation = normalize_username(&app.view.account.edit_username);
+    let clean_display = sanitize_display_name(
+        &app.view.account.edit_display_name,
+        username_validation
+            .as_ref()
+            .map_or(sess.user.username.as_str(), |(u, _)| u.as_str()),
+    );
+    let dirty = username_validation
+        .as_ref()
+        .is_ok_and(|(u, _)| *u != sess.user.username)
+        || clean_display != sess.user.display_name;
+    let valid = username_validation.is_ok();
+    let busy = app.view.account.profile_save_busy;
+
+    if dirty && secondary_action_button(ui, "Reset", !busy, t).clicked() {
+        app.view.account.sync_identity_from_session(Some(&sess));
+        app.view.account.error_message = None;
+        crate::mark_text_edit_programmatically_mutated(ui.ctx());
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let save_lbl = if busy { "Saving..." } else { "Save Profile" };
+        if primary_action_button(ui, save_lbl, dirty && valid && !busy, t).clicked() {
+            submit_update_profile(app, ui.ctx());
+        }
+        if secondary_action_button(ui, "Close", !busy, t).clicked() {
+            should_close = true;
+        }
+    });
+    should_close
+}
+
+fn render_unified_edit_security_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let mut should_close = false;
+    let busy = app.view.account.change_password_busy;
+    let ready = !app.view.account.current_password_draft.is_empty()
+        && validate_password(&app.view.account.new_password_draft).is_ok()
+        && app.view.account.new_password_draft == app.view.account.confirm_new_password_draft;
+
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let lbl = if busy {
+            "Updating..."
+        } else {
+            "Update Password"
+        };
+        if primary_action_button(ui, lbl, ready && !busy, t).clicked() {
+            submit_change_password(app, ui.ctx());
+        }
+        if secondary_action_button(ui, "Close", !busy, t).clicked() {
+            should_close = true;
+        }
+    });
+    should_close
+}
+
+fn render_unified_edit_sync_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
+    let mut should_close = false;
+    let show_close = ui.available_width() >= 370.0;
+    let active_acct = app.session.active_account_session().cloned();
+    if danger_action_button(ui, "Sign Out", true, t).clicked() {
+        complete_sign_out(app, ui.ctx());
+        return false;
+    }
+    if let Some(ref acct) = active_acct {
+        let key = (
+            norm_probe_url_key(&acct.server_url),
+            acct.user.user_id.clone(),
+        );
+        if app.view.account.pending_forget_server_key.as_ref() != Some(&key)
+            && secondary_action_button(ui, "Forget", true, t)
+                .on_hover_text(
+                    "Remove this account shortcut and delete ONLY its local cache on this device",
+                )
+                .clicked()
+        {
+            app.view.account.pending_forget_server_key = Some(key);
+            app.view.account.clear_quick_login_draft();
+            app.view.account.clear_pending_delete_profile();
+        }
+    }
+
+    let preferred_url = app.session.preferred_server_url().to_string();
+    let trimmed = app.view.account.server_url.trim().to_string();
+    let url_differs = !trimmed.is_empty() && !urls_match(&trimmed, &preferred_url);
+    let url_valid = normalize_server_url(&trimmed).is_ok();
+    let in_flight = app.session.is_sync_in_flight();
+
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if url_differs && url_valid {
+            if primary_action_button(ui, "Save Server URL", true, t).clicked() {
+                save_server_url_preference(app);
+            }
+        } else {
+            let sync_lbl = if in_flight { "Syncing..." } else { "Sync Now" };
+            let can_sync = !in_flight && app.session.is_viewing_cloud();
+            if primary_action_button(ui, sync_lbl, can_sync, t).clicked() {
+                app.view.account.error_message = None;
+                app.view.account.status_message = None;
+                trigger_manual_sync(app, ui.ctx());
+            }
+        }
+        if show_close && secondary_action_button(ui, "Close", true, t).clicked() {
+            should_close = true;
+        }
+    });
+    should_close
+}
+
+fn render_unified_edit_local_profile_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let mut should_close = false;
+    let active = app.session.active_local_profile().cloned();
+    let clean_draft = app
+        .view
+        .account
+        .local_profile_rename_draft
+        .trim()
+        .to_string();
+    let dirty = active
+        .as_ref()
+        .is_some_and(|a| !clean_draft.is_empty() && clean_draft != a.nickname);
+
+    if let Some(ref a) = active
+        && dirty
+        && secondary_action_button(ui, "Reset", true, t).clicked()
+    {
+        app.view.account.local_profile_rename_draft = a.nickname.clone();
+        app.view.account.error_message = None;
+        crate::mark_text_edit_programmatically_mutated(ui.ctx());
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if primary_action_button(ui, "Save Nickname", dirty, t).clicked()
+            && let Some(ref a) = active
+        {
+            commit_local_profile_rename(app, &a.local_profile_id, &clean_draft);
+        }
+        if secondary_action_button(ui, "Close", true, t).clicked() {
+            should_close = true;
+        }
+    });
+    should_close
 }
 
 fn format_last_sync(last_ms: Option<i64>) -> String {
@@ -7728,8 +8415,16 @@ mod tests {
         let signed_out_text = render_modal_settled(&ctx, &mut app);
         assert_eq!(app.view.active_modal, Some(modal::ActiveModal::AccountSync));
         assert!(
-            signed_out_text.contains("On This Device:"),
+            signed_out_text.contains("Local Account"),
             "signed-out text:\n{signed_out_text}"
+        );
+        assert!(
+            signed_out_text.contains("Sync to Server"),
+            "signed-out text:\n{signed_out_text}"
+        );
+        assert!(
+            signed_out_text.contains("Paper Craft"),
+            "signed-out text should include PaperCraft wordmark:\n{signed_out_text}"
         );
         assert!(!signed_out_text.contains("Link Profile"));
         assert!(!signed_out_text.contains("Do you want to sync it"));
@@ -7750,17 +8445,24 @@ mod tests {
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
-        let signed_in_text = render_modal_settled(&ctx, &mut app);
+        modal::open(&mut app, modal::ActiveModal::AccountSync);
+        let signed_in_profile = render_modal_settled(&ctx, &mut app);
         assert!(app.session.is_signed_in());
         assert!(
-            signed_in_text.contains("alex@example.com"),
-            "signed-in text:\n{signed_in_text}"
+            signed_in_profile.contains("Profile Details"),
+            "signed-in profile text:\n{signed_in_profile}"
         );
-        assert!(signed_in_text.contains("SYNC QUEUE"));
-        assert!(signed_in_text.contains("Offline-First • Synced"));
-        assert!(!signed_in_text.contains("Detected Local Accounts on This Device"));
-        assert!(!signed_in_text.contains("Merge into Server"));
-        assert!(!signed_in_text.contains("Merge into Cloud"));
+        assert!(
+            signed_in_profile.contains("alex@example.com"),
+            "signed-in profile text:\n{signed_in_profile}"
+        );
+        app.view.account.edit_server_section = super::EditServerSection::SyncServer;
+        let signed_in_sync = render_modal_settled(&ctx, &mut app);
+        assert!(signed_in_sync.contains("Sync Server"));
+        assert!(signed_in_sync.contains("Pending sync"));
+        assert!(signed_in_sync.contains("Last sync"));
+        assert!(!signed_in_sync.contains("Test"));
+        assert!(!signed_in_sync.contains("Save Default"));
     }
 
     #[test]
@@ -7804,14 +8506,15 @@ mod tests {
         app.view.account.convert_source_notebook_count = 2;
         modal::open(&mut app, modal::ActiveModal::ConvertLocalAccount);
         let convert_text = render_modal_settled(&ctx, &mut app);
-        assert!(convert_text.contains("Convert 'Bruno' to Server Account?"));
-        assert!(!convert_text.contains("Self-Hosted Server"));
-        assert!(convert_text.contains("Sync Server Not Configured"));
-        assert!(convert_text.contains("Open Sync Settings"));
-        assert!(convert_text.contains("Offline-First cache"));
-        assert!(convert_text.contains("Email Address"));
+        assert!(convert_text.contains("Sync to Server"));
+        assert!(convert_text.contains("Bruno"));
+        assert!(!convert_text.contains("Sync Server Not Configured"));
+        assert!(!convert_text.contains("Open Sync Settings"));
+        assert!(convert_text.contains("Server URL"));
+        assert!(convert_text.contains("Email address"));
         assert!(convert_text.contains("Password"));
-        assert!(convert_text.contains("Create Server Account & Sync"));
+        assert!(convert_text.contains("Confirm Password"));
+        assert!(convert_text.contains("Create & Sync"));
     }
 
     fn render_profile_frames(
@@ -7947,7 +8650,7 @@ mod tests {
             !text.contains("Last check could not reach server"),
             "collapsed inactive server card should stay minimal:\n{text}"
         );
-        assert!(text.contains("Sync"));
+        assert!(text.contains("Login"));
         assert!(text.contains("Add Account"));
 
         click_profile_button(&ctx, &mut app, &shapes, "Forget", 0.30);
@@ -8283,7 +8986,20 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         app.session.prefs.theme = papercraft_doc::UiTheme::Light;
-        crate::open_profile_sync_drawer(&mut app);
+        let acct = test_account("u-probe", "alex@example.com");
+        let pull = SyncPullResponse {
+            server_cursor: 0,
+            user: acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+            e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
+            e2ee_key_bundle: None,
+        };
+        app.session.enter_online_server_session(acct, pull);
+        modal::open(&mut app, modal::ActiveModal::AccountSync);
+        app.view.account.edit_server_section = super::EditServerSection::SyncServer;
 
         app.view.account.apply_health_ok(
             DEFAULT_SERVER_URL.to_string(),
@@ -8318,25 +9034,22 @@ mod tests {
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
-                crate::inspector::show(&mut app, ui);
+                modal::show(&mut app, ui);
             });
             text_out = collect_text(&out.shapes);
             let light = crate::theme::Tokens::light();
             green_badges = count_filled_circles_with_color(&out.shapes, light.success_fg);
             out.drop_without_applying_deltas();
         }
-        assert!(text_out.contains("Connected"), "{text_out}");
         assert!(
             text_out.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))),
             "{text_out}"
         );
         assert!(text_out.contains("Registration"), "{text_out}");
         assert!(text_out.contains("Open"), "{text_out}");
-        assert!(text_out.contains("Max notebook"), "{text_out}");
-        assert!(text_out.contains("1.0 MB"), "{text_out}");
         assert!(
             green_badges >= 1,
-            "expected green connection badge in header pill, got {green_badges}"
+            "expected green connection badge inside Server URL input, got {green_badges}"
         );
 
         app.view.account.server_url = "http://100.64.0.10:8787".to_string();
@@ -8382,7 +9095,8 @@ mod tests {
         app.session
             .set_server_url_preference(DEFAULT_SERVER_URL)
             .unwrap();
-        modal::open(&mut app, modal::ActiveModal::AccountSync);
+        modal::open(&mut app, modal::ActiveModal::AddAccount);
+        app.view.account.add_account_mode = super::AddAccountMode::Server;
         app.view.account.tab = AuthTab::CreateAccount;
         app.view.account.apply_health_ok(
             DEFAULT_SERVER_URL.to_string(),
@@ -8423,15 +9137,35 @@ mod tests {
             "missing Display Name in:\n{text_out}"
         );
         assert!(
+            text_out.contains("Confirm Password"),
+            "missing Confirm Password in:\n{text_out}"
+        );
+        assert!(
             text_out.contains("Email already taken"),
             "missing error banner in:\n{text_out}"
         );
         assert!(
-            !text_out.contains("Self-Hosted Server"),
-            "server setup card must stay out of auth modal:\n{text_out}"
+            text_out.contains("Create & Connect"),
+            "missing Create & Connect in:\n{text_out}"
         );
 
-        crate::open_profile_sync_drawer(&mut app);
+        let acct = test_account("u-dark", "alex@example.com");
+        let pull = SyncPullResponse {
+            server_cursor: 0,
+            user: acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+            e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
+            e2ee_key_bundle: None,
+        };
+        app.session.enter_online_server_session(acct, pull);
+        let _ = app
+            .session
+            .execute("theme.set", &serde_json::json!({ "theme": "Dark" }));
+        modal::open(&mut app, modal::ActiveModal::AccountSync);
+        app.view.account.edit_server_section = super::EditServerSection::SyncServer;
         app.view.account.apply_health_ok(
             DEFAULT_SERVER_URL.to_string(),
             ServerInfoResponse {
@@ -8460,7 +9194,7 @@ mod tests {
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
-                crate::inspector::show(&mut app, ui);
+                modal::show(&mut app, ui);
             });
             sync_text = collect_text(&out.shapes);
             let dark = crate::theme::Tokens::dark();
@@ -8468,12 +9202,8 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(
-            sync_text.contains("Connected"),
-            "missing Connected pill in Profile -> Sync:\n{sync_text}"
-        );
-        assert!(
             sync_text.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))),
-            "missing server version in Profile -> Sync:\n{sync_text}"
+            "missing server version in Edit -> Sync Server:\n{sync_text}"
         );
         assert!(sync_text.contains("Registration"), "{sync_text}");
         assert!(sync_text.contains("Open"), "{sync_text}");
@@ -8529,10 +9259,10 @@ mod tests {
             .unwrap();
 
         modal::open(&mut app, modal::ActiveModal::AccountSync);
-        app.view.account.profiles_panel_open = true;
         let text = render_modal_settled(&ctx, &mut app);
-        assert!(text.contains("On This Device: Primary"), "text:\n{text}");
-        assert!(text.contains("test2"), "text:\n{text}");
+        assert!(text.contains("Manage Primary"), "text:\n{text}");
+        assert!(text.contains("Local Account"), "text:\n{text}");
+        assert!(text.contains("Save Nickname"), "text:\n{text}");
 
         app.session
             .execute(
@@ -8598,7 +9328,7 @@ mod tests {
             text = collect_text(&out.shapes);
             out.drop_without_applying_deltas();
         }
-        assert!(text.contains("Sync"), "missing Sync button:\n{text}");
+        assert!(text.contains("Edit"), "missing Edit button:\n{text}");
         assert!(
             text.contains("Sign Out"),
             "missing Sign Out button:\n{text}"
@@ -9164,12 +9894,73 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
-        crate::open_profile_drawer(&mut app);
-        app.view.account.profile_section = ProfileSection::Sync;
+        let acct = test_account("u-links", "alex@example.com");
+        let pull = SyncPullResponse {
+            server_cursor: 0,
+            user: acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+            e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
+            e2ee_key_bundle: None,
+        };
+        app.session.enter_online_server_session(acct, pull);
+        modal::open(&mut app, modal::ActiveModal::AccountSync);
+        app.view.account.edit_server_section = super::EditServerSection::SyncServer;
 
-        let (text, shapes) = render_profile_frames(&ctx, &mut app, 0.0, 12);
+        let mut text = String::new();
+        let mut shapes = Vec::new();
+        for step in 0..8 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(f64::from(step) * 0.04),
+                    predicted_dt: 0.04,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    modal::show(&mut app, ui);
+                },
+            );
+            text = collect_text(&out.shapes);
+            shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
         assert!(text.contains("papercraft.ink"), "{text}");
-        click_profile_button(&ctx, &mut app, &shapes, "papercraft.ink", 0.35);
+        assert!(text.contains("GitHub"), "{text}");
+
+        let pos = find_profile_button_center(&shapes, "papercraft.ink");
+        for (pressed, offset) in [(true, 0.35), (false, 0.38)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(offset),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    modal::show(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
         assert_eq!(
             *opened.lock().unwrap(),
             vec![crate::WEBSITE_URL.to_string()]
@@ -9338,18 +10129,18 @@ mod tests {
         }
 
         let server_text = render_modal_at(&ctx, &mut app, 0.50);
-        assert!(server_text.contains("Server Account"), "{server_text}");
+        assert!(server_text.contains("Sync Server"), "{server_text}");
         assert!(server_text.contains("Local Account"), "{server_text}");
-        assert!(!server_text.contains("Self-Hosted Server"), "{server_text}");
+        assert!(server_text.contains("Server URL"), "{server_text}");
         assert!(
-            server_text.contains("Sync Server Not Configured"),
+            !server_text.contains("Sync Server Not Configured"),
             "{server_text}"
         );
-        assert!(server_text.contains("Open Sync Settings"), "{server_text}");
+        assert!(!server_text.contains("Open Sync Settings"), "{server_text}");
 
         app.view.account.add_account_mode = super::AddAccountMode::Local;
         let local_text = render_modal_at(&ctx, &mut app, 1.00);
-        assert!(local_text.contains("New Local Account"), "{local_text}");
+        assert!(local_text.contains("Local Account"), "{local_text}");
         assert!(local_text.contains("Create Local Account"), "{local_text}");
 
         app.view.account.new_profile_name = "StudioWork".to_string();
@@ -9391,7 +10182,7 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_server_blocks_login_and_links_to_profile_sync_tab() {
+    fn unconfigured_server_starts_empty_and_saves_url_on_submit() {
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -9399,12 +10190,18 @@ mod tests {
 
         let ctx = egui::Context::default();
         let login_dispatches = Arc::new(AtomicUsize::new(0));
+        let probe_dispatches = Arc::new(AtomicUsize::new(0));
         let login_clone = Arc::clone(&login_dispatches);
+        let probe_clone = Arc::clone(&probe_dispatches);
         let hooks = crate::PlatformHooks {
-            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
-                if matches!(cmd, crate::sync_worker::SyncWorkerCommand::Login { .. }) {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| match cmd {
+                crate::sync_worker::SyncWorkerCommand::Login { .. } => {
                     login_clone.fetch_add(1, Ordering::Relaxed);
                 }
+                crate::sync_worker::SyncWorkerCommand::TestConnection { .. } => {
+                    probe_clone.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
             })),
             ..crate::PlatformHooks::default()
         };
@@ -9423,131 +10220,282 @@ mod tests {
         let mut app = PaperCraftApp::new(session, hooks);
         assert!(!app.session.is_server_configured());
 
-        // Attempting Sign In before configuring Sync must fail gracefully with a Sync guidance message.
+        // Zero-telemetry invariant: opening AddAccount with no configured server starts blank
+        // and never dispatches unsolicited TestConnection probes.
         modal::open(&mut app, modal::ActiveModal::AddAccount);
         app.view.account.add_account_mode = super::AddAccountMode::Server;
+        assert!(app.view.account.server_url.is_empty());
+        let _ = render_modal_settled(&ctx, &mut app);
+        assert_eq!(probe_dispatches.load(Ordering::Relaxed), 0);
+
+        // Attempting Sign In with empty URL prompts for Server URL cleanly.
         app.view.account.email_or_username = "alice@example.com".to_string();
         app.view.account.password = "SecretPass1!".to_string();
         super::submit_auth_request(&mut app, &ctx);
         assert_eq!(login_dispatches.load(Ordering::Relaxed), 0);
         let err_msg = app.view.account.error_message.clone().unwrap_or_default();
-        assert!(err_msg.contains("Profile → Sync"), "{err_msg}");
+        assert!(err_msg.contains("server URL"), "{err_msg}");
 
-        // ConvertLocalAccount must also block with the same Sync guidance when unconfigured.
+        // ConvertLocalAccount with empty URL also fails with a Server URL message.
         app.view.account.convert_source_profile_id = prof_id;
         app.view.account.convert_source_nickname = "Solo".to_string();
         app.view.account.convert_email = "alice@example.com".to_string();
         app.view.account.convert_password = "SecretPass1!".to_string();
+        app.view.account.convert_confirm_password = "SecretPass1!".to_string();
         super::submit_convert_local_account(&mut app, &ctx);
         let conv_err = app.view.account.convert_error.clone().unwrap_or_default();
-        assert!(conv_err.contains("Profile → Sync"), "{conv_err}");
+        assert!(conv_err.contains("server URL"), "{conv_err}");
 
-        // Rendering AddAccount shows the Sync reminder without Self-Hosted Server inputs,
-        // and clicking Open Sync Settings switches straight into Profile -> Sync.
-        let mut shapes = Vec::new();
-        let mut modal_text = String::new();
-        for step in 0..8 {
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
-                    )),
-                    time: Some(f64::from(step) * 0.05),
-                    predicted_dt: 0.05,
-                    ..Default::default()
-                },
-                |ui| {
-                    crate::theme::apply_light_visuals(ui.ctx());
-                    modal::show(&mut app, ui);
-                },
-            );
-            shapes = out.shapes.clone();
-            modal_text = collect_text(&shapes);
-            out.drop_without_applying_deltas();
-        }
-        assert!(!modal_text.contains("Self-Hosted Server"), "{modal_text}");
-        assert!(
-            modal_text.contains("Sync Server Not Configured"),
-            "{modal_text}"
-        );
-        let btn_pos = find_profile_button_center(&shapes, "Open Sync Settings");
-        for (pressed, offset) in [(true, 0.50), (false, 0.52)] {
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
-                    )),
-                    time: Some(offset),
-                    events: vec![
-                        egui::Event::PointerMoved(btn_pos),
-                        egui::Event::PointerButton {
-                            pos: btn_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ui| {
-                    crate::theme::apply_light_visuals(ui.ctx());
-                    modal::show(&mut app, ui);
-                },
-            );
-            out.drop_without_applying_deltas();
-        }
-        assert!(app.view.active_modal.is_none());
-        assert!(app.view.inspector_open);
-        assert_eq!(app.view.screen, crate::AppScreen::Home);
-        assert_eq!(app.view.account.profile_section, ProfileSection::Sync);
-
-        // Once server URL is configured in Sync, AddAccount hides the notice and Login dispatches cleanly.
-        app.session
-            .set_server_url_preference(DEFAULT_SERVER_URL)
-            .unwrap();
-        assert!(app.session.is_server_configured());
-        modal::open(&mut app, modal::ActiveModal::AddAccount);
-        app.view.account.add_account_mode = super::AddAccountMode::Server;
-        let mut configured_text = String::new();
-        for step in 0..6 {
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
-                    )),
-                    time: Some(1.0 + f64::from(step) * 0.08),
-                    predicted_dt: 0.08,
-                    ..Default::default()
-                },
-                |ui| {
-                    crate::theme::apply_light_visuals(ui.ctx());
-                    modal::show(&mut app, ui);
-                },
-            );
-            configured_text = collect_text(&out.shapes);
-            out.drop_without_applying_deltas();
-        }
-        assert!(
-            !configured_text.contains("Sync Server Not Configured"),
-            "{configured_text}"
-        );
-        assert!(
-            !configured_text.contains("Self-Hosted Server"),
-            "{configured_text}"
-        );
-        app.view.account.email_or_username = "alice@example.com".to_string();
-        app.view.account.password = "SecretPass1!".to_string();
+        // Typing a server URL allows immediate submit and persists the preference automatically.
+        app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
+        app.view.account.error_message = None;
         super::submit_auth_request(&mut app, &ctx);
         assert_eq!(login_dispatches.load(Ordering::Relaxed), 1);
+        assert!(app.session.is_server_configured());
+    }
+
+    #[test]
+    fn unified_account_modal_keeps_fixed_dimensions_across_all_states_light_and_dark() {
+        let vp = egui::vec2(1280.0, 800.0);
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            app.session.prefs.theme = theme;
+            let _ = app.session.execute(
+                "profile.completeFirstAccess",
+                &serde_json::json!({ "nickname": "Ana" }),
+            );
+
+            let has_brand_logo_mesh = |shapes: &[ClippedShape]| -> bool {
+                fn visit(shape: &Shape) -> bool {
+                    match shape {
+                        Shape::Mesh(m) => m.texture_id != egui::TextureId::Managed(0),
+                        Shape::Vec(items) => items.iter().any(visit),
+                        _ => false,
+                    }
+                }
+                shapes.iter().any(|c| visit(&c.shape))
+            };
+            let run_frame = |app: &mut PaperCraftApp,
+                             active: modal::ActiveModal|
+             -> (egui::Vec2, String, bool) {
+                let mut rect = egui::Rect::NOTHING;
+                let mut text = String::new();
+                let mut has_logo = false;
+                for step in 0..8 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vp)),
+                            time: Some(f64::from(step) * 0.06),
+                            predicted_dt: 0.06,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_visuals(ui.ctx(), theme);
+                            modal::show(app, ui);
+                        },
+                    );
+                    text = collect_text(&out.shapes);
+                    has_logo = has_brand_logo_mesh(&out.shapes);
+                    out.drop_without_applying_deltas();
+                    rect = ctx
+                        .data(|d| {
+                            d.get_temp::<egui::Rect>(egui::Id::unique((
+                                "papercraft_test_modal_rect",
+                                active.id_tag(),
+                            )))
+                        })
+                        .unwrap_or(egui::Rect::NOTHING);
+                }
+                (rect.size(), text, has_logo)
+            };
+
+            modal::open(&mut app, modal::ActiveModal::AddAccount);
+            app.view.account.add_account_mode = super::AddAccountMode::Server;
+            app.view.account.tab = AuthTab::SignIn;
+            let (expected, add_text, add_has_logo) =
+                run_frame(&mut app, modal::ActiveModal::AddAccount);
+            assert!(
+                add_text.contains("Paper") && add_text.contains("Craft"),
+                "AddAccount modal must display PaperCraft wordmark in {theme:?}: {add_text}"
+            );
+            assert!(
+                add_has_logo,
+                "AddAccount modal must render PaperCraft brand logo texture in {theme:?}"
+            );
+            assert!(
+                (expected.x - super::UNIFIED_ACCOUNT_MODAL_WIDTH).abs() <= 2.0
+                    && (expected.y - super::UNIFIED_ACCOUNT_MODAL_HEIGHT).abs() <= 2.0,
+                "unexpected unified modal size in {theme:?}: {expected:?}"
+            );
+
+            app.view.account.tab = AuthTab::CreateAccount;
+            app.view.account.error_message =
+                Some("Validation error message that must never resize the modal.".to_string());
+            let (create_sz, _, _) = run_frame(&mut app, modal::ActiveModal::AddAccount);
+            assert_eq!(create_sz, expected);
+
+            app.view.account.password_reset.active = true;
+            let (reset_sz, _, _) = run_frame(&mut app, modal::ActiveModal::AddAccount);
+            assert_eq!(reset_sz, expected);
+
+            app.view.account.password_reset.active = false;
+            app.view.account.add_account_mode = super::AddAccountMode::Local;
+            let (local_sz, _, _) = run_frame(&mut app, modal::ActiveModal::AddAccount);
+            assert_eq!(local_sz, expected);
+
+            modal::open(&mut app, modal::ActiveModal::AccountSync);
+            app.view.account.edit_local_section = super::EditLocalSection::LocalProfile;
+            let (edit_local_sz, edit_local_text, edit_local_has_logo) =
+                run_frame(&mut app, modal::ActiveModal::AccountSync);
+            assert_eq!(edit_local_sz, expected);
+            assert!(
+                edit_local_text.contains("Paper") && edit_local_text.contains("Craft"),
+                "AccountSync Edit modal must display PaperCraft wordmark in {theme:?}: {edit_local_text}"
+            );
+            assert!(
+                edit_local_has_logo,
+                "AccountSync Edit modal must render PaperCraft brand logo texture in {theme:?}"
+            );
+
+            app.view.account.edit_local_section = super::EditLocalSection::SyncToServer;
+            let (edit_convert_sz, _, _) = run_frame(&mut app, modal::ActiveModal::AccountSync);
+            assert_eq!(edit_convert_sz, expected);
+
+            let acct = test_account("u-fixed", "alex@example.com");
+            let pull = SyncPullResponse {
+                server_cursor: 0,
+                user: acct.user.clone(),
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+                e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
+                e2ee_key_bundle: None,
+            };
+            app.session.enter_online_server_session(acct, pull);
+            modal::open(&mut app, modal::ActiveModal::AccountSync);
+            for section in [
+                super::EditServerSection::Profile,
+                super::EditServerSection::Security,
+                super::EditServerSection::SyncServer,
+            ] {
+                app.view.account.edit_server_section = section;
+                let (sz, edit_srv_text, edit_srv_has_logo) =
+                    run_frame(&mut app, modal::ActiveModal::AccountSync);
+                assert_eq!(sz, expected, "size drifted on {section:?} in {theme:?}");
+                if section == super::EditServerSection::Profile {
+                    assert!(
+                        edit_srv_text.contains("Paper") && edit_srv_text.contains("Craft"),
+                        "AccountSync server Edit modal must display PaperCraft wordmark in {theme:?}"
+                    );
+                    assert!(
+                        edit_srv_has_logo,
+                        "AccountSync server Edit modal must render PaperCraft brand logo texture in {theme:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auto_server_url_probe_debounces_skips_empty_and_preserves_typing() {
+        use std::sync::{Arc, Mutex};
+
+        let probed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let probed_hook = Arc::clone(&probed);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if let crate::sync_worker::SyncWorkerCommand::TestConnection { server_url } = cmd {
+                    probed_hook.lock().unwrap().push(server_url);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        modal::open(&mut app, modal::ActiveModal::AddAccount);
+        app.view.account.add_account_mode = super::AddAccountMode::Server;
+
+        // No manual Test/Verify/Save buttons in unified modal.
+        let modal_text = render_modal_settled(&ctx, &mut app);
+        assert!(!modal_text.lines().any(|l| l == "Test"), "{modal_text}");
+        assert!(!modal_text.lines().any(|l| l == "Verify"), "{modal_text}");
+        assert!(
+            !modal_text.lines().any(|l| l == "Save Default"),
+            "{modal_text}"
+        );
+        assert!(probed.lock().unwrap().is_empty());
+
+        // Simulate typing a URL at t = 1.0: debounced, must NOT probe yet at t = 1.2.
+        let raw_input_url = "http://127.0.0.1:8787/";
+        app.view.account.server_url = raw_input_url.to_string();
+        let run_step = |app: &mut PaperCraftApp, t: f64, changed: bool| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::step_auto_server_url_probe(app, ui.ctx(), changed, false);
+                },
+            );
+            out.drop_without_applying_deltas();
+        };
+        run_step(&mut app, 1.0, true);
+        run_step(&mut app, 1.2, false);
+        assert!(probed.lock().unwrap().is_empty());
+
+        // After debounce (t = 1.6), exactly one normalized probe fires.
+        run_step(&mut app, 1.6, false);
+        assert_eq!(
+            *probed.lock().unwrap(),
+            vec![DEFAULT_SERVER_URL.to_string()]
+        );
+
+        // HealthOk must not rewrite the in-progress server_url string (no cursor jumps).
+        app.view.account.apply_health_ok(
+            DEFAULT_SERVER_URL.to_string(),
+            ServerInfoResponse {
+                status: "ok".to_string(),
+                service: "papercraft-server".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                protocol_version: PROTOCOL_VERSION,
+                registration_open: true,
+                storage_engine: "redb".to_string(),
+                max_notebook_bytes: 1_048_576,
+                local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
+            },
+        );
+        assert_eq!(app.view.account.server_url, raw_input_url);
+        assert!(matches!(
+            app.view.account.probe,
+            ServerProbeState::Connected { .. }
+        ));
+
+        // Stale probe error for another URL must not overwrite active probe state.
+        app.view
+            .account
+            .apply_health_err("http://10.0.0.9:8787".to_string(), "timeout".to_string());
+        assert!(matches!(
+            app.view.account.probe,
+            ServerProbeState::Connected { .. }
+        ));
     }
 
     #[test]
     fn server_probe_distinguishes_browser_permission_blocked_from_unreachable() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
+        app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
         let t = crate::theme::Tokens::for_theme(app.session.prefs.theme);
 
         let render_probe_text = |app: &mut PaperCraftApp| -> String {
@@ -9561,7 +10509,7 @@ mod tests {
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
-                super::render_server_probe_section(app, ui, &t, false);
+                super::render_unified_edit_server_sync(app, ui, &t);
             });
             fn collect_text(shape: &egui::Shape, buf: &mut String) {
                 match shape {
@@ -9955,6 +10903,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
+        app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
         let t = crate::theme::Tokens::for_theme(app.session.prefs.theme);
 
         let render_probe_text = |app: &mut PaperCraftApp| -> String {
@@ -9968,7 +10917,7 @@ mod tests {
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
-                super::render_server_probe_section(app, ui, &t, false);
+                super::render_unified_edit_server_sync(app, ui, &t);
             });
             fn collect_text(shape: &egui::Shape, buf: &mut String) {
                 match shape {
