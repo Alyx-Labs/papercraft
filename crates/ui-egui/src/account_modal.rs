@@ -2228,6 +2228,8 @@ pub(crate) fn render_auth_card_contents(
         });
     }
 
+    draw_server_download_link_row(app, ui, t);
+
     if show_inline_submit {
         ui.add_space(10.0);
         let busy = app.view.account.auth_busy;
@@ -7718,6 +7720,8 @@ fn render_unified_edit_local_sync(app: &mut PaperCraftApp, ui: &mut egui::Ui, t:
         }
     });
 
+    draw_server_download_link_row(app, ui, t);
+
     if let Some(ref err) = app.view.account.convert_error {
         ui.add_space(8.0);
         draw_status_banner(ui, banner_tone_for_error(err), err, t);
@@ -9687,6 +9691,116 @@ mod tests {
             *opened.lock().unwrap(),
             vec![crate::WEBSITE_URL.to_string()]
         );
+    }
+
+    #[test]
+    fn add_account_server_and_local_sync_render_website_download_link() {
+        use std::sync::{Arc, Mutex};
+
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let opened_hook = Arc::clone(&opened);
+        let hooks = crate::PlatformHooks {
+            open_url: Some(Box::new(move |url| {
+                opened_hook.lock().unwrap().push(url.to_string());
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        let _ = app.session.execute(
+            "profile.completeFirstAccess",
+            &serde_json::json!({ "nickname": "Ana" }),
+        );
+
+        let mut now = 0.0_f64;
+        let run_modal = |app: &mut PaperCraftApp, now: &mut f64| -> (String, Vec<ClippedShape>) {
+            let mut text = String::new();
+            let mut shapes = Vec::new();
+            for _ in 0..8 {
+                *now += 0.04;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        time: Some(*now),
+                        predicted_dt: 0.04,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        modal::show(app, ui);
+                    },
+                );
+                text = collect_text(&out.shapes);
+                shapes = out.shapes.clone();
+                out.drop_without_applying_deltas();
+            }
+            (text, shapes)
+        };
+
+        // Add Account -> Sync Server -> Sign In
+        modal::open(&mut app, modal::ActiveModal::AddAccount);
+        app.view.account.add_account_mode = super::AddAccountMode::Server;
+        app.view.account.tab = AuthTab::SignIn;
+        let (sign_in_text, sign_in_shapes) = run_modal(&mut app, &mut now);
+        assert!(sign_in_text.contains("Need the server?"), "{sign_in_text}");
+        assert!(sign_in_text.contains("papercraft.ink"), "{sign_in_text}");
+        assert!(sign_in_text.contains("GitHub"), "{sign_in_text}");
+
+        // Positioned below the recovery-code link in Sign In.
+        let recovery_pos =
+            find_profile_button_center(&sign_in_shapes, "Have a recovery code from the server?");
+        let site_pos = find_profile_button_center(&sign_in_shapes, "papercraft.ink");
+        assert!(
+            site_pos.y > recovery_pos.y,
+            "expected papercraft.ink below recovery link: site={site_pos:?}, recovery={recovery_pos:?}"
+        );
+
+        // Clicking papercraft.ink opens WEBSITE_URL.
+        for pressed in [true, false] {
+            now += 0.04;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(now),
+                    events: vec![
+                        egui::Event::PointerMoved(site_pos),
+                        egui::Event::PointerButton {
+                            pos: site_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    modal::show(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![crate::WEBSITE_URL.to_string()]
+        );
+
+        // Add Account -> Sync Server -> Create Account
+        app.view.account.tab = AuthTab::CreateAccount;
+        let (create_text, _) = run_modal(&mut app, &mut now);
+        assert!(create_text.contains("papercraft.ink"), "{create_text}");
+
+        // Edit Local Account -> Sync to Server
+        modal::open(&mut app, modal::ActiveModal::AccountSync);
+        app.view.account.edit_local_section = super::EditLocalSection::SyncToServer;
+        let (convert_text, _) = run_modal(&mut app, &mut now);
+        assert!(convert_text.contains("papercraft.ink"), "{convert_text}");
     }
 
     #[test]
