@@ -1812,32 +1812,6 @@ pub fn accent_rect_button_rejectable(
     )
 }
 
-/// Touch-friendly icon-only square button rendered with the crisp strong Lucide stroke weight.
-pub(crate) fn utility_square_icon_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    size: f32,
-    icon_dim: f32,
-    corner_radius: u8,
-    t: &Tokens,
-) -> Response {
-    draw_styled_icon_button_with_opts(
-        ui,
-        icon,
-        None,
-        ButtonInteractState {
-            selected: false,
-            icon_active: false,
-            enabled: true,
-            opts: RejectClickOptions::default(),
-            dynamic_color: None,
-            lucide_stroke: LucideStroke::Strong,
-        },
-        &ButtonStyle::square(size, icon_dim, corner_radius, false),
-        t,
-    )
-}
-
 /// Tactile button scaled proportionally (`32.0` px tall) for the floating context tray.
 pub fn tray_icon_button(
     ui: &mut egui::Ui,

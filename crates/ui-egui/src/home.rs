@@ -2061,7 +2061,45 @@ fn draw_library_utility_bar(
     apply_section_header_clicks(app, clicks);
 }
 
-const UTILITY_CONTROL_RADIUS: u8 = 7;
+const UTILITY_CONTROL_RADIUS: u8 = 8;
+
+fn paint_ghost_utility_chrome(
+    ui: &egui::Ui,
+    rect: Rect,
+    response: &egui::Response,
+    t: &Tokens,
+) -> (f32, f32) {
+    let hover_t =
+        crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), response.hovered());
+    let press_t = crate::motion::press_factor(
+        ui.ctx(),
+        response.id.with("prs"),
+        response.is_pointer_button_down_on(),
+    );
+    let hover_fill = t.border.gamma_multiply(if t.is_dark { 0.28 } else { 0.36 });
+    let mut fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t);
+    if press_t > 0.001 {
+        fill = crate::motion::lerp_color(fill, t.text.gamma_multiply(0.10), press_t);
+    }
+    if fill != Color32::TRANSPARENT {
+        crate::squircle::paint_squircle(
+            ui.painter(),
+            rect,
+            f32::from(UTILITY_CONTROL_RADIUS),
+            fill,
+            Stroke::NONE,
+        );
+    }
+    if response.has_focus() {
+        crate::squircle::paint_squircle_stroke(
+            ui.painter(),
+            rect.expand(1.5),
+            f32::from(UTILITY_CONTROL_RADIUS.saturating_add(1)),
+            Stroke::new(2.0, t.focus_ring_color()),
+        );
+    }
+    (hover_t, press_t)
+}
 
 fn draw_library_view_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let view_mode = app.session.prefs.library_view_mode;
@@ -2069,17 +2107,21 @@ fn draw_library_view_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         LibraryViewMode::Grid => (Icon::GridView, "Switch to list view"),
         LibraryViewMode::List => (Icon::ListView, "Switch to grid view"),
     };
-    if crate::icons::utility_square_icon_button(
-        ui,
-        icon,
-        UTILITY_BAR_ROW_HEIGHT,
-        18.0,
-        UTILITY_CONTROL_RADIUS,
-        t,
-    )
-    .on_hover_text(tooltip)
-    .clicked()
-    {
+    let btn_id = ui.make_persistent_id("home_view_mode_toggle");
+    let (_, rect) = ui.allocate_space(Vec2::splat(UTILITY_BAR_ROW_HEIGHT));
+    let response = ui
+        .interact(rect, btn_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    if ui.is_rect_visible(rect) {
+        let (hover_t, press_t) = paint_ghost_utility_chrome(ui, rect, &response, t);
+        let icon_color =
+            crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t.max(press_t));
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
+        paint_icon(ui.painter(), icon_rect, icon, icon_color);
+    }
+    if response.clicked() {
         let next = match view_mode {
             LibraryViewMode::Grid => "list",
             LibraryViewMode::List => "grid",
@@ -2114,31 +2156,20 @@ fn draw_library_sort_combo(
         .interact(rect, btn_id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(sort_tooltip);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::ComboBox,
+            true,
+            format!("Sort by {}", sort_by.label()),
+        )
+    });
     let popup_open = egui::Popup::is_id_open(ui.ctx(), btn_id);
     if ui.is_rect_visible(rect) {
-        let hover_t = crate::motion::hover_factor(ui.ctx(), btn_id.with("hov"), response.hovered());
+        let (hover_t, _) = paint_ghost_utility_chrome(ui, rect, &response, t);
         let open_t = crate::motion::hover_factor(ui.ctx(), btn_id.with("open"), popup_open);
-        let fill = crate::motion::lerp_color(
-            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hover_t),
-            t.accent_soft,
-            open_t,
-        );
-        let stroke_color = crate::motion::lerp_color(
-            crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.5), hover_t),
-            t.accent,
-            open_t,
-        );
-        let stroke_w = crate::motion::lerp_f32(1.0, 1.5, open_t);
-        crate::squircle::paint_squircle(
-            ui.painter(),
-            rect,
-            f32::from(UTILITY_CONTROL_RADIUS),
-            fill,
-            Stroke::new(stroke_w, stroke_color),
-        );
         let label_galley = ui.painter().layout_no_wrap(
             sort_by.label().to_string(),
-            egui::FontId::proportional(13.0),
+            crate::theme::ui_button_font(13.0),
             t.text,
         );
         let text_pos = pos2(
@@ -2146,14 +2177,16 @@ fn draw_library_sort_combo(
             rect.center().y - label_galley.size().y * 0.5,
         );
         ui.painter().galley(text_pos, label_galley, t.text);
+        let chevron_color =
+            crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t.max(open_t));
         let chevron_rect = Rect::from_center_size(
             pos2(rect.right() - 18.0, rect.center().y),
             Vec2::splat(16.0),
         );
-        crate::icons::paint_strong_icon(ui.painter(), chevron_rect, Icon::ChevronDown, t.icon_fg);
+        paint_icon(ui.painter(), chevron_rect, Icon::ChevronDown, chevron_color);
     }
-    let menu_margin: i8 = 4;
-    let menu_outer_r: u8 = 10;
+    let menu_margin: i8 = 5;
+    let menu_outer_r: u8 = 12;
     let menu_row_r: u8 = menu_outer_r.saturating_sub(menu_margin as u8);
     let menu_inner_w = (combo_w - f32::from(menu_margin) * 2.0).max(80.0);
     let menu_frame = egui::Frame::NONE
@@ -2173,13 +2206,13 @@ fn draw_library_sort_combo(
             for &opt in LibrarySortBy::ALL {
                 let is_selected = opt == sort_by;
                 let (row_rect, row_resp) =
-                    ui.allocate_exact_size(Vec2::new(menu_inner_w, 32.0), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(menu_inner_w, 34.0), Sense::click());
                 let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if ui.is_rect_visible(row_rect) {
                     let row_fill = if is_selected {
                         t.accent_soft
                     } else if row_resp.hovered() {
-                        t.border.gamma_multiply(0.42)
+                        t.border.gamma_multiply(0.35)
                     } else {
                         Color32::TRANSPARENT
                     };
@@ -2198,7 +2231,7 @@ fn draw_library_sort_combo(
                     );
                     ui.painter().galley(
                         pos2(
-                            row_rect.left() + 9.0,
+                            row_rect.left() + 8.0,
                             row_rect.center().y - galley.size().y * 0.5,
                         ),
                         galley,
@@ -2209,12 +2242,7 @@ fn draw_library_sort_combo(
                             pos2(row_rect.right() - 14.0, row_rect.center().y),
                             Vec2::splat(14.0),
                         );
-                        crate::icons::paint_strong_icon(
-                            ui.painter(),
-                            check_rect,
-                            Icon::Check,
-                            t.accent,
-                        );
+                        paint_icon(ui.painter(), check_rect, Icon::Check, t.accent_icon_fg());
                     }
                 }
                 if row_resp.clicked() {
@@ -5952,9 +5980,10 @@ mod tests {
         for cs in &shapes {
             collect_squircles(&cs.shape, UTILITY_BAR_ROW_HEIGHT, &mut control_rects);
         }
-        assert!(
-            control_rects.len() >= 3,
-            "expected sort dropdown, grid/list toggle, and + New button at {UTILITY_BAR_ROW_HEIGHT}px height, got {control_rects:?}"
+        assert_eq!(
+            control_rects.len(),
+            1,
+            "expected only the primary + New button to paint a filled/outlined squircle at rest (sort dropdown and grid/list toggle stay borderless and transparent), got {control_rects:?}"
         );
         for r in &control_rects {
             assert!(
@@ -5962,6 +5991,136 @@ mod tests {
                 "expected control ({r:?}) vertically centered in bar row ({bar_row_rect:?})"
             );
         }
+
+        // Verify the open sort dropdown keeps the trigger borderless/transparent and shows
+        // Type / Date / Name with the active row highlighted.
+        let mut date_rect = None;
+        fn find_label(shape: &egui::Shape, label: &str, out: &mut Option<Rect>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    *out = Some(text.visual_bounding_rect());
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        find_label(item, label, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &shapes {
+            find_label(&cs.shape, "Date", &mut date_rect);
+        }
+        let date_pos = date_rect.expect("Date label in utility bar").center();
+        assert!(
+            (date_pos.y - bar_row_rect.center().y).abs() <= 1.0,
+            "expected Date label centered vertically in utility bar row"
+        );
+        for (time, pressed) in [(0.10, true), (0.14, false)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(date_pos),
+                        egui::Event::PointerButton {
+                            pos: date_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    let t = Tokens::dark();
+                    let mut clicks = SectionHeaderClicks::default();
+                    ui.horizontal(|ui| {
+                        ui.set_height(UTILITY_BAR_ROW_HEIGHT);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            draw_add_to_library_button(ui, true, &t, &mut clicks);
+                            draw_library_view_controls_rtl(&mut app, ui, false, &t);
+                        });
+                    });
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        // Move pointer off the trigger so hover wash settles and check no border/fill remains.
+        let mut settled_open_shapes = Vec::new();
+        for frame in 0..10 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    time: Some(0.20 + frame as f64 * 0.05),
+                    events: vec![egui::Event::PointerMoved(pos2(10.0, 10.0))],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    let t = Tokens::dark();
+                    let mut clicks = SectionHeaderClicks::default();
+                    ui.horizontal(|ui| {
+                        ui.set_height(UTILITY_BAR_ROW_HEIGHT);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            draw_add_to_library_button(ui, true, &t, &mut clicks);
+                            draw_library_view_controls_rtl(&mut app, ui, false, &t);
+                        });
+                    });
+                },
+            );
+            settled_open_shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+        let mut open_control_rects = Vec::new();
+        for cs in &settled_open_shapes {
+            collect_squircles(&cs.shape, UTILITY_BAR_ROW_HEIGHT, &mut open_control_rects);
+        }
+        assert_eq!(
+            open_control_rects.len(),
+            1,
+            "expected open sort dropdown trigger and view toggle to stay borderless/transparent without hover, got {open_control_rects:?}"
+        );
+        let t_dark = Tokens::dark();
+        let mut menu_labels = Vec::new();
+        fn collect_all_labels(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_all_labels(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &settled_open_shapes {
+            collect_all_labels(&cs.shape, &mut menu_labels);
+        }
+        for expected in ["Type", "Date", "Name"] {
+            assert!(
+                menu_labels.iter().any(|(s, _)| s == expected),
+                "expected sort dropdown menu item '{expected}', got {menu_labels:?}"
+            );
+        }
+        fn has_rect_fill(shape: &egui::Shape, fill: Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(rect) => rect.fill == fill,
+                egui::Shape::Vec(items) => items.iter().any(|i| has_rect_fill(i, fill)),
+                _ => false,
+            }
+        }
+        assert!(
+            settled_open_shapes
+                .iter()
+                .any(|cs| has_rect_fill(&cs.shape, t_dark.accent_soft)),
+            "expected selected sort option row to be highlighted with accent_soft"
+        );
 
         let m = run_home_frames(&mut app, Vec2::new(1280.0, 800.0), 2);
         let card = m.card_rects[0];
