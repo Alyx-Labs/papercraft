@@ -885,7 +885,6 @@ mod tests {
                 "Profile & Settings",
                 "Dark",
                 "Built-in · Dark studio",
-                "Change",
                 "How Infinite works",
                 "Auto-adapt canvas colors to theme",
                 "App Scale",
@@ -1984,7 +1983,15 @@ mod tests {
         assert_eq!(app.view.account.profile_section, ProfileSection::Appearance);
         let appearance_rects = run_frames(&ctx, &mut app, &mut time, 8);
         assert!(appearance_rects.iter().any(|(text, _)| text == "App Scale"));
-        assert!(appearance_rects.iter().any(|(text, _)| text == "Change"));
+        assert!(
+            appearance_rects
+                .iter()
+                .any(|(text, _)| text == "Built-in · Light studio"
+                    || text == "Built-in · Dark studio")
+        );
+        assert!(
+            !appearance_rects.iter().any(|(text, _)| text == "Change")
+        );
         assert!(
             appearance_rects
                 .iter()

@@ -778,6 +778,7 @@ fn draw_appearance_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     let card = crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
+        .stroke_pad(1)
         .corner_radius(12)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
@@ -793,26 +794,21 @@ fn draw_appearance_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
             );
             ui.add_space(8.0);
 
-            let pill_bg = crate::motion::lerp_color(t.secondary_btn_bg(), t.accent_soft, hov_t);
-            let pill_fg = crate::motion::lerp_color(t.text, t.accent, hov_t);
-            let pill_border = crate::motion::lerp_color(t.control_border(), t.accent, hov_t);
-            let icon_d = 12.0;
-            let gap = 5.0;
-            let pill_galley = ui.painter().layout_no_wrap(
-                "Change".to_string(),
-                crate::theme::ui_button_font(11.5),
-                pill_fg,
-            );
-            let pill_size = Vec2::new((pill_galley.size().x + icon_d + gap + 18.0).ceil(), 26.0);
+            let btn_size = Vec2::splat(28.0);
             let row_w = ui.available_width().max(80.0);
-            let text_w = (row_w - pill_size.x - 8.0).max(40.0);
+            let text_w = (row_w - btn_size.x - 8.0).max(40.0);
+            let btn_bg = crate::motion::lerp_color(t.secondary_btn_bg(), t.accent_soft, hov_t);
+            let btn_fg = crate::motion::lerp_color(t.text_muted, t.accent, hov_t);
+            let btn_border = crate::motion::lerp_color(t.control_border(), t.accent, hov_t);
 
             ui.horizontal(|ui| {
+                ui.set_width(row_w);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.allocate_ui_with_layout(
                     Vec2::new(text_w, 34.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.set_min_width(text_w);
                         ui.set_max_width(text_w);
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let name_color = crate::motion::lerp_color(t.text, t.accent, hov_t);
@@ -835,30 +831,21 @@ fn draw_appearance_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                         );
                     },
                 );
-                let (pill_rect, _) = ui.allocate_exact_size(pill_size, Sense::hover());
+                let (btn_rect, _) = ui.allocate_exact_size(btn_size, Sense::hover());
                 let p = ui.painter();
-                let radius = CornerRadius::same(13);
-                p.rect_filled(pill_rect, radius, pill_bg);
+                let radius = CornerRadius::same(8);
+                p.rect_filled(btn_rect, radius, btn_bg);
                 p.rect_stroke(
-                    pill_rect,
+                    btn_rect,
                     radius,
-                    Stroke::new(1.0, pill_border),
+                    Stroke::new(1.0, btn_border),
                     StrokeKind::Inside,
                 );
-                let content_w = icon_d + gap + pill_galley.size().x;
-                let start_x = pill_rect.center().x - content_w * 0.5;
-                let icon_r = Rect::from_center_size(
-                    pos2(start_x + icon_d * 0.5, pill_rect.center().y),
-                    Vec2::splat(icon_d),
-                );
-                paint_icon(p, icon_r, Icon::Palette, pill_fg);
-                p.galley(
-                    pos2(
-                        icon_r.right() + gap,
-                        pill_rect.center().y - pill_galley.size().y * 0.5,
-                    ),
-                    pill_galley,
-                    pill_fg,
+                paint_icon(
+                    p,
+                    Rect::from_center_size(btn_rect.center(), Vec2::splat(14.0)),
+                    Icon::NextPage,
+                    btn_fg,
                 );
             });
         });
@@ -3042,7 +3029,7 @@ mod auto_contrast_ui_tests {
         shapes_after
     }
 
-    fn find_large_theme_preview_rect(
+    pub(super) fn find_large_theme_preview_rect(
         shapes: &[egui::epaint::ClippedShape],
         fill: egui::Color32,
     ) -> Option<egui::Rect> {
@@ -3076,6 +3063,28 @@ mod auto_contrast_ui_tests {
         last
     }
 
+    pub(super) fn find_corner_chevron_button_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        preview_rect: egui::Rect,
+    ) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, preview_rect: egui::Rect) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(r)
+                    if (27.5..=28.5).contains(&r.rect.width())
+                        && (27.5..=28.5).contains(&r.rect.height())
+                        && r.rect.top() > preview_rect.bottom()
+                        && r.rect.right() <= preview_rect.right() + 1.5
+                        && r.rect.left() > preview_rect.center().x =>
+                {
+                    Some(r.rect)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, preview_rect)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| visit(&cs.shape, preview_rect))
+    }
+
     fn assert_infinite_sidebar_opens_preset_modal(
         ctx: &egui::Context,
         app: &mut PaperCraftApp,
@@ -3087,17 +3096,52 @@ mod auto_contrast_ui_tests {
         let light_tokens = Tokens::light();
         let preview_r = find_large_theme_preview_rect(&shapes_off, light_tokens.canvas_bg)
             .expect("enlarged active theme preview should render directly in Appearance");
-        let change_r = find_exact_text_rect_in_shapes(&shapes_off, "Change")
-            .expect("Change pill should render on active theme preview card");
+        let corner_btn_r = find_corner_chevron_button_rect(&shapes_off, preview_r)
+            .expect("icon-only chevron button should sit in the right corner below the preview");
         let auto_adapt_r =
             find_text_rect_in_shapes(&shapes_off, "Auto-adapt canvas colors to theme")
                 .expect("Auto-adapt switch should render on Appearance tab");
 
         assert!(preview_r.bottom() < auto_adapt_r.top());
-        assert!(change_r.top() > preview_r.bottom() && change_r.bottom() < auto_adapt_r.top());
+        assert!(
+            corner_btn_r.top() > preview_r.bottom() && corner_btn_r.bottom() < auto_adapt_r.top()
+        );
+        assert!(
+            (corner_btn_r.right() - preview_r.right()).abs() <= 1.5,
+            "corner button {corner_btn_r:?} should align flush with preview right edge {}",
+            preview_r.right()
+        );
+        assert!(find_exact_text_rect_in_shapes(&shapes_off, "Change").is_none());
         assert!(find_text_rect_in_shapes(&shapes_off, "Theme Presets").is_none());
         assert!(find_exact_text_rect_in_shapes(&shapes_off, "Infinite").is_none());
         assert!(find_text_rect_in_shapes(&shapes_off, "Built-in · Light studio").is_some());
+
+        // Hovering the card must never shift the preview or controls below it.
+        let mut shapes_hov = Vec::new();
+        for _ in 0..12 {
+            let mut hov_in = base_input();
+            hov_in
+                .events
+                .push(egui::Event::PointerMoved(preview_r.center()));
+            shapes_hov = run_editor_frame(ctx, app, hov_in, time_s);
+        }
+        let auto_adapt_hov_r =
+            find_text_rect_in_shapes(&shapes_hov, "Auto-adapt canvas colors to theme")
+                .expect("Auto-adapt switch while hovering preview card");
+        let corner_btn_hov_r = find_corner_chevron_button_rect(&shapes_hov, preview_r)
+            .expect("corner button must not move on hover");
+        assert!(
+            (auto_adapt_hov_r.top() - auto_adapt_r.top()).abs() <= 0.01,
+            "hovering active theme preview shifted Auto-adapt from {} to {}",
+            auto_adapt_r.top(),
+            auto_adapt_hov_r.top()
+        );
+        assert!(
+            (corner_btn_hov_r.center().y - corner_btn_r.center().y).abs() <= 0.01,
+            "hovering active theme preview shifted corner button from {:?} to {:?}",
+            corner_btn_r,
+            corner_btn_hov_r
+        );
 
         // Clicking the enlarged active theme preview opens the centered Themes modal.
         let _ = click_at(ctx, app, preview_r.center(), time_s);
@@ -3875,7 +3919,7 @@ mod tests {
         assert!(app_texts.contains("Appearance"));
         assert!(app_texts.contains("Light"));
         assert!(app_texts.contains("Built-in · Light studio"));
-        assert!(app_texts.contains("Change"));
+        assert!(!app_texts.contains("Change"));
         assert!(app_texts.contains("How Infinite works"));
         assert!(!app_texts.contains("Theme Presets"));
         assert!(!app_texts.contains("Hue"));
@@ -5314,9 +5358,19 @@ mod tests {
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
 
         // Narrow phone Appearance tab shows enlarged preview directly plus Auto-adapt & Sync.
-        let change_r =
+        let preview_tokens = Tokens::for_prefs(&app.session.prefs);
+        let preview_r = auto_contrast_ui_tests::find_large_theme_preview_rect(
+            &shapes_sidebar,
+            preview_tokens.canvas_bg,
+        )
+        .expect("enlarged active theme preview on phone");
+        let corner_btn_r =
+            auto_contrast_ui_tests::find_corner_chevron_button_rect(&shapes_sidebar, preview_r)
+                .expect("icon-only chevron button in phone active theme preview corner");
+        assert!(
             auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_sidebar, "Change")
-                .expect("Change pill on phone active theme preview");
+                .is_none()
+        );
         assert!(
             auto_contrast_ui_tests::find_text_rect_in_shapes(
                 &shapes_sidebar,
@@ -5363,7 +5417,7 @@ mod tests {
             }
             shapes
         };
-        let shapes_modal = click_phone(&ctx, &mut app, change_r.center(), &mut time_s);
+        let shapes_modal = click_phone(&ctx, &mut app, corner_btn_r.center(), &mut time_s);
         assert_eq!(
             app.view.active_modal,
             Some(crate::modal::ActiveModal::ThemePicker)
@@ -5405,8 +5459,8 @@ mod tests {
             "Starter preset cards at 360px must fit inside phone viewport bounds"
         );
         assert!(
-            change_r.left() >= 0.0 && change_r.right() <= 360.0,
-            "Appearance preview Change pill must fit inside phone viewport bounds"
+            corner_btn_r.left() >= 0.0 && corner_btn_r.right() <= 360.0,
+            "Appearance preview corner button must fit inside phone viewport bounds"
         );
     }
 
@@ -5440,10 +5494,15 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ =
-                auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, wide_input(), &mut time_s);
-            let shapes =
-                auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, wide_input(), &mut time_s);
+            let mut shapes = Vec::new();
+            for _ in 0..12 {
+                shapes = auto_contrast_ui_tests::run_editor_frame(
+                    &ctx,
+                    &mut app,
+                    wide_input(),
+                    &mut time_s,
+                );
+            }
 
             let panel_left_min = 1440.0 - DEFAULT_INSPECTOR_WIDTH;
             let settings_r =
@@ -5454,9 +5513,15 @@ mod tests {
                 "Stylus, appearance, and system.",
             )
             .expect("Settings subtitle");
-            let change_r =
-                auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes, "Change")
-                    .expect("Change pill on active theme preview card");
+            let preview_tokens = Tokens::for_prefs(&app.session.prefs);
+            let preview_r = auto_contrast_ui_tests::find_large_theme_preview_rect(
+                &shapes,
+                preview_tokens.canvas_bg,
+            )
+            .expect("enlarged active theme preview");
+            let corner_btn_r =
+                auto_contrast_ui_tests::find_corner_chevron_button_rect(&shapes, preview_r)
+                    .expect("icon-only chevron button on active theme preview card");
             let custom_r =
                 auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Custom Theme")
                     .expect("Active theme label on enlarged preview card");
@@ -5470,7 +5535,7 @@ mod tests {
                 ("Settings", settings_r),
                 ("subtitle", subtitle_r),
                 ("Custom Theme", custom_r),
-                ("Change", change_r),
+                ("corner button", corner_btn_r),
                 ("Auto-adapt", auto_adapt_r),
             ] {
                 assert!(
@@ -5479,8 +5544,13 @@ mod tests {
                 );
             }
             assert!(
-                custom_r.right() < change_r.left(),
-                "{theme} {hex}: theme label {custom_r:?} should sit to the left of Change pill {change_r:?}"
+                custom_r.right() < corner_btn_r.left(),
+                "{theme} {hex}: theme label {custom_r:?} should sit to the left of corner button {corner_btn_r:?}"
+            );
+            assert!(
+                (corner_btn_r.right() - preview_r.right()).abs() <= 1.5,
+                "{theme} {hex}: corner button {corner_btn_r:?} should align flush with preview right edge {}",
+                preview_r.right()
             );
         }
     }

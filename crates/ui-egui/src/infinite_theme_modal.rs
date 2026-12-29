@@ -536,7 +536,7 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(sidebar_text.contains("Magenta Pop"));
-        assert!(sidebar_text.contains("Change"));
+        assert!(!sidebar_text.contains("Change"));
         assert!(sidebar_text.contains("How Infinite works"));
         assert!(!sidebar_text.contains("Theme Presets"));
     }

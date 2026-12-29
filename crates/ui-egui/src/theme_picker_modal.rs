@@ -482,17 +482,28 @@ fn paint_preview_page(
     let lw = (page.width() - if large { 20.0 } else { 12.0 }).max(4.0);
     p.rect_filled(
         Rect::from_min_size(
-            pos2(lx, page.top() + if large { 9.0 } else { 5.0 }),
+            pos2(lx, page.top() + if large { 8.0 } else { 5.0 }),
             Vec2::new(lw * 0.58, if large { 3.5 } else { 2.5 }),
         ),
         CornerRadius::same(1),
         preview.accent,
     );
-    let line_start_y = page.top() + if large { 19.0 } else { 12.0 };
-    let line_step = if large { 8.0 } else { 6.0 };
+    let caption_galley = (large && page.width() >= 112.0 && page.height() >= 42.0).then(|| {
+        p.layout_no_wrap(
+            "Paper & ink unchanged".to_string(),
+            FontId::proportional(9.5),
+            Color32::from_rgb(0x64, 0x74, 0x8B),
+        )
+    });
+    let caption_top = caption_galley
+        .as_ref()
+        .map(|g| page.bottom() - g.size().y - 6.0);
+    let max_line_y = caption_top.map_or(page.bottom() - 4.0, |top| top - 4.0);
+    let line_start_y = page.top() + if large { 17.0 } else { 12.0 };
+    let line_step = if large { 7.0 } else { 6.0 };
     for (i, frac) in [0.92_f32, 0.76, 0.84].into_iter().enumerate() {
         let ly = line_start_y + i as f32 * line_step;
-        if ly + 2.0 > page.bottom() - 4.0 {
+        if ly + 2.0 > max_line_y {
             break;
         }
         p.rect_filled(
@@ -501,17 +512,9 @@ fn paint_preview_page(
             Color32::from_rgb(0x64, 0x74, 0x8B).gamma_multiply(0.45),
         );
     }
-    if large && page.width() >= 112.0 && page.height() >= 42.0 {
-        let caption_g = p.layout_no_wrap(
-            "Paper & ink unchanged".to_string(),
-            FontId::proportional(9.5),
-            Color32::from_rgb(0x64, 0x74, 0x8B),
-        );
+    if let (Some(caption_g), Some(top)) = (caption_galley, caption_top) {
         p.galley(
-            pos2(
-                page.left() + 10.0,
-                page.bottom() - caption_g.size().y - 6.0,
-            ),
+            pos2(page.left() + 10.0, top),
             caption_g,
             Color32::from_rgb(0x64, 0x74, 0x8B),
         );
@@ -541,6 +544,7 @@ fn draw_theme_card(ui: &mut egui::Ui, spec: ThemeCardSpec<'_>, t: &Tokens) -> Th
     let card = crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
+        .stroke_pad(1)
         .corner_radius(10)
         .inner_margin(Margin::symmetric(8, 7))
         .show(ui, |ui| {
@@ -1254,5 +1258,69 @@ mod tests {
 
         click_label(&ctx, &mut app, &mut time, "Done");
         assert_eq!(app.view.active_modal, None);
+    }
+
+    #[test]
+    fn large_studio_preview_keeps_ruled_lines_above_caption() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::light();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(400.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                draw_studio_theme_preview(
+                    ui,
+                    &tokens,
+                    320.0,
+                    ACTIVE_THEME_PREVIEW_HEIGHT,
+                    Some("Notebook"),
+                    None,
+                );
+            },
+        );
+        let mut caption_top = None;
+        let mut ruled_lines = Vec::new();
+        fn visit(
+            s: &egui::Shape,
+            caption_top: &mut Option<f32>,
+            ruled_lines: &mut Vec<Rect>,
+        ) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text() == "Paper & ink unchanged" => {
+                    *caption_top = Some(t.pos.y + t.galley.rect.top());
+                }
+                egui::Shape::Rect(r) if (1.4..=1.8).contains(&r.rect.height()) => {
+                    ruled_lines.push(r.rect);
+                }
+                egui::Shape::Vec(v) => {
+                    for c in v {
+                        visit(c, caption_top, ruled_lines);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            visit(&cs.shape, &mut caption_top, &mut ruled_lines);
+        }
+        out.drop_without_applying_deltas();
+        let cap_top = caption_top.expect("caption should render in large studio preview");
+        // Filter ruled lines sitting horizontally inside the page area (right of the sidebar).
+        let page_lines: Vec<Rect> = ruled_lines
+            .into_iter()
+            .filter(|r| r.left() > 100.0)
+            .collect();
+        assert!(!page_lines.is_empty(), "expected ruled lines inside page");
+        for line in page_lines {
+            assert!(
+                line.bottom() + 3.0 <= cap_top,
+                "ruled line {line:?} overlapped or crowded caption top {cap_top}"
+            );
+        }
     }
 }
