@@ -69,11 +69,13 @@ pub use compatibility::ServerCompatibilityStatus;
 /// v17 adds `InfiniteThemeConfig::toolbar_color` and `InfiniteThemePreset::toolbar_color` so
 /// older v16 servers cannot silently drop custom toolbar/tab strip colors when re-serializing
 /// `studio_prefs`.
-pub const PROTOCOL_VERSION: u32 = 17;
+/// v18 adds End-to-End Encryption (E2EE) key bundles, account encryption states, and opaque
+/// ciphertext payload fields for notebooks, folders, and studio preferences.
+pub const PROTOCOL_VERSION: u32 = 18;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
-pub const MIN_COMPATIBLE_SERVER_VERSION: &str = "0.11.0";
+pub const MIN_COMPATIBLE_SERVER_VERSION: &str = "0.17.6";
 pub const DEFAULT_SERVER_PORT: u16 = 8787;
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8787";
 
@@ -94,6 +96,172 @@ pub const ERR_CODE_PASSWORD_CHANGE_REQUIRED: &str = "password_change_required";
 pub const ERR_CODE_ACCOUNT_IN_TRASH: &str = "account_in_trash";
 pub const ERR_CODE_EMAIL_IN_TRASH: &str = "email_in_trash";
 pub const ERR_CODE_USERNAME_IN_TRASH: &str = "username_in_trash";
+pub const ERR_CODE_E2EE_REQUIRED: &str = "e2ee_required";
+
+pub const E2EE_BUNDLE_VERSION: u32 = 1;
+pub const E2EE_ARGON2_ALGORITHM: &str = "argon2id";
+pub const E2EE_ARGON2_VERSION: u32 = 0x13;
+pub const E2EE_ARGON2_DEFAULT_M_COST_KIB: u32 = 32_768;
+pub const E2EE_ARGON2_MIN_M_COST_KIB: u32 = 8_192;
+pub const E2EE_ARGON2_MAX_M_COST_KIB: u32 = 131_072;
+pub const E2EE_ARGON2_DEFAULT_T_COST: u32 = 3;
+pub const E2EE_ARGON2_MIN_T_COST: u32 = 1;
+pub const E2EE_ARGON2_MAX_T_COST: u32 = 10;
+pub const E2EE_ARGON2_DEFAULT_P_COST: u32 = 1;
+pub const E2EE_ARGON2_MIN_P_COST: u32 = 1;
+pub const E2EE_ARGON2_MAX_P_COST: u32 = 4;
+pub const MAX_E2EE_BUNDLE_FIELD_LEN: usize = 512;
+
+/// Account-level end-to-end encryption lifecycle state stored on the server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum E2eeAccountState {
+    #[default]
+    LegacyPlaintext,
+    Upgrading,
+    Active,
+}
+
+/// Bounded Argon2id KDF parameters persisted inside an [`E2eeKeyBundle`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeKdfParams {
+    pub algorithm: String,
+    pub version: u32,
+    pub m_cost_kib: u32,
+    pub t_cost: u32,
+    pub p_cost: u32,
+}
+
+impl Default for E2eeKdfParams {
+    fn default() -> Self {
+        Self {
+            algorithm: E2EE_ARGON2_ALGORITHM.to_string(),
+            version: E2EE_ARGON2_VERSION,
+            m_cost_kib: E2EE_ARGON2_DEFAULT_M_COST_KIB,
+            t_cost: E2EE_ARGON2_DEFAULT_T_COST,
+            p_cost: E2EE_ARGON2_DEFAULT_P_COST,
+        }
+    }
+}
+
+impl E2eeKdfParams {
+    /// Rejects unsupported algorithms or extreme costs that could exhaust memory or CPU.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.algorithm != E2EE_ARGON2_ALGORITHM {
+            return Err(ProtocolError::InvalidPayload(format!(
+                "unsupported KDF algorithm `{}`",
+                self.algorithm
+            )));
+        }
+        if self.version != E2EE_ARGON2_VERSION {
+            return Err(ProtocolError::InvalidPayload(format!(
+                "unsupported Argon2id version {}",
+                self.version
+            )));
+        }
+        if !(E2EE_ARGON2_MIN_M_COST_KIB..=E2EE_ARGON2_MAX_M_COST_KIB).contains(&self.m_cost_kib) {
+            return Err(ProtocolError::InvalidPayload(
+                "Argon2id memory cost is outside supported bounds".to_string(),
+            ));
+        }
+        if !(E2EE_ARGON2_MIN_T_COST..=E2EE_ARGON2_MAX_T_COST).contains(&self.t_cost) {
+            return Err(ProtocolError::InvalidPayload(
+                "Argon2id iteration count is outside supported bounds".to_string(),
+            ));
+        }
+        if !(E2EE_ARGON2_MIN_P_COST..=E2EE_ARGON2_MAX_P_COST).contains(&self.p_cost) {
+            return Err(ProtocolError::InvalidPayload(
+                "Argon2id parallelism is outside supported bounds".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Encrypted key bundle storing only salts, KDF params, and independently wrapped copies of the DEK.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeKeyBundle {
+    pub bundle_version: u32,
+    pub key_epoch: u32,
+    pub account_tag_hex: String,
+    pub kdf: E2eeKdfParams,
+    pub password_salt_b64: String,
+    pub password_wrapped_dek_b64: String,
+    pub recovery_salt_b64: String,
+    pub recovery_wrapped_dek_b64: String,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+impl E2eeKeyBundle {
+    /// Performs structural and bound validation without needing any secret key material.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.bundle_version != E2EE_BUNDLE_VERSION {
+            return Err(ProtocolError::InvalidPayload(format!(
+                "unsupported E2EE key bundle version {}",
+                self.bundle_version
+            )));
+        }
+        if self.key_epoch == 0 {
+            return Err(ProtocolError::InvalidPayload(
+                "E2EE key_epoch must be greater than zero".to_string(),
+            ));
+        }
+        if self.account_tag_hex.len() != 16
+            || !self
+                .account_tag_hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(ProtocolError::InvalidPayload(
+                "invalid E2EE account tag".to_string(),
+            ));
+        }
+        self.kdf.validate()?;
+        for (label, value) in [
+            ("password_salt_b64", self.password_salt_b64.as_str()),
+            (
+                "password_wrapped_dek_b64",
+                self.password_wrapped_dek_b64.as_str(),
+            ),
+            ("recovery_salt_b64", self.recovery_salt_b64.as_str()),
+            (
+                "recovery_wrapped_dek_b64",
+                self.recovery_wrapped_dek_b64.as_str(),
+            ),
+        ] {
+            if value.is_empty() || value.len() > MAX_E2EE_BUNDLE_FIELD_LEN {
+                return Err(ProtocolError::InvalidPayload(format!(
+                    "E2EE field `{label}` is empty or exceeds maximum length"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeBundleResponse {
+    pub e2ee_state: E2eeAccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<E2eeKeyBundle>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertE2eeBundleRequest {
+    pub bundle: E2eeKeyBundle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinalizeE2eeUpgradeRequest {
+    pub key_epoch: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinalizeE2eeUpgradeResponse {
+    pub e2ee_state: E2eeAccountState,
+    pub server_cursor: u64,
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -474,6 +642,8 @@ pub struct UserProfile {
     pub created_at_ms: i64,
     #[serde(default)]
     pub must_change_password: bool,
+    #[serde(default)]
+    pub e2ee_state: E2eeAccountState,
 }
 
 impl UserProfile {
@@ -497,6 +667,8 @@ pub struct RegisterRequest {
     pub display_name: Option<String>,
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2ee_key_bundle: Option<E2eeKeyBundle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,6 +712,8 @@ pub struct UpdateProfileRequest {
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_key_bundle: Option<E2eeKeyBundle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,6 +748,8 @@ pub struct AuthResponse {
     pub user: UserProfile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2ee_key_bundle: Option<E2eeKeyBundle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -585,6 +761,7 @@ pub struct RemoteNotebookRecord {
     pub updated_at_ms: i64,
     #[serde(default)]
     pub deleted_at_ms: Option<i64>,
+    #[serde(default)]
     pub title: String,
     pub content_hash: String,
     #[serde(default)]
@@ -595,6 +772,10 @@ pub struct RemoteNotebookRecord {
     pub meta_updated_at_ms: i64,
     #[serde(default)]
     pub document: Option<Document>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_blob_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -602,6 +783,7 @@ pub struct RemoteFolderRecord {
     pub folder_id: String,
     pub version: u64,
     pub cursor: u64,
+    #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub color_hex: Option<String>,
@@ -609,6 +791,10 @@ pub struct RemoteFolderRecord {
     pub updated_at_ms: i64,
     #[serde(default)]
     pub deleted_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_payload_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -616,7 +802,12 @@ pub struct RemotePrefsRecord {
     pub version: u64,
     pub updated_at_ms: i64,
     pub content_hash: String,
-    pub prefs: UserStudioConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<UserStudioConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_prefs_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -636,6 +827,10 @@ pub struct SyncPullResponse {
     pub folders: Vec<RemoteFolderRecord>,
     #[serde(default)]
     pub studio_prefs: Option<RemotePrefsRecord>,
+    #[serde(default)]
+    pub e2ee_state: E2eeAccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2ee_key_bundle: Option<E2eeKeyBundle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -655,12 +850,17 @@ pub struct LocalNotebookChange {
     pub meta_updated_at_ms: i64,
     #[serde(default)]
     pub document: Option<Document>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_blob_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalFolderChange {
     pub folder_id: String,
     pub base_version: u64,
+    #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub color_hex: Option<String>,
@@ -668,13 +868,22 @@ pub struct LocalFolderChange {
     pub updated_at_ms: i64,
     #[serde(default)]
     pub deleted_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_payload_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalPrefsPush {
     pub base_version: u64,
     pub content_hash: String,
-    pub prefs: UserStudioConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<UserStudioConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_prefs_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

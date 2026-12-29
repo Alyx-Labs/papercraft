@@ -335,3 +335,221 @@ pub fn available_disk_space_bytes(path: &std::path::Path) -> Option<u64> {
         Some(u64_fn(num, sel(c"unsignedLongLongValue")))
     }
 }
+
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    static kSecClass: *const c_void;
+    static kSecClassGenericPassword: *const c_void;
+    static kSecAttrService: *const c_void;
+    static kSecAttrAccount: *const c_void;
+    static kSecValueData: *const c_void;
+    static kSecReturnData: *const c_void;
+    static kSecMatchLimit: *const c_void;
+    static kSecMatchLimitOne: *const c_void;
+    static kSecAttrAccessible: *const c_void;
+    static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: *const c_void;
+    fn SecItemAdd(attributes: *const c_void, result: *mut *const c_void) -> i32;
+    fn SecItemCopyMatching(query: *const c_void, result: *mut *const c_void) -> i32;
+    fn SecItemUpdate(query: *const c_void, attributes_to_update: *const c_void) -> i32;
+    fn SecItemDelete(query: *const c_void) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFAllocatorDefault: *const c_void;
+    static kCFBooleanTrue: *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+    fn CFDictionaryCreateMutable(
+        allocator: *const c_void,
+        capacity: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> *mut c_void;
+    fn CFDictionarySetValue(dict: *mut c_void, key: *const c_void, value: *const c_void);
+    fn CFStringCreateWithBytes(
+        alloc: *const c_void,
+        bytes: *const u8,
+        num_bytes: isize,
+        encoding: u32,
+        is_external_representation: u8,
+    ) -> *const c_void;
+    fn CFDataCreate(alloc: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+    fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
+    fn CFDataGetLength(the_data: *const c_void) -> isize;
+    fn CFRelease(cf: *const c_void);
+}
+
+const ERR_SEC_SUCCESS: i32 = 0;
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
+const KCF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const MAX_KEYCHAIN_SECRET_BYTES: usize = 2560;
+
+struct OwnedCf(*const c_void);
+
+impl Drop for OwnedCf {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Releases a CoreFoundation object returned with a +1 retain count.
+            unsafe { CFRelease(self.0) };
+            self.0 = std::ptr::null();
+        }
+    }
+}
+
+fn cf_utf8(s: &str) -> Option<OwnedCf> {
+    // SAFETY: Creates an immutable CFString from valid UTF-8 bytes copied immediately by CoreFoundation.
+    let ptr = unsafe {
+        CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            s.as_ptr(),
+            s.len() as isize,
+            KCF_STRING_ENCODING_UTF8,
+            0,
+        )
+    };
+    (!ptr.is_null()).then_some(OwnedCf(ptr))
+}
+
+fn cf_data(bytes: &[u8]) -> Option<OwnedCf> {
+    // SAFETY: Creates an immutable CFData copying `bytes`.
+    let ptr = unsafe { CFDataCreate(kCFAllocatorDefault, bytes.as_ptr(), bytes.len() as isize) };
+    (!ptr.is_null()).then_some(OwnedCf(ptr))
+}
+
+fn keychain_base_query(service: &str, account: &str) -> Option<(OwnedCf, OwnedCf, OwnedCf)> {
+    let cf_service = cf_utf8(service)?;
+    let cf_account = cf_utf8(account)?;
+    // SAFETY: Creates a mutable CoreFoundation dictionary using standard type callbacks.
+    let dict = unsafe {
+        CFDictionaryCreateMutable(
+            kCFAllocatorDefault,
+            0,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks,
+        )
+    };
+    if dict.is_null() {
+        return None;
+    }
+    // SAFETY: All keys and values are valid CoreFoundation objects retained by `dict`.
+    unsafe {
+        CFDictionarySetValue(dict, kSecClass, kSecClassGenericPassword);
+        CFDictionarySetValue(dict, kSecAttrService, cf_service.0);
+        CFDictionarySetValue(dict, kSecAttrAccount, cf_account.0);
+    }
+    Some((OwnedCf(dict), cf_service, cf_account))
+}
+
+/// Stores or updates a device encryption key blob in macOS Keychain Services (this device only).
+pub fn keychain_store_secret(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+    let acct = account.trim();
+    if acct.is_empty() || secret.is_empty() || secret.len() > MAX_KEYCHAIN_SECRET_BYTES {
+        return Err("Keychain account or secret length is invalid.".to_string());
+    }
+    let (query, _s, _a) = keychain_base_query(service, acct)
+        .ok_or_else(|| "Failed to construct macOS Keychain query.".to_string())?;
+    let data = cf_data(secret).ok_or_else(|| "Failed to allocate Keychain secret data.".to_string())?;
+    // SAFETY: Adds `kSecValueData` and `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` to `query`.
+    let status = unsafe {
+        let dict = query.0 as *mut c_void;
+        CFDictionarySetValue(dict, kSecValueData, data.0);
+        CFDictionarySetValue(
+            dict,
+            kSecAttrAccessible,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        );
+        SecItemAdd(query.0, std::ptr::null_mut())
+    };
+    if status == ERR_SEC_SUCCESS {
+        return Ok(());
+    }
+    if status == ERR_SEC_DUPLICATE_ITEM {
+        let (update_query, _s2, _a2) = keychain_base_query(service, acct)
+            .ok_or_else(|| "Failed to construct macOS Keychain update query.".to_string())?;
+        // SAFETY: Builds an update dictionary containing `kSecValueData` and updates the existing item.
+        let update_status = unsafe {
+            let upd = CFDictionaryCreateMutable(
+                kCFAllocatorDefault,
+                0,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks,
+            );
+            if upd.is_null() {
+                return Err("Failed to allocate macOS Keychain update dictionary.".to_string());
+            }
+            let upd_guard = OwnedCf(upd);
+            CFDictionarySetValue(upd, kSecValueData, data.0);
+            CFDictionarySetValue(
+                upd,
+                kSecAttrAccessible,
+                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            );
+            SecItemUpdate(update_query.0, upd_guard.0)
+        };
+        if update_status == ERR_SEC_SUCCESS {
+            return Ok(());
+        }
+        return Err(format!("macOS Keychain update failed (OSStatus {update_status})."));
+    }
+    Err(format!("macOS Keychain store failed (OSStatus {status})."))
+}
+
+/// Reads a device encryption key blob from macOS Keychain Services (`Ok(None)` if absent).
+pub fn keychain_load_secret(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+    let acct = account.trim();
+    if acct.is_empty() {
+        return Err("Keychain account must not be empty.".to_string());
+    }
+    let (query, _s, _a) = keychain_base_query(service, acct)
+        .ok_or_else(|| "Failed to construct macOS Keychain query.".to_string())?;
+    let mut result: *const c_void = std::ptr::null();
+    // SAFETY: Queries a single matching item and receives a +1 retained `CFDataRef` on success.
+    let status = unsafe {
+        let dict = query.0 as *mut c_void;
+        CFDictionarySetValue(dict, kSecReturnData, kCFBooleanTrue);
+        CFDictionarySetValue(dict, kSecMatchLimit, kSecMatchLimitOne);
+        SecItemCopyMatching(query.0, &mut result)
+    };
+    if status == ERR_SEC_ITEM_NOT_FOUND {
+        return Ok(None);
+    }
+    if status != ERR_SEC_SUCCESS {
+        return Err(format!("macOS Keychain load failed (OSStatus {status})."));
+    }
+    if result.is_null() {
+        return Ok(None);
+    }
+    let cf_guard = OwnedCf(result);
+    // SAFETY: `cf_guard.0` is a valid `CFDataRef` returned by `SecItemCopyMatching` when `kSecReturnData` is true.
+    let bytes = unsafe {
+        let len = CFDataGetLength(cf_guard.0);
+        if len <= 0 || len as usize > MAX_KEYCHAIN_SECRET_BYTES {
+            return Ok(None);
+        }
+        let ptr = CFDataGetBytePtr(cf_guard.0);
+        if ptr.is_null() {
+            return Ok(None);
+        }
+        std::slice::from_raw_parts(ptr, len as usize).to_vec()
+    };
+    Ok(Some(bytes))
+}
+
+/// Deletes a device encryption key blob from macOS Keychain Services.
+pub fn keychain_delete_secret(service: &str, account: &str) -> Result<(), String> {
+    let acct = account.trim();
+    if acct.is_empty() {
+        return Ok(());
+    }
+    let (query, _s, _a) = keychain_base_query(service, acct)
+        .ok_or_else(|| "Failed to construct macOS Keychain query.".to_string())?;
+    // SAFETY: Deletes matching generic password entry if present.
+    let status = unsafe { SecItemDelete(query.0) };
+    if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(format!("macOS Keychain delete failed (OSStatus {status})."))
+    }
+}

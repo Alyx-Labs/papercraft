@@ -11,8 +11,12 @@
 )]
 
 pub mod client;
+pub mod crypto;
 pub mod directory_manager;
+pub mod e2ee_sync;
+pub mod encrypted_repository;
 pub mod engine;
+pub mod keystore;
 pub mod merge;
 pub mod migration;
 pub mod repository;
@@ -20,14 +24,29 @@ pub mod store;
 pub mod types;
 
 pub use client::SyncHttpClient;
+pub use crypto::{
+    AccountDek, AccountKeyContext, ArtifactKind, CryptoError, E2EE_KEY_LEN, E2EE_SALT_LEN,
+    PCE1_ACCOUNT_TAG_LEN, PCE1_HEADER_LEN, PCE1_MAGIC, Pce1Header, RecoveryKey,
+    compute_account_tag, create_key_bundle, fill_random_bytes, inspect_pce1_header,
+    is_pce1_envelope, keyed_blob_id, rewrap_bundle_with_new_password,
+    rotate_recovery_key_in_bundle, unwrap_dek_with_password, unwrap_dek_with_recovery_key,
+};
 pub use directory_manager::{
     AccountDirectoryManager, DestinationStatus, PopulatedFolderSummary,
     can_safely_delete_managed_dir, normalize_path_for_comparison, paths_overlap, uris_overlap,
 };
-pub use engine::{
-    SyncCycleDriver, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_with_recovery,
-    run_sync_cycle_with_recovery_and_info,
+pub use e2ee_sync::{
+    EncryptedPushMeta, decrypt_pull_response, decrypt_push_response, encrypt_push_request,
 };
+pub use encrypted_repository::{
+    E2EE_MIGRATION_BACKUP_SUFFIX, EncryptedNotebookRepository, InPlaceEncryptOutcome,
+    encrypt_repository_in_place,
+};
+pub use engine::{
+    SyncCycleDriver, outcome_from_full_pull, run_e2ee_sync_cycle_with_recovery_and_info,
+    run_sync_cycle, run_sync_cycle_with_recovery, run_sync_cycle_with_recovery_and_info,
+};
+pub use keystore::{KeyStoreError, MemoryOnlyKeyStore, SecureKeyStore, account_keystore_id};
 pub use merge::{
     DocumentMergeBase, MergeDecision, MergeKind, PageElementFingerprints,
     compute_document_page_elements, compute_page_elements, merge_documents_three_way,

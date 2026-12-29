@@ -135,6 +135,8 @@ fn canonical_hashes_survive_serde_json_wire_roundtrip_without_ulp_drift() {
             meta_hash: expected_meta.clone(),
             meta_updated_at_ms: 1_795_105_497_566,
             document: Some(doc),
+            encrypted_blob_b64: None,
+            ciphertext_sha256: None,
         }],
         folders: Vec::new(),
         studio_prefs: None,

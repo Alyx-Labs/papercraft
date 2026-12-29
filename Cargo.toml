@@ -46,10 +46,14 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 redb = "4.6"
 argon2 = "0.6"
+base64 = "0.22"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 sha2 = "0.11"
+subtle = "2"
 uuid = { version = "1", features = ["v4", "js"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
 getrandom = "0.4"
+zeroize = { version = "1", features = ["derive"] }
 env_logger = "0.11"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 hayro = "0.9"

@@ -27,6 +27,7 @@ const MAX_INSPECT_NOTEBOOK_BYTES: u64 = 64 * 1024 * 1024;
 pub struct PopulatedFolderSummary {
     pub notebook_count: usize,
     pub trash_count: usize,
+    pub encrypted_notebook_count: usize,
     pub has_prefs: bool,
     pub has_manifest: bool,
     pub sample_titles: Vec<String>,
@@ -494,18 +495,26 @@ impl AccountDirectoryManager {
             }
             if is_notebook_filename(&entry.name) && entry.stamp.len > 0 {
                 summary.notebook_count = summary.notebook_count.saturating_add(1);
-                if summary.sample_titles.len() < MAX_INSPECT_SAMPLE_TITLES
-                    && entry.stamp.len <= MAX_INSPECT_NOTEBOOK_BYTES
+                if entry.stamp.len <= MAX_INSPECT_NOTEBOOK_BYTES
                     && let Ok(bytes) = repo.read_bytes(RepositoryArea::Root, &entry.name)
-                    && let Ok(doc) = load_document_bytes(&bytes)
                 {
-                    let title = doc.title.trim();
-                    let label = if title.is_empty() {
-                        entry.name.clone()
-                    } else {
-                        title.to_string()
-                    };
-                    summary.sample_titles.push(label);
+                    if crate::crypto::is_pce1_envelope(&bytes) {
+                        summary.encrypted_notebook_count =
+                            summary.encrypted_notebook_count.saturating_add(1);
+                        if summary.sample_titles.len() < MAX_INSPECT_SAMPLE_TITLES {
+                            summary.sample_titles.push("Encrypted notebook".to_string());
+                        }
+                    } else if summary.sample_titles.len() < MAX_INSPECT_SAMPLE_TITLES
+                        && let Ok(doc) = load_document_bytes(&bytes)
+                    {
+                        let title = doc.title.trim();
+                        let label = if title.is_empty() {
+                            entry.name.clone()
+                        } else {
+                            title.to_string()
+                        };
+                        summary.sample_titles.push(label);
+                    }
                 }
             } else if entry.name.eq_ignore_ascii_case(STUDIO_PREFS_FILENAME) {
                 summary.has_prefs = true;

@@ -41,6 +41,10 @@ pub enum StorageError {
     VerificationFailed(String),
     #[error("corrupt storage data: {0}")]
     Corrupt(String),
+    #[error("encrypted file belongs to a different account: {0}")]
+    WrongAccount(String),
+    #[error("account encryption key is locked: {0}")]
+    EncryptionLocked(String),
 }
 
 /// Logical area inside an account's local storage repository.
@@ -123,6 +127,14 @@ pub trait LocalNotebookRepository: Send + Sync {
     fn exists(&self, area: RepositoryArea, name: &str) -> bool;
 
     fn sweep_stale_temp_files(&self, _area: RepositoryArea) {}
+
+    fn key_context(&self) -> Option<&crate::crypto::AccountKeyContext> {
+        None
+    }
+
+    fn is_encrypted(&self) -> bool {
+        false
+    }
 }
 
 /// Validates that `name` is a single safe filename without path separators or traversal segments.
@@ -165,6 +177,7 @@ pub fn is_temp_or_hidden_filename(name: &str) -> bool {
         || lower.ends_with(".part")
         || lower.ends_with(".crdownload")
         || lower.ends_with(".pcraft.bak")
+        || lower.ends_with(crate::encrypted_repository::E2EE_MIGRATION_BACKUP_SUFFIX)
         || lower.starts_with(".pcraft_tmp_")
 }
 

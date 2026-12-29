@@ -1508,3 +1508,102 @@ pub fn sync_text_input_session(
         Ok(())
     });
 }
+
+/// Stores a base64-encoded account key encrypted under Android Keystore hardware-backed AES-GCM.
+pub fn keystore_store_secret(account_key: &str, secret_b64: &str) -> Result<(), String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android keystore bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_acct = env.new_string(account_key)?;
+            let j_secret = env.new_string(secret_b64)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("keystoreStoreSecret"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::from(&j_acct), JValue::from(&j_secret)],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android Keystore store failed: {err}"))?;
+    if res == "OK" {
+        Ok(())
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}
+
+/// Loads a base64-encoded account key previously protected by Android Keystore (`Ok(None)` if absent).
+pub fn keystore_load_secret(account_key: &str) -> Result<Option<String>, String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android keystore bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_acct = env.new_string(account_key)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("keystoreLoadSecret"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::from(&j_acct)],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android Keystore load failed: {err}"))?;
+    if res == "NOT_FOUND" {
+        Ok(None)
+    } else if let Some(b64) = res.strip_prefix("OK:") {
+        Ok(Some(b64.to_string()))
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}
+
+/// Removes an account key entry from Android Keystore-backed encrypted preferences.
+pub fn keystore_delete_secret(account_key: &str) -> Result<(), String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android keystore bridge is not initialized.".to_string())?;
+    let activity =
+        current_activity().ok_or_else(|| "Android activity is unavailable.".to_string())?;
+    let res = vm
+        .attach_current_thread(|env| -> jni::errors::Result<String> {
+            let j_acct = env.new_string(account_key)?;
+            let val = env.call_method(
+                activity.as_obj(),
+                jni_str!("keystoreDeleteSecret"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::from(&j_acct)],
+            )?;
+            match val {
+                JValueOwned::Object(obj) if !obj.is_null() => {
+                    let s = env.cast_local::<JString>(obj)?;
+                    s.try_to_string(env)
+                }
+                _ => Ok(String::new()),
+            }
+        })
+        .map_err(|err| format!("Android Keystore delete failed: {err}"))?;
+    if res == "OK" {
+        Ok(())
+    } else {
+        Err(res.strip_prefix("ERR:").unwrap_or(&res).trim().to_string())
+    }
+}

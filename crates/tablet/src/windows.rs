@@ -4631,4 +4631,171 @@ mod tests {
             drop(server);
         }
     }
+
+    #[test]
+    fn credential_store_roundtrips_and_deletes_cleanly() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let target = format!("PaperCraft.Test.E2EE.{}.{nanos}", std::process::id());
+        let secret = [0xA5u8; 32];
+        assert_eq!(credential_load_secret(&target).unwrap(), None);
+        credential_store_secret(&target, &secret).unwrap();
+        let loaded = credential_load_secret(&target).unwrap();
+        let _ = credential_delete_secret(&target);
+        assert_eq!(loaded, Some(secret.to_vec()));
+        assert_eq!(credential_load_secret(&target).unwrap(), None);
+        assert!(credential_store_secret("", &secret).is_err());
+        assert!(credential_store_secret(&target, &[]).is_err());
+    }
+}
+
+const CRED_TYPE_GENERIC: u32 = 1;
+const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+const CRED_MAX_BLOB_BYTES: usize = 2560;
+const ERROR_NOT_FOUND_WIN32: u32 = 1168;
+
+#[repr(C)]
+struct CREDENTIALW {
+    flags: u32,
+    cred_type: u32,
+    target_name: *mut u16,
+    comment: *mut u16,
+    last_written_low: u32,
+    last_written_high: u32,
+    credential_blob_size: u32,
+    credential_blob: *mut u8,
+    persist: u32,
+    attribute_count: u32,
+    attributes: *mut core::ffi::c_void,
+    target_alias: *mut u16,
+    user_name: *mut u16,
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
+    fn CredReadW(
+        target_name: *const u16,
+        cred_type: u32,
+        flags: u32,
+        credential: *mut *mut CREDENTIALW,
+    ) -> i32;
+    fn CredDeleteW(target_name: *const u16, cred_type: u32, flags: u32) -> i32;
+    fn CredFree(buffer: *mut core::ffi::c_void);
+}
+
+struct OwnedCredentialPtr(*mut CREDENTIALW);
+
+impl Drop for OwnedCredentialPtr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `CredReadW` and must be freed once via `CredFree`.
+            unsafe {
+                CredFree(self.0.cast());
+            }
+            self.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+fn encode_utf16_nul(raw: &str) -> Result<Vec<u16>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Credential target name must be non-empty without NUL bytes.".to_string());
+    }
+    let mut wide: Vec<u16> = OsStr::new(trimmed).encode_wide().collect();
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Persists an opaque device encryption key blob in Windows Credential Manager (local machine only,
+/// never roaming and never written inside user document folders).
+pub fn credential_store_secret(target: &str, secret: &[u8]) -> Result<(), String> {
+    if secret.is_empty() || secret.len() > CRED_MAX_BLOB_BYTES {
+        return Err(format!(
+            "Credential secret size must be 1..={CRED_MAX_BLOB_BYTES} bytes."
+        ));
+    }
+    let mut target_w = encode_utf16_nul(target)?;
+    let mut user_w = encode_utf16_nul("papercraft-e2ee")?;
+    let mut blob = secret.to_vec();
+    let cred = CREDENTIALW {
+        flags: 0,
+        cred_type: CRED_TYPE_GENERIC,
+        target_name: target_w.as_mut_ptr(),
+        comment: std::ptr::null_mut(),
+        last_written_low: 0,
+        last_written_high: 0,
+        credential_blob_size: blob.len() as u32,
+        credential_blob: blob.as_mut_ptr(),
+        persist: CRED_PERSIST_LOCAL_MACHINE,
+        attribute_count: 0,
+        attributes: std::ptr::null_mut(),
+        target_alias: std::ptr::null_mut(),
+        user_name: user_w.as_mut_ptr(),
+    };
+    // SAFETY: All pointers in `cred` remain valid and properly aligned for the synchronous call.
+    let ok = unsafe { CredWriteW(&cred, 0) };
+    for b in &mut blob {
+        // SAFETY: Volatile zeroization clears the local key copy before freeing.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    if ok == 0 {
+        // SAFETY: Retrieves the thread-local Win32 error code immediately after `CredWriteW`.
+        let err = unsafe { GetLastError() };
+        return Err(format!(
+            "Windows Credential Manager write failed (error {err})."
+        ));
+    }
+    Ok(())
+}
+
+/// Reads an opaque device encryption key blob from Windows Credential Manager (`Ok(None)` if absent).
+pub fn credential_load_secret(target: &str) -> Result<Option<Vec<u8>>, String> {
+    let target_w = encode_utf16_nul(target)?;
+    let mut raw_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: `target_w` is NUL-terminated UTF-16 and `raw_ptr` receives a `CredFree`-owned pointer on success.
+    let ok = unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw_ptr) };
+    if ok == 0 {
+        // SAFETY: Retrieves the thread-local Win32 error code immediately after `CredReadW`.
+        let err = unsafe { GetLastError() };
+        if err == ERROR_NOT_FOUND_WIN32 {
+            return Ok(None);
+        }
+        return Err(format!(
+            "Windows Credential Manager read failed (error {err})."
+        ));
+    }
+    if raw_ptr.is_null() {
+        return Ok(None);
+    }
+    let guard = OwnedCredentialPtr(raw_ptr);
+    // SAFETY: `guard.0` was just returned non-null by `CredReadW` and remains valid until `guard` drops.
+    let out = unsafe {
+        let cred = &*guard.0;
+        let len = cred.credential_blob_size as usize;
+        if len == 0 || len > CRED_MAX_BLOB_BYTES || cred.credential_blob.is_null() {
+            return Ok(None);
+        }
+        std::slice::from_raw_parts(cred.credential_blob, len).to_vec()
+    };
+    Ok(Some(out))
+}
+
+/// Deletes an opaque device encryption key blob from Windows Credential Manager.
+pub fn credential_delete_secret(target: &str) -> Result<(), String> {
+    let target_w = encode_utf16_nul(target)?;
+    // SAFETY: `target_w` is a valid NUL-terminated UTF-16 target name.
+    let ok = unsafe { CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    if ok == 0 {
+        // SAFETY: Retrieves the thread-local Win32 error code immediately after `CredDeleteW`.
+        let err = unsafe { GetLastError() };
+        if err != ERROR_NOT_FOUND_WIN32 {
+            return Err(format!(
+                "Windows Credential Manager delete failed (error {err})."
+            ));
+        }
+    }
+    Ok(())
 }

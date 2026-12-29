@@ -287,6 +287,8 @@ impl SyncCycleDriver {
                 meta_hash: String::new(),
                 meta_updated_at_ms: tomb.deleted_at_ms,
                 document: None,
+                encrypted_blob_b64: None,
+                ciphertext_sha256: None,
             });
         }
         self.changes = changes;
@@ -491,6 +493,7 @@ impl SyncCycleDriver {
             display_name: String::new(),
             created_at_ms: 0,
             must_change_password: false,
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
         });
         let pull_resp = SyncPullResponse {
             server_cursor: self.last_pulled_cursor,
@@ -498,6 +501,8 @@ impl SyncCycleDriver {
             notebooks: Vec::new(),
             folders: std::mem::take(&mut self.pre_pull_folders),
             studio_prefs: self.pre_pull_prefs.take(),
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            e2ee_key_bundle: None,
         };
         self.finish(pull_resp, refreshed_session)
     }
@@ -597,6 +602,26 @@ pub fn run_sync_cycle_with_recovery_and_info(
     server_info: &ServerInfoResponse,
     client_version: &str,
 ) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
+    run_e2ee_sync_cycle_with_recovery_and_info(
+        client,
+        session,
+        batch,
+        server_info,
+        client_version,
+        None,
+    )
+}
+
+/// Runs a full sync cycle, sealing outbound push requests and opening inbound pull/conflict
+/// payloads in client memory when `key_ctx` is provided.
+pub fn run_e2ee_sync_cycle_with_recovery_and_info(
+    client: &SyncHttpClient,
+    session: &mut ActiveAccountSession,
+    batch: &SyncBatch,
+    server_info: &ServerInfoResponse,
+    client_version: &str,
+    key_ctx: Option<&crate::crypto::AccountKeyContext>,
+) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
     let compat = ServerCompatibilityStatus::evaluate(server_info, client_version);
     if compat.is_blocked() {
         return Err((SyncError::IncompatibleServer(compat), HashMap::new()));
@@ -606,21 +631,50 @@ pub fn run_sync_cycle_with_recovery_and_info(
     let mut did_pre_pull = false;
 
     if !batch.force_overwrite {
-        let (pre_pull, _) = client
+        let (raw_pull, _) = client
             .pull_with_refresh(session, batch.client_cursor)
             .map_err(|err| (err, HashMap::new()))?;
+        let pre_pull = match key_ctx {
+            Some(ctx) => crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull)
+                .map_err(|e| (SyncError::Crypto(e.to_string()), HashMap::new()))?,
+            None => raw_pull,
+        };
         driver.apply_pre_pull(pre_pull, batch);
         did_pre_pull = true;
     }
 
-    while let Some(req) = driver.next_push_request(batch) {
+    while let Some(plain_req) = driver.next_push_request(batch) {
         driver.note_push_dispatched();
-        match client.push_with_refresh(session, &req) {
-            Ok((resp, _)) => driver.record_push_chunk_response(resp, batch),
+        let (wire_req, push_meta) = match key_ctx {
+            Some(ctx) => {
+                let (enc, meta) = crate::e2ee_sync::encrypt_push_request(ctx, plain_req)
+                    .map_err(|e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()))?;
+                (enc, Some(meta))
+            }
+            None => (plain_req, None),
+        };
+        match client.push_with_refresh(session, &wire_req) {
+            Ok((raw_resp, _)) => {
+                let resp = match (key_ctx, push_meta.as_ref()) {
+                    (Some(ctx), Some(meta)) => {
+                        crate::e2ee_sync::decrypt_push_response(ctx, raw_resp, meta).map_err(
+                            |e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()),
+                        )?
+                    }
+                    _ => raw_resp,
+                };
+                driver.record_push_chunk_response(resp, batch);
+            }
             Err(SyncError::Server { status: 409, .. }) if driver.can_retry_http_conflict() => {
-                let (pull_resp, _) = client
+                let (raw_pull, _) = client
                     .pull_with_refresh(session, driver.pull_since_cursor())
                     .map_err(|err| (err, driver.attempted_push_bases()))?;
+                let pull_resp = match key_ctx {
+                    Some(ctx) => crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull).map_err(
+                        |e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()),
+                    )?,
+                    None => raw_pull,
+                };
                 if !driver.apply_http_conflict_pull(pull_resp, batch) {
                     break;
                 }
@@ -630,9 +684,14 @@ pub fn run_sync_cycle_with_recovery_and_info(
     }
 
     if !did_pre_pull || driver.needs_final_pull() {
-        let (pull_resp, refreshed_on_pull) = client
+        let (raw_pull, refreshed_on_pull) = client
             .pull_with_refresh(session, driver.pull_since_cursor())
             .map_err(|err| (err, driver.attempted_push_bases()))?;
+        let pull_resp = match key_ctx {
+            Some(ctx) => crate::e2ee_sync::decrypt_pull_response(ctx, raw_pull)
+                .map_err(|e| (SyncError::Crypto(e.to_string()), driver.attempted_push_bases()))?,
+            None => raw_pull,
+        };
         let token_changed = refreshed_on_pull || session.access_token != initial_refresh;
         Ok(driver.finish(pull_resp, token_changed.then(|| session.clone())))
     } else {
@@ -787,6 +846,8 @@ fn build_local_notebook_change(
         meta_hash: hashes.meta_hash,
         meta_updated_at_ms,
         document: Some(item.doc.clone()),
+        encrypted_blob_b64: None,
+        ciphertext_sha256: None,
     }
 }
 
@@ -1059,6 +1120,8 @@ mod tests {
             meta_hash: canonical_document_meta_hash(doc),
             meta_updated_at_ms: doc.meta_updated_at_ms.max(1000),
             document: Some(doc.clone()),
+            encrypted_blob_b64: None,
+            ciphertext_sha256: None,
         }
     }
 
@@ -1075,6 +1138,8 @@ mod tests {
             meta_hash: String::new(),
             meta_updated_at_ms: 1,
             document: Some(Document::default()),
+            encrypted_blob_b64: None,
+            ciphertext_sha256: None,
         };
         let single_bytes = estimate_change_bytes(&small);
         assert!(single_bytes > 50);
@@ -1158,6 +1223,7 @@ mod tests {
                 display_name: "Alice".to_string(),
                 created_at_ms: 1,
                 must_change_password: false,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
             },
             notebooks: vec![
                 remote_record_for(&remote, 2, 2),
@@ -1165,6 +1231,8 @@ mod tests {
             ],
             folders: Vec::new(),
             studio_prefs: None,
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            e2ee_key_bundle: None,
         };
         driver.apply_pre_pull(pre_pull, &batch);
 
@@ -1360,6 +1428,7 @@ mod tests {
             display_name: "Alice".to_string(),
             created_at_ms: 1,
             must_change_password: false,
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
         };
 
         let mut driver = SyncCycleDriver::new(&batch);
@@ -1370,6 +1439,8 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             &batch,
         );
@@ -1424,6 +1495,8 @@ mod tests {
                 ],
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             None,
         );
@@ -1492,6 +1565,7 @@ mod tests {
             display_name: "Alice".to_string(),
             created_at_ms: 1,
             must_change_password: false,
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
         };
 
         // Case 1: server cursor before push matches pre-pull cursor (5) -> skip final pull!
@@ -1503,6 +1577,8 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             &batch,
         );
@@ -1545,6 +1621,8 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             &batch,
         );
@@ -1587,6 +1665,7 @@ mod tests {
                 display_name: "Compat".to_string(),
                 created_at_ms: 1,
                 must_change_password: false,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1714,6 +1793,7 @@ mod tests {
                 display_name: "Http".to_string(),
                 created_at_ms: 1,
                 must_change_password: false,
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1767,6 +1847,7 @@ mod tests {
             display_name: "Prefs".to_string(),
             created_at_ms: 1,
             must_change_password: false,
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
         };
 
         let v5_prefs = UserStudioConfig {
@@ -1800,6 +1881,8 @@ mod tests {
             deleted: false,
             updated_at_ms: 1_000,
             deleted_at_ms: None,
+            encrypted_payload_b64: None,
+            ciphertext_sha256: None,
         };
 
         let batch = SyncBatch {
@@ -1815,11 +1898,15 @@ mod tests {
                 deleted: false,
                 updated_at_ms: 2_000,
                 deleted_at_ms: None,
+                encrypted_payload_b64: None,
+                ciphertext_sha256: None,
             }],
             prefs_push: Some(LocalPrefsPush {
                 base_version: 5,
                 content_hash: v6_hash.clone(),
-                prefs: v6_prefs.clone(),
+                prefs: Some(v6_prefs.clone()),
+                encrypted_prefs_b64: None,
+                ciphertext_sha256: None,
             }),
             force_overwrite: false,
         };
@@ -1835,8 +1922,12 @@ mod tests {
                     version: 5,
                     updated_at_ms: 1_000,
                     content_hash: v5_hash.clone(),
-                    prefs: v5_prefs.clone(),
+                    prefs: Some(v5_prefs.clone()),
+                    encrypted_prefs_b64: None,
+                    ciphertext_sha256: None,
                 }),
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             &batch,
         );
@@ -1885,8 +1976,12 @@ mod tests {
                     version: 5,
                     updated_at_ms: 1_000,
                     content_hash: v5_hash,
-                    prefs: v5_prefs,
+                    prefs: Some(v5_prefs),
+                    encrypted_prefs_b64: None,
+                    ciphertext_sha256: None,
                 }),
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             &batch,
         );
@@ -1913,8 +2008,12 @@ mod tests {
                     version: 6,
                     updated_at_ms: 2_000,
                     content_hash: v6_hash.clone(),
-                    prefs: v6_prefs,
+                    prefs: Some(v6_prefs),
+                    encrypted_prefs_b64: None,
+                    ciphertext_sha256: None,
                 }),
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             None,
         );
@@ -1924,7 +2023,9 @@ mod tests {
             version: 7,
             updated_at_ms: 3_000,
             content_hash: v7_hash,
-            prefs: v7_prefs,
+            prefs: Some(v7_prefs),
+            encrypted_prefs_b64: None,
+            ciphertext_sha256: None,
         };
         let picked = select_pulled_prefs(Some(v7_record.clone()), None, Some(&(6, v6_hash)));
         assert_eq!(picked, Some(v7_record));
@@ -1964,6 +2065,7 @@ mod tests {
             display_name: "Conc".to_string(),
             created_at_ms: 1,
             must_change_password: false,
+            e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
         };
         let v5_prefs = UserStudioConfig::default();
         let v5_hash = canonical_prefs_hash(&v5_prefs);
@@ -1979,8 +2081,12 @@ mod tests {
                     version: 5,
                     updated_at_ms: 1_000,
                     content_hash: v5_hash,
-                    prefs: v5_prefs,
+                    prefs: Some(v5_prefs),
+                    encrypted_prefs_b64: None,
+                    ciphertext_sha256: None,
                 }),
+                e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                e2ee_key_bundle: None,
             },
             &batch,
         );

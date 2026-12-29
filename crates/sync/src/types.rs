@@ -1665,4 +1665,8 @@ pub enum SyncError {
     Io(String),
     #[error("invalid server response: {0}")]
     InvalidResponse(String),
+    #[error("encryption error: {0}")]
+    Crypto(String),
+    #[error("account encryption key is locked")]
+    EncryptionLocked,
 }

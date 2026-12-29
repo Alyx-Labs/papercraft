@@ -28,6 +28,7 @@ const WORKSPACE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub enum StoreLoadOutcome<T> {
     Loaded(T),
     Missing,
+    Encrypted { account_tag: String },
     Corrupt(String),
     NewerSchema { found: u32, supported: u32 },
 }
@@ -185,7 +186,9 @@ pub fn can_safely_delete_account_dir(
             .as_deref()
             .is_none_or(|owner| owner.eq_ignore_ascii_case(&norm)),
         StoreLoadOutcome::Missing => true,
-        StoreLoadOutcome::Corrupt(_) | StoreLoadOutcome::NewerSchema { .. } => false,
+        StoreLoadOutcome::Encrypted { .. }
+        | StoreLoadOutcome::Corrupt(_)
+        | StoreLoadOutcome::NewerSchema { .. } => false,
     }
 }
 
@@ -559,6 +562,7 @@ pub fn load_global_state(root_dir: &Path) -> GlobalSyncState {
     match load_global_state_checked(root_dir) {
         StoreLoadOutcome::Loaded(parsed) => parsed,
         StoreLoadOutcome::Missing
+        | StoreLoadOutcome::Encrypted { .. }
         | StoreLoadOutcome::Corrupt(_)
         | StoreLoadOutcome::NewerSchema { .. } => {
             GlobalSyncState::with_defaults(default_device_name())
@@ -612,6 +616,7 @@ pub fn load_manifest(library_dir: &Path) -> SyncManifest {
     match load_manifest_checked(library_dir) {
         StoreLoadOutcome::Loaded(manifest) => manifest,
         StoreLoadOutcome::Missing
+        | StoreLoadOutcome::Encrypted { .. }
         | StoreLoadOutcome::Corrupt(_)
         | StoreLoadOutcome::NewerSchema { .. } => SyncManifest::default(),
     }
@@ -644,6 +649,11 @@ pub fn load_manifest_checked_from_repo(
     let mut manifest = match serde_json::from_slice::<SyncManifest>(&raw_bytes) {
         Ok(manifest) => manifest,
         Err(err) => {
+            if let Ok(hdr) = crate::crypto::inspect_pce1_header(&raw_bytes) {
+                return StoreLoadOutcome::Encrypted {
+                    account_tag: papercraft_sync_protocol::bytes_to_hex(&hdr.account_tag),
+                };
+            }
             log::warn!(
                 "Malformed sync manifest in `{}`: {err}",
                 repo.display_location()

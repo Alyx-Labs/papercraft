@@ -10,15 +10,24 @@ description = "Offline-first client synchronization, local manifest persistence,
 papercraft-doc.workspace = true
 papercraft-format.workspace = true
 papercraft-sync-protocol.workspace = true
+argon2.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 log.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
 ureq.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
 ureq = { workspace = true, features = ["platform-verifier"] }
