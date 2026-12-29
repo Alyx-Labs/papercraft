@@ -14,9 +14,7 @@ use papercraft_sync_protocol::{
 use serde_json::json;
 
 use crate::PaperCraftApp;
-use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
-};
+use crate::icons::{Icon, SwitchLayout, SwitchOption, paint_icon, segmented_switch};
 use crate::modal::{danger_action_button, primary_action_button, secondary_action_button};
 use crate::sync_worker::{
     SyncWorkerCommand, complete_forget_server_account, complete_sign_out,
@@ -3298,19 +3296,10 @@ pub(crate) fn render_accounts_switcher_section(
         .any(|entry| is_server_url_online(app, &entry.server_url));
     let (_, server_icon_fg, _, _) = account_icon_and_colors(true, any_server_online, t);
 
-    let mut open_add_account = false;
     crate::inspector::card_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        let avail_w = ui.available_width();
-        let add_lbl = if avail_w >= 265.0 {
-            Some("Add Account")
-        } else if avail_w >= 180.0 {
-            Some("Add")
-        } else {
-            None
-        };
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
             paint_icon(ui.painter(), ir, Icon::Account, t.accent_icon_fg());
@@ -3318,14 +3307,6 @@ pub(crate) fn render_accounts_switcher_section(
                 egui::Label::new(crate::theme::ui_heading("Other Accounts", 15.5, t.text))
                     .truncate(),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact_icon_button(ui, Icon::Plus, add_lbl, false, true, t)
-                    .on_hover_text("Sign in to a server or create another local account")
-                    .clicked()
-                {
-                    open_add_account = true;
-                }
-            });
         });
         ui.add(
             egui::Label::new(crate::theme::ui_subtitle(
@@ -3397,11 +3378,6 @@ pub(crate) fn render_accounts_switcher_section(
             }
         }
     });
-
-    if open_add_account {
-        app.view.account.add_account_mode = AddAccountMode::Server;
-        crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
-    }
 
     let _ = summary;
     render_unsynced_switch_confirmation(app, ui, t);
@@ -8505,18 +8481,19 @@ mod tests {
         );
         app.view.account.clear_quick_login_draft();
 
-        // Active Personal local card omits Upload to Server (moved to top-bar Sync button) and Add Account sits in header above it.
+        // Active Personal local card omits Upload to Server (moved to top-bar Sync button) and Add Account sits in the drawer header.
         let (clean_text, clean_shapes) = render_profile_frames(ctx, app, 5.10, 10);
         assert!(
             !clean_text.contains("Upload to Server"),
             "active local card should no longer show Upload to Server:\n{clean_text}"
         );
+        let header_y = find_profile_button_center(&clean_shapes, "Profile & Settings").y;
         let personal_y = find_profile_button_center(&clean_shapes, "Personal").y;
         let other_y = find_profile_button_center(&clean_shapes, "Other Accounts").y;
         let add_acct_y = find_profile_button_center(&clean_shapes, "Add Account").y;
         assert!(
-            personal_y < other_y && (add_acct_y - other_y).abs() < 12.0,
-            "expected Add Account in Other Accounts header below active Personal card: personal={personal_y}, other={other_y}, add={add_acct_y}"
+            add_acct_y < personal_y && personal_y < other_y && (add_acct_y - header_y).abs() < 12.0,
+            "expected Add Account in Profile & Settings header above active Personal card: header={header_y}, personal={personal_y}, other={other_y}, add={add_acct_y}"
         );
     }
 
@@ -9763,23 +9740,24 @@ mod tests {
                 text = collect_text(&shapes);
                 out.drop_without_applying_deltas();
             }
-            let expected_add_lbl = if w >= 320.0 { "Add Account" } else { "Add" };
+            let expected_add_lbl = if w >= 540.0 { "Add Account" } else { "Add" };
             assert!(text.contains(expected_add_lbl), "{text}");
             assert!(
                 !text.contains("Local (0)") && !text.contains("Local Accounts (0)"),
                 "empty Local group must not render: {text}"
             );
+            let header_title = find_profile_button_center(&shapes, "Profile & Settings");
             let local_one = find_profile_button_center(&shapes, "LocalOne");
             let other_accts = find_profile_button_center(&shapes, "Other Accounts");
             let add_btn = find_profile_button_center(&shapes, expected_add_lbl);
             let server = find_profile_button_center(&shapes, "Server (1)");
             assert!(
-                local_one.y < other_accts.y && other_accts.y < server.y,
-                "expected active card above Other Accounts above Server ({theme:?}, w={w}): active={local_one:?}, other={other_accts:?}, server={server:?}\n{text}"
+                add_btn.y < local_one.y && local_one.y < other_accts.y && other_accts.y < server.y,
+                "expected Add Account above active card above Other Accounts above Server ({theme:?}, w={w}): add={add_btn:?}, active={local_one:?}, other={other_accts:?}, server={server:?}\n{text}"
             );
             assert!(
-                (add_btn.y - other_accts.y).abs() < 12.0,
-                "expected Add Account aligned in Other Accounts header ({theme:?}, w={w}): add={add_btn:?}, other={other_accts:?}\n{text}"
+                (add_btn.y - header_title.y).abs() < 12.0 && add_btn.x > header_title.x,
+                "expected Add Account aligned on right of Profile & Settings header ({theme:?}, w={w}): add={add_btn:?}, header={header_title:?}\n{text}"
             );
             assert!(add_btn.x <= w, "Add Account overflowed {w}: {add_btn:?}");
         }

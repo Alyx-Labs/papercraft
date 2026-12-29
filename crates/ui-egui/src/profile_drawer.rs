@@ -204,13 +204,31 @@ fn draw_profile_main_header(
     let header_w = ui.available_width();
     let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
     let show_close = safe_w < 540.0;
+    let show_add = app.view.account.profile_section == ProfileSection::Accounts;
     let title_size = if header_w < 240.0 { 15.0 } else { 17.0 };
-    let close_reserve = if show_close { 34.0 } else { 0.0 };
+    let gap = ui.spacing().item_spacing.x;
+    let close_reserve = if show_close { 30.0 + gap } else { 0.0 };
+    let avail_for_add = header_w - close_reserve;
+    let add_lbl = if avail_for_add >= 320.0 {
+        Some("Add Account")
+    } else if avail_for_add >= 240.0 {
+        Some("Add")
+    } else {
+        None
+    };
+    let add_reserve = if show_add {
+        match add_lbl {
+            Some(lbl) => crate::icons::compact_icon_button_width(ui, lbl) + gap,
+            None => 30.0 + gap,
+        }
+    } else {
+        0.0
+    };
     ui.horizontal(|ui| {
-        ui.set_height(28.0);
+        ui.set_height(30.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Account, t.accent_icon_fg());
-        let title_max_w = (ui.available_width() - close_reserve).max(60.0);
+        let title_max_w = (ui.available_width() - close_reserve - add_reserve).max(60.0);
         ui.scope(|ui| {
             ui.set_max_width(title_max_w);
             ui.add(
@@ -222,13 +240,23 @@ fn draw_profile_main_header(
                 .truncate(),
             );
         });
-        if show_close {
+        if show_close || show_add {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact_icon_button(ui, Icon::Close, None, false, true, t)
-                    .on_hover_text("Close Profile & Settings drawer")
-                    .clicked()
+                if show_close
+                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
+                        .on_hover_text("Close Profile & Settings drawer")
+                        .clicked()
                 {
                     app.view.inspector_open = false;
+                }
+                if show_add
+                    && compact_icon_button(ui, Icon::Plus, add_lbl, false, true, t)
+                        .on_hover_text("Sign in to a server or create another local account")
+                        .clicked()
+                {
+                    app.view.account.add_account_mode =
+                        crate::account_modal::AddAccountMode::Server;
+                    crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
                 }
             });
         }
@@ -1154,6 +1182,11 @@ mod tests {
         crate::open_profile_drawer(&mut app);
 
         let local_items = render_text_ys(&ctx, &mut app, 0.0);
+        let header_y = local_items
+            .iter()
+            .find(|(label, _)| label == "Profile & Settings")
+            .map(|(_, y)| *y)
+            .expect("Profile & Settings header");
         let alyx_ys: Vec<f32> = local_items
             .iter()
             .filter(|(label, _)| label == "Alyx")
@@ -1168,7 +1201,7 @@ mod tests {
             .iter()
             .find(|(label, _)| label == "Add Account")
             .map(|(_, y)| *y)
-            .expect("Add Account card button");
+            .expect("Add Account header button");
         let local_header_y = local_items
             .iter()
             .find(|(label, _)| label == "Local (1)")
@@ -1185,11 +1218,14 @@ mod tests {
             "active local account must appear only in hero card: {local_items:?}"
         );
         assert!(
-            (add_acct_y - other_accts_y).abs() < 8.0,
-            "Add Account should align with Other Accounts header: {local_items:?}"
+            (add_acct_y - header_y).abs() < 8.0,
+            "Add Account should align with Profile & Settings header: {local_items:?}"
         );
         assert!(
-            alyx_ys[0] < other_accts_y && other_accts_y < local_header_y && local_header_y < work_y,
+            add_acct_y < alyx_ys[0]
+                && alyx_ys[0] < other_accts_y
+                && other_accts_y < local_header_y
+                && local_header_y < work_y,
             "unexpected local drawer hierarchy: {local_items:?}"
         );
 
