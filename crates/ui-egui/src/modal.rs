@@ -39,6 +39,7 @@ pub enum ActiveModal {
     WelcomeBanner,
     FirstNotebookDataNotice,
     InfiniteTheme,
+    ThemePicker,
     InfinitePresetEditor,
     SaveSticker,
     AboutLicenses,
@@ -87,6 +88,7 @@ impl ActiveModal {
             Self::WelcomeBanner => 18,
             Self::FirstNotebookDataNotice => 19,
             Self::InfiniteTheme => 22,
+            Self::ThemePicker => 34,
             Self::InfinitePresetEditor => 25,
             Self::SaveSticker => 23,
             Self::AboutLicenses => 26,
@@ -262,6 +264,13 @@ impl ActiveModal {
                 width: 700.0,
                 min_body_height: 0.0,
             },
+            Self::ThemePicker => DialogSpec {
+                icon: Icon::Palette,
+                title: "Themes",
+                subtitle: "Pick a preset or create a custom theme. Paper and ink stay unchanged.",
+                width: 720.0,
+                min_body_height: 460.0,
+            },
             Self::InfinitePresetEditor => DialogSpec {
                 icon: Icon::Palette,
                 title: "New Theme Preset",
@@ -366,6 +375,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     }
     if target != ActiveModal::InfinitePresetEditor {
         crate::infinite_preset_modal::restore_snapshot_if_pending(app);
+        app.view.infinite_preset_editor.return_to_theme_picker = false;
     }
     app.view.tag_edit_index = None;
     app.view.tag_edit_draft.clear();
@@ -486,6 +496,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
         | ActiveModal::InfiniteTheme
+        | ActiveModal::ThemePicker
         | ActiveModal::AboutLicenses
         | ActiveModal::CustomizeToolbar
         | ActiveModal::StorageFolderConflict
@@ -708,6 +719,11 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.sticker_collection_name_draft.clear();
     app.view.pending_storage_conflict = None;
     crate::infinite_preset_modal::restore_snapshot_if_pending(app);
+    if prev == Some(ActiveModal::InfinitePresetEditor)
+        && std::mem::take(&mut app.view.infinite_preset_editor.return_to_theme_picker)
+    {
+        open(app, ActiveModal::ThemePicker);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -983,6 +999,14 @@ fn show_inner_with_motion(
             motion.backdrop_eased,
             motion.interactive,
         ),
+        ActiveModal::ThemePicker => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::theme_picker_modal::render_body,
+            crate::theme_picker_modal::render_footer,
+        ),
         ActiveModal::InfinitePresetEditor => show_dialog(
             app,
             ui,
@@ -1207,6 +1231,7 @@ pub(crate) fn allow_backdrop_dismiss(app: &PaperCraftApp, active: ActiveModal) -
         | ActiveModal::FolderColor
         | ActiveModal::TagColor
         | ActiveModal::KeyboardShortcuts
+        | ActiveModal::ThemePicker
         | ActiveModal::InfinitePresetEditor
         | ActiveModal::SaveSticker
         | ActiveModal::AboutLicenses
@@ -3509,6 +3534,7 @@ mod tests {
             ActiveModal::WelcomeBanner,
             ActiveModal::FirstNotebookDataNotice,
             ActiveModal::InfiniteTheme,
+            ActiveModal::ThemePicker,
             ActiveModal::InfinitePresetEditor,
             ActiveModal::SaveSticker,
             ActiveModal::AboutLicenses,
@@ -3916,6 +3942,17 @@ mod tests {
                 &|a| a.view.account.selector_other_server_open = false,
                 &|a| a.view.account.selector_other_server_open = true,
                 &|a| a.view.account.selector_other_server_open = false,
+            ],
+        );
+
+        assert_uniform(
+            "ThemePicker",
+            vp,
+            ActiveModal::ThemePicker,
+            &[
+                &|a| a.view.infinite_presets_tab = crate::InfinitePresetTab::Starter,
+                &|a| a.view.infinite_presets_tab = crate::InfinitePresetTab::Custom,
+                &|a| a.view.infinite_presets_tab = crate::InfinitePresetTab::Starter,
             ],
         );
 

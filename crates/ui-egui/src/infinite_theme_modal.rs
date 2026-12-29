@@ -535,9 +535,10 @@ mod tests {
             sidebar_text = collect_text(&out.shapes);
             out.drop_without_applying_deltas();
         }
-        assert!(sidebar_text.contains("Infinite"));
-        assert!(sidebar_text.contains("Theme Presets"));
-        assert!(sidebar_text.contains("New Preset"));
+        assert!(sidebar_text.contains("Magenta Pop"));
+        assert!(sidebar_text.contains("Change"));
+        assert!(sidebar_text.contains("How Infinite works"));
+        assert!(!sidebar_text.contains("Theme Presets"));
     }
 
     fn assert_magenta_pop_applied(app: &PaperCraftApp) {

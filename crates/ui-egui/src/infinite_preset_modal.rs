@@ -142,6 +142,7 @@ pub struct InfinitePresetEditorDraft {
     pub(crate) canvas_synced_rgb: [u8; 3],
     pub(crate) error_message: Option<String>,
     pub(crate) restore_snapshot: Option<(UiTheme, InfiniteThemeConfig)>,
+    pub(crate) return_to_theme_picker: bool,
 }
 
 impl Default for InfinitePresetEditorDraft {
@@ -192,6 +193,7 @@ impl Default for InfinitePresetEditorDraft {
             canvas_synced_rgb: [cr, cg, cb],
             error_message: None,
             restore_snapshot: None,
+            return_to_theme_picker: false,
         }
     }
 }
@@ -470,6 +472,12 @@ pub(crate) fn open_new(app: &mut PaperCraftApp) {
     crate::modal::open(app, crate::modal::ActiveModal::InfinitePresetEditor);
 }
 
+/// Opens the new-preset editor from the Themes modal, returning to it on save or cancel.
+pub(crate) fn open_new_from_picker(app: &mut PaperCraftApp) {
+    open_new(app);
+    app.view.infinite_preset_editor.return_to_theme_picker = true;
+}
+
 /// Opens the centered preset editor modal to edit an existing saved user Infinite theme preset.
 pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
     if papercraft_doc::is_starter_infinite_preset_id(&preset.id) {
@@ -520,6 +528,15 @@ pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
     app.view.infinite_preset_editor = draft;
     apply_live_preview(app);
     crate::modal::open(app, crate::modal::ActiveModal::InfinitePresetEditor);
+}
+
+/// Opens the edit-preset editor from the Themes modal, returning to it on save or cancel.
+pub(crate) fn open_edit_from_picker(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
+    if papercraft_doc::is_starter_infinite_preset_id(&preset.id) {
+        return;
+    }
+    open_edit(app, preset);
+    app.view.infinite_preset_editor.return_to_theme_picker = true;
 }
 
 /// Restores the pre-modal theme snapshot if the user canceled or closed without saving.

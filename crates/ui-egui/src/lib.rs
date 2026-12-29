@@ -54,6 +54,7 @@ pub(crate) mod system_fonts;
 pub mod tab_strip;
 pub mod texel_guard;
 pub mod theme;
+pub mod theme_picker_modal;
 pub(crate) mod time_format;
 pub mod toolbar;
 pub mod toolbar_customize_modal;
@@ -15676,6 +15677,7 @@ mod tests {
             (modal::ActiveModal::KeyboardShortcuts, 0),
             (modal::ActiveModal::WelcomeBanner, 0),
             (modal::ActiveModal::InfiniteTheme, 0),
+            (modal::ActiveModal::ThemePicker, 0),
             (modal::ActiveModal::InfinitePresetEditor, 0),
             (modal::ActiveModal::SaveSticker, 0),
             (modal::ActiveModal::AboutLicenses, 0),

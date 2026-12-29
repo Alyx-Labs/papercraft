@@ -4,15 +4,13 @@ use egui::{
     Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
 use papercraft_doc::{
-    InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, PenPointerStyle, StylusButtonAction,
-    StylusButtonConfig, ToolbarPosition, UiTheme, UserStudioConfig,
+    PenPointerStyle, StylusButtonAction, StylusButtonConfig, ToolbarPosition, UserStudioConfig,
 };
 use serde_json::json;
 
 use crate::icons::{
-    Icon, SquareButtonSpec, SwitchLayout, SwitchOption, compact_icon_button, paint_icon,
-    section_card_header, segmented_switch, sized_borderless_icon_button, toggle_switch_row,
-    toggle_switch_row_enabled,
+    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, section_card_header,
+    segmented_switch, toggle_switch_row, toggle_switch_row_enabled,
 };
 use crate::theme::Tokens;
 use crate::{PaperCraftApp, SettingsTab};
@@ -761,382 +759,124 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PresetRowAction {
-    None,
-    Apply,
-    Edit,
-    Delete,
-}
-
-/// Miniature studio mockup drawn exclusively from a preset's own color tokens, so the
-/// palette a preset applies to the shell is immediately visible in its card.
-fn draw_preset_theme_preview(ui: &mut egui::Ui, preview: &Tokens, width: f32) {
-    let height = 62.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    if !ui.is_rect_visible(rect) || !rect.is_positive() {
-        return;
-    }
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(7), preview.canvas_bg);
-
-    // Top tab strip + active tab pill merging into toolbar band (showing the exact contrast pair).
-    let header_h = 15.0;
-    let header = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
-    p.rect_filled(
-        header,
-        CornerRadius {
-            nw: 7,
-            ne: 7,
-            sw: 0,
-            se: 0,
-        },
-        preview.tab_strip_bg,
+fn draw_appearance_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let summary = crate::theme_picker_modal::active_theme_summary(
+        app.session.prefs.theme,
+        app.session.prefs.infinite_theme,
+        &app.session.prefs.infinite_theme_presets,
     );
-    let brand = Rect::from_center_size(
-        pos2(header.left() + 8.0, header.center().y),
-        Vec2::splat(6.5),
-    );
-    p.rect_filled(brand, CornerRadius::same(2), preview.tab_strip_fg);
-    let tab_w = (width * 0.40).clamp(24.0, 66.0);
-    let tab = Rect::from_min_size(
-        pos2(header.left() + 15.0, header.top() + 3.0),
-        Vec2::new(tab_w, header_h - 3.0),
-    );
-    p.rect_filled(
-        tab,
-        CornerRadius {
-            nw: 3,
-            ne: 3,
-            sw: 0,
-            se: 0,
-        },
-        preview.header_bg,
-    );
-    for i in 0..3 {
-        p.circle(
-            pos2(header.right() - 7.0 - i as f32 * 6.0, header.center().y),
-            1.4,
-            preview.tab_strip_fg_muted,
-            Stroke::NONE,
-        );
-    }
-    let toolbar_bar = Rect::from_min_max(
-        pos2(rect.left(), header.bottom()),
-        pos2(rect.right(), header.bottom() + 6.0),
-    );
-    p.rect_filled(toolbar_bar, CornerRadius::ZERO, preview.header_bg);
-
-    // Left tool rail with the themed icon colors and primary button tint.
-    let body_top = toolbar_bar.bottom();
-    let side_w = (width * 0.24).clamp(26.0, 42.0);
-    let side = Rect::from_min_max(
-        pos2(rect.left(), body_top),
-        pos2(rect.left() + side_w, rect.bottom()),
-    );
-    p.rect_filled(
-        side,
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 7,
-            se: 0,
-        },
-        preview.panel_bg,
-    );
-    p.vline(
-        side.right(),
-        body_top..=rect.bottom(),
-        Stroke::new(1.0, preview.border),
-    );
-    let tool_cy = body_top + (rect.bottom() - body_top) * 0.36;
-    paint_icon(
-        p,
-        Rect::from_center_size(pos2(side.left() + side_w * 0.5, tool_cy), Vec2::splat(10.0)),
-        Icon::FountainPen,
-        preview.icon_fg,
-    );
-    paint_icon(
-        p,
-        Rect::from_center_size(
-            pos2(side.left() + side_w * 0.5, tool_cy + 13.0),
-            Vec2::splat(10.0),
-        ),
-        Icon::Palette,
-        preview.icon_fg_muted,
-    );
-    let cta = Rect::from_min_size(
-        pos2(side.left() + 4.0, rect.bottom() - 11.0),
-        Vec2::new((side_w - 8.0).max(6.0), 7.0),
-    );
-    p.rect_filled(cta, CornerRadius::same(2), preview.primary_btn_bg);
-
-    // Neutral inking page: documents and exports never follow the UI theme.
-    let page = Rect::from_min_max(
-        pos2(side.right() + 7.0, body_top + 5.0),
-        pos2(rect.right() - 7.0, rect.bottom() - 5.0),
-    );
-    if page.width() > 18.0 && page.height() > 12.0 {
-        p.rect_filled(page, CornerRadius::same(3), Color32::WHITE);
-        p.rect_stroke(
-            page,
-            CornerRadius::same(3),
-            Stroke::new(1.0, preview.border),
-            StrokeKind::Inside,
-        );
-        let lx = page.left() + 6.0;
-        let lw = (page.width() - 12.0).max(4.0);
-        p.rect_filled(
-            Rect::from_min_size(pos2(lx, page.top() + 5.0), Vec2::new(lw * 0.62, 2.5)),
-            CornerRadius::same(1),
-            preview.accent,
-        );
-        for (i, frac) in [0.9_f32, 0.75, 0.85].into_iter().enumerate() {
-            p.rect_filled(
-                Rect::from_min_size(
-                    pos2(lx, page.top() + 12.0 + i as f32 * 5.5),
-                    Vec2::new(lw * frac, 1.5),
-                ),
-                CornerRadius::same(1),
-                preview.text_muted.gamma_multiply(0.55),
-            );
-        }
-    }
-
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(7),
-        Stroke::new(1.0, preview.border),
-        StrokeKind::Inside,
-    );
-}
-
-fn draw_infinite_preset_card(
-    ui: &mut egui::Ui,
-    preset: &InfiniteThemePreset,
-    active: bool,
-    editable: bool,
-    t: &Tokens,
-) -> PresetRowAction {
-    let mut action = PresetRowAction::None;
-    let clean = preset.sanitized();
-    let preview_tokens =
-        Tokens::for_theme_with_infinite(clean.base_theme, clean.to_infinite_config());
-    let card_id = ui.make_persistent_id(("infinite_preset_card", clean.id.as_str()));
-    let sel_t = crate::motion::hover_factor(ui.ctx(), card_id.with("sel"), active);
-    let fill = crate::motion::lerp_color(t.field_bg, t.accent_soft, sel_t);
-    let border = crate::motion::lerp_color(t.surface_rim(), t.accent, sel_t);
-    let stroke_w = crate::motion::lerp_f32(1.0, 2.0, sel_t);
+    let card_id = ui.make_persistent_id("settings_active_theme_preview_card");
+    let prev_hovered = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(card_id.with("hov_state")))
+        .unwrap_or(false);
+    let hov_t = crate::motion::hover_factor(ui.ctx(), card_id.with("hov"), prev_hovered);
+    let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, hov_t * 0.45);
+    let border = crate::motion::lerp_color(t.surface_rim(), t.accent, hov_t);
+    let stroke_w = crate::motion::lerp_f32(1.0, 1.5, hov_t);
 
     let card = crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(7, 6))
+        .corner_radius(12)
+        .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let click_min = ui.cursor().min;
-            let width = ui.available_width().max(60.0);
-            draw_preset_theme_preview(ui, &preview_tokens, width);
-            ui.add_space(4.0);
+            let preview_w = ui.available_width().max(120.0);
+            crate::theme_picker_modal::draw_studio_theme_preview(
+                ui,
+                t,
+                preview_w,
+                crate::theme_picker_modal::ACTIVE_THEME_PREVIEW_HEIGHT,
+                Some("Notebook"),
+                None,
+            );
+            ui.add_space(8.0);
 
-            let buttons_w = if editable { 46.0 } else { 0.0 };
+            let pill_bg = crate::motion::lerp_color(t.secondary_btn_bg(), t.accent_soft, hov_t);
+            let pill_fg = crate::motion::lerp_color(t.text, t.accent, hov_t);
+            let pill_border = crate::motion::lerp_color(t.control_border(), t.accent, hov_t);
+            let icon_d = 12.0;
+            let gap = 5.0;
+            let pill_galley = ui.painter().layout_no_wrap(
+                "Change".to_string(),
+                crate::theme::ui_button_font(11.5),
+                pill_fg,
+            );
+            let pill_size = Vec2::new((pill_galley.size().x + icon_d + gap + 18.0).ceil(), 26.0);
+            let row_w = ui.available_width().max(80.0);
+            let text_w = (row_w - pill_size.x - 8.0).max(40.0);
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let title = RichText::new(&clean.name).size(12.5).color(if active {
-                        t.accent
-                    } else {
-                        t.text
-                    });
-                    ui.add(egui::Label::new(title).truncate().selectable(false));
-                    let meta = if editable {
-                        format!(
-                            "{} · {:.0}%",
-                            clean.base_theme.label(),
-                            clean.tint_intensity
-                        )
-                    } else {
-                        "Built in".to_string()
-                    };
-                    ui.add(
-                        egui::Label::new(RichText::new(meta).size(10.5).color(t.text_muted))
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 34.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let name_color = crate::motion::lerp_color(t.text, t.accent, hov_t);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&summary.name)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(name_color),
+                            )
                             .truncate()
                             .selectable(false),
-                    );
-                });
-                if editable {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let spec = SquareButtonSpec {
-                            size: 20.0,
-                            icon_dim: 11.0,
-                            corner_radius: 5,
-                        };
-                        if sized_borderless_icon_button(ui, Icon::Trash, spec, false, true, t)
-                            .on_hover_text("Delete this theme preset")
-                            .clicked()
-                        {
-                            action = PresetRowAction::Delete;
-                        }
-                        if sized_borderless_icon_button(ui, Icon::Edit, spec, false, true, t)
-                            .on_hover_text("Edit this theme preset")
-                            .clicked()
-                        {
-                            action = PresetRowAction::Edit;
-                        }
-                    });
-                }
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&summary.meta).size(11.0).color(t.text_muted),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    },
+                );
+                let (pill_rect, _) = ui.allocate_exact_size(pill_size, Sense::hover());
+                let p = ui.painter();
+                let radius = CornerRadius::same(13);
+                p.rect_filled(pill_rect, radius, pill_bg);
+                p.rect_stroke(
+                    pill_rect,
+                    radius,
+                    Stroke::new(1.0, pill_border),
+                    StrokeKind::Inside,
+                );
+                let content_w = icon_d + gap + pill_galley.size().x;
+                let start_x = pill_rect.center().x - content_w * 0.5;
+                let icon_r = Rect::from_center_size(
+                    pos2(start_x + icon_d * 0.5, pill_rect.center().y),
+                    Vec2::splat(icon_d),
+                );
+                paint_icon(p, icon_r, Icon::Palette, pill_fg);
+                p.galley(
+                    pos2(
+                        icon_r.right() + gap,
+                        pill_rect.center().y - pill_galley.size().y * 0.5,
+                    ),
+                    pill_galley,
+                    pill_fg,
+                );
             });
-            // Exclude the trailing edit/delete buttons so they never also apply the preset.
-            let click_right = (ui.cursor().max.x - buttons_w).max(click_min.x + 16.0);
-            Rect::from_min_max(click_min, pos2(click_right, ui.cursor().max.y))
         });
 
-    let tip = if editable {
-        format!(
-            "{} ({}, {}) — Click to apply · Right-click for options",
-            clean.name,
-            clean.base_theme.label(),
-            clean.color.to_hex()
-        )
-    } else {
-        format!(
-            "{} ({}, {}) — Built-in fixed preset. Click to apply",
-            clean.name,
-            clean.base_theme.label(),
-            clean.color.to_hex()
-        )
-    };
     let click_resp = ui
-        .interact(
-            card.inner,
-            ui.make_persistent_id(("infinite_preset_card", &preset.id)),
-            Sense::click(),
-        )
+        .interact(card.response.rect, card_id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip);
+        .on_hover_text("Click to browse theme presets or create a custom theme");
+    let now_hovered = click_resp.hovered();
+    if now_hovered != prev_hovered {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(card_id.with("hov_state"), now_hovered));
+        ui.ctx().request_repaint();
+    }
     if click_resp.clicked() {
-        action = PresetRowAction::Apply;
-    }
-    click_resp.context_menu(|ui| {
-        if ui.button("Apply").clicked() {
-            action = PresetRowAction::Apply;
-            ui.close();
-        }
-        if editable {
-            if ui.button("Edit preset").clicked() {
-                action = PresetRowAction::Edit;
-                ui.close();
-            }
-            if ui.button("Delete preset").clicked() {
-                action = PresetRowAction::Delete;
-                ui.close();
-            }
-        }
-    });
-
-    action
-}
-
-fn draw_appearance_controls(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    switch_id_salt: &str,
-    t: &Tokens,
-) {
-    let current = app.session.prefs.theme;
-    let infinite = app.session.prefs.infinite_theme.sanitized();
-    let infinite_enabled = infinite.enabled;
-    let starter_presets = papercraft_doc::starter_infinite_theme_presets();
-    let user_presets = app.session.prefs.infinite_theme_presets.clone();
-
-    let active_idx = if infinite_enabled {
-        Some(2)
-    } else {
-        match current {
-            UiTheme::Light => Some(0),
-            UiTheme::Dark => Some(1),
-        }
-    };
-    let options = [
-        SwitchOption::new(
-            Some(Icon::Sun),
-            Some("Light"),
-            "Bright paper-studio interface for well-lit workspaces",
-            true,
-        ),
-        SwitchOption::new(
-            Some(Icon::Moon),
-            Some("Dark"),
-            "Low-glare dark interface tuned for long study sessions",
-            true,
-        ),
-        SwitchOption::new(
-            Some(Icon::Palette),
-            Some("Infinite"),
-            "Switch between your custom studio theme presets",
-            true,
-        ),
-    ];
-    let (clicked, _) = segmented_switch(
-        ui,
-        switch_id_salt,
-        &options,
-        active_idx,
-        SwitchLayout::EqualWidth,
-        t,
-    );
-    match clicked {
-        Some(idx @ (0 | 1)) => {
-            let next_theme = if idx == 0 { "Light" } else { "Dark" };
-            let _ = app.session.execute(
-                "theme.set",
-                &json!({ "theme": next_theme, "infinite_enabled": false }),
-            );
-        }
-        Some(2) => {
-            if !infinite_enabled
-                && let Some(matched) = starter_presets.iter().chain(user_presets.iter()).find(|p| {
-                    p.matches_active(
-                        p.base_theme,
-                        papercraft_doc::InfiniteThemeConfig {
-                            enabled: true,
-                            ..infinite
-                        },
-                    )
-                })
-            {
-                let _ = app
-                    .session
-                    .execute("theme.applyInfinitePreset", &json!({ "id": matched.id }));
-            } else if !infinite_enabled
-                && !infinite.is_customized()
-                && let Some(first) = starter_presets.first()
-            {
-                let _ = app
-                    .session
-                    .execute("theme.applyInfinitePreset", &json!({ "id": first.id }));
-            } else {
-                let _ = app
-                    .session
-                    .execute("theme.set", &json!({ "infinite_enabled": true }));
-            }
-        }
-        _ => {}
+        crate::theme_picker_modal::open(app);
     }
 
-    ui.add_space(6.0);
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "Switch between Light, Dark, or your Infinite theme presets. Document paper, ink, and exports stay unchanged.",
-            )
-            .size(12.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
-    );
     ui.add_space(6.0);
     let guide_label = if ui.available_width() < 140.0 {
         "Guide"
@@ -1150,191 +890,6 @@ fn draw_appearance_controls(
         .clicked()
     {
         crate::modal::open(app, crate::modal::ActiveModal::InfiniteTheme);
-    }
-
-    if infinite_enabled {
-        ui.add_space(8.0);
-        let can_add_preset = user_presets.len() < MAX_INFINITE_THEME_PRESETS;
-        let mut open_new_modal = false;
-        let mut apply_preset_id: Option<String> = None;
-        let mut edit_preset: Option<InfiniteThemePreset> = None;
-        let mut delete_preset_id: Option<String> = None;
-
-        crate::squircle::SquircleFrame::new()
-            .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.hairline()))
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(10, 9))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Theme Presets").size(13.0).color(t.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let add_tip = if can_add_preset {
-                            "Create a new custom Infinite theme preset"
-                        } else {
-                            "Preset limit reached (32 max)"
-                        };
-                        let emphasize_add = app.view.infinite_presets_tab
-                            == crate::InfinitePresetTab::Custom
-                            && user_presets.is_empty();
-                        if compact_icon_button(
-                            ui,
-                            Icon::Plus,
-                            Some("New Preset"),
-                            emphasize_add,
-                            can_add_preset,
-                            t,
-                        )
-                        .on_hover_text(add_tip)
-                        .clicked()
-                        {
-                            open_new_modal = true;
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                let active_tab_idx = match app.view.infinite_presets_tab {
-                    crate::InfinitePresetTab::Starter => Some(0),
-                    crate::InfinitePresetTab::Custom => Some(1),
-                };
-                let tab_options = [
-                    SwitchOption::new(
-                        None,
-                        Some("System Themes"),
-                        "Fixed built-in studio palettes you can apply anytime",
-                        true,
-                    ),
-                    SwitchOption::new(
-                        None,
-                        Some("My Presets"),
-                        "Your own custom theme presets to create, edit, and delete",
-                        true,
-                    ),
-                ];
-                let (clicked_tab, _) = segmented_switch(
-                    ui,
-                    format!("{switch_id_salt}_presets_tab"),
-                    &tab_options,
-                    active_tab_idx,
-                    SwitchLayout::EqualWidth,
-                    t,
-                );
-                match clicked_tab {
-                    Some(0) => app.view.infinite_presets_tab = crate::InfinitePresetTab::Starter,
-                    Some(1) => app.view.infinite_presets_tab = crate::InfinitePresetTab::Custom,
-                    _ => {}
-                }
-
-                ui.add_space(6.0);
-                let (visible_presets, editable_rows) = match app.view.infinite_presets_tab {
-                    crate::InfinitePresetTab::Starter => (starter_presets.as_slice(), false),
-                    crate::InfinitePresetTab::Custom => (user_presets.as_slice(), true),
-                };
-                if visible_presets.is_empty() {
-                    ui.add(
-                        egui::Label::new(crate::theme::ui_caption(
-                            "No custom presets yet. Click New Preset to create one.",
-                            t.text_muted,
-                        ))
-                        .wrap(),
-                    );
-                } else {
-                    // Two preview cards per row make each palette easy to compare at a glance.
-                    let mut render_grid = |ui: &mut egui::Ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        for pair in visible_presets.chunks(2) {
-                            ui.columns(2, |columns| {
-                                for (col, preset) in columns.iter_mut().zip(pair.iter()) {
-                                    let is_active = preset.matches_active(current, infinite);
-                                    match draw_infinite_preset_card(
-                                        col,
-                                        preset,
-                                        is_active,
-                                        editable_rows,
-                                        t,
-                                    ) {
-                                        PresetRowAction::Apply => {
-                                            apply_preset_id = Some(preset.id.clone());
-                                        }
-                                        PresetRowAction::Edit if editable_rows => {
-                                            edit_preset = Some(preset.clone());
-                                        }
-                                        PresetRowAction::Delete if editable_rows => {
-                                            delete_preset_id = Some(preset.id.clone());
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            });
-                        }
-                    };
-                    // Show three full rows (~6 palettes) at once instead of the old
-                    // single-column list; the drawer scroll covers any remaining rows.
-                    if visible_presets.len() > 4 {
-                        let presets_scroll_id =
-                            ui.make_persistent_id("infinite_theme_presets_grid_scroll");
-                        let pending_y =
-                            crate::scrollbar::take_pending_offset(ui.ctx(), presets_scroll_id);
-                        let mut area = egui::ScrollArea::vertical()
-                            .id_salt("infinite_theme_presets_grid_scroll")
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            )
-                            .max_height(330.0);
-                        if let Some(y) = pending_y {
-                            area = area.vertical_scroll_offset(y).animated(false);
-                        }
-                        let scroll_out = area.show(ui, render_grid);
-                        if scroll_out.inner_rect.width() >= 24.0 {
-                            let rail_right = scroll_out.inner_rect.right() + 7.0;
-                            let rail_top = scroll_out.inner_rect.top() + 2.0;
-                            let rail_bottom = (scroll_out.inner_rect.bottom() - 2.0).max(rail_top);
-                            let rail_rect = Rect::from_min_max(
-                                pos2(rail_right - 12.0, rail_top),
-                                pos2(rail_right, rail_bottom),
-                            );
-                            let interactive = app.view.active_modal.is_none()
-                                && !app.view.motion.screen.is_exiting();
-                            crate::scrollbar::attach_vertical_slim(
-                                ui,
-                                app,
-                                &scroll_out,
-                                rail_rect,
-                                1.5,
-                                interactive,
-                                t,
-                            );
-                        }
-                    } else {
-                        render_grid(ui);
-                    }
-                }
-
-                ui.add_space(5.0);
-                let foot_note =
-                    if app.view.infinite_presets_tab == crate::InfinitePresetTab::Starter {
-                        "Built-in · UI only"
-                    } else {
-                        "UI only · documents unchanged"
-                    };
-                ui.label(crate::theme::ui_caption(foot_note, t.text_muted));
-            });
-
-        if open_new_modal {
-            crate::infinite_preset_modal::open_new(app);
-        } else if let Some(preset) = edit_preset {
-            crate::infinite_preset_modal::open_edit(app, &preset);
-        } else if let Some(del_id) = delete_preset_id {
-            let _ = app
-                .session
-                .execute("theme.deleteInfinitePreset", &json!({ "id": del_id }));
-        } else if let Some(apply_id) = apply_preset_id {
-            let _ = app
-                .session
-                .execute("theme.applyInfinitePreset", &json!({ "id": apply_id }));
-        }
     }
 
     ui.add_space(10.0);
@@ -1435,10 +990,10 @@ fn draw_appearance_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             ui,
             header_icon,
             "Appearance",
-            "Light, Dark, or custom studio colors.",
+            "Click the preview to change or create a theme. Paper and ink stay unchanged.",
             t,
         );
-        draw_appearance_controls(app, ui, "inspector_theme_switch", t);
+        draw_appearance_controls(app, ui, t);
     });
 }
 
@@ -3384,33 +2939,44 @@ mod auto_contrast_ui_tests {
         );
         let orange_row_r = find_text_rect_in_shapes(shapes_inf, "Orange Dark")
             .expect("first curated starter preset Orange Dark");
+        assert!(find_exact_text_rect_in_shapes(shapes_inf, "Light").is_some());
+        assert!(find_exact_text_rect_in_shapes(shapes_inf, "Dark").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Asuka").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Discord Dark").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Spotify Dark").is_some());
 
-        // Scroll the fixed System Themes list down to reveal mid palettes and new colorful themes.
-        let mut scroll_in = base_input();
-        scroll_in
-            .events
-            .push(egui::Event::PointerMoved(orange_row_r.center()));
-        scroll_in.events.push(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -320.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        });
-        let _ = run_editor_frame(ctx, app, scroll_in, time_s);
-        let shapes_scrolled = run_editor_frame(ctx, app, base_input(), time_s);
+        // Scroll the fixed System Themes grid inside the modal to reveal mid and lower palettes.
+        let scroll_anchor = orange_row_r.center();
+        let mut shapes_scrolled = shapes_inf.to_vec();
+        for _ in 0..6 {
+            if ["Dracula", "Solarized Light", "Notion Light"]
+                .iter()
+                .all(|name| find_text_rect_in_shapes(&shapes_scrolled, name).is_some())
+            {
+                break;
+            }
+            let mut scroll_in = base_input();
+            scroll_in
+                .events
+                .push(egui::Event::PointerMoved(scroll_anchor));
+            scroll_in.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -140.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = run_editor_frame(ctx, app, scroll_in, time_s);
+            shapes_scrolled = run_editor_frame(ctx, app, base_input(), time_s);
+        }
         for lower in ["Dracula", "Solarized Light", "Notion Light"] {
             assert!(
                 find_text_rect_in_shapes(&shapes_scrolled, lower).is_some(),
                 "curated starter preset `{lower}` should be visible after scrolling"
             );
         }
-        let scroll_anchor = orange_row_r.center();
         let mut shapes_bottom = shapes_scrolled.clone();
-        for _ in 0..8 {
+        for _ in 0..10 {
             if find_text_rect_in_shapes(&shapes_bottom, "Cyber Lime").is_some() {
                 break;
             }
@@ -3436,7 +3002,7 @@ mod auto_contrast_ui_tests {
         }
         // Scroll back to the top so subsequent assertions start from row 0.
         let mut shapes_after = shapes_bottom.clone();
-        for _ in 0..10 {
+        for _ in 0..12 {
             if find_text_rect_in_shapes(&shapes_after, "Orange Dark").is_some() {
                 break;
             }
@@ -3476,6 +3042,40 @@ mod auto_contrast_ui_tests {
         shapes_after
     }
 
+    fn find_large_theme_preview_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        fill: egui::Color32,
+    ) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, fill: egui::Color32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.fill == fill
+                        && (112.0..=120.0).contains(&r.rect.height())
+                        && r.rect.width() >= 180.0 =>
+                {
+                    Some(r.rect)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, fill)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| visit(&cs.shape, fill))
+    }
+
+    fn settle_frames(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        input: impl Fn() -> RawInput,
+        time_s: &mut f64,
+        count: usize,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut last = Vec::new();
+        for _ in 0..count {
+            last = run_editor_frame(ctx, app, input(), time_s);
+        }
+        last
+    }
+
     fn assert_infinite_sidebar_opens_preset_modal(
         ctx: &egui::Context,
         app: &mut PaperCraftApp,
@@ -3484,66 +3084,82 @@ mod auto_contrast_ui_tests {
         let _ = run_editor_frame(ctx, app, base_input(), time_s);
         let shapes_off = run_editor_frame(ctx, app, base_input(), time_s);
 
-        let light_switch_r = find_exact_text_rect_in_shapes(&shapes_off, "Light")
-            .expect("3-way switch should render Light label");
-        let dark_switch_r = find_exact_text_rect_in_shapes(&shapes_off, "Dark")
-            .expect("3-way switch should render Dark label");
-        let infinite_r = find_exact_text_rect_in_shapes(&shapes_off, "Infinite")
-            .expect("3-way switch should render Infinite label");
+        let light_tokens = Tokens::light();
+        let preview_r = find_large_theme_preview_rect(&shapes_off, light_tokens.canvas_bg)
+            .expect("enlarged active theme preview should render directly in Appearance");
+        let change_r = find_exact_text_rect_in_shapes(&shapes_off, "Change")
+            .expect("Change pill should render on active theme preview card");
         let auto_adapt_r =
             find_text_rect_in_shapes(&shapes_off, "Auto-adapt canvas colors to theme")
                 .expect("Auto-adapt switch should render on Appearance tab");
 
-        assert!(
-            (light_switch_r.center().y - dark_switch_r.center().y).abs() <= 2.5
-                && (dark_switch_r.center().y - infinite_r.center().y).abs() <= 2.5
-                && light_switch_r.right() < dark_switch_r.left()
-                && dark_switch_r.right() < infinite_r.left()
-                && infinite_r.bottom() < auto_adapt_r.top()
-        );
+        assert!(preview_r.bottom() < auto_adapt_r.top());
+        assert!(change_r.top() > preview_r.bottom() && change_r.bottom() < auto_adapt_r.top());
         assert!(find_text_rect_in_shapes(&shapes_off, "Theme Presets").is_none());
+        assert!(find_exact_text_rect_in_shapes(&shapes_off, "Infinite").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_off, "Built-in · Light studio").is_some());
 
-        // Select Infinite -> sidebar shows Starter Presets tab (fixed built-in presets) and My Presets tab + New Preset button.
-        let shapes_inf = click_at(ctx, app, infinite_r.center(), time_s);
-        assert!(app.session.prefs.infinite_theme.enabled);
-        assert!(app.session.prefs.infinite_theme_presets.is_empty());
+        // Clicking the enlarged active theme preview opens the centered Themes modal.
+        let _ = click_at(ctx, app, preview_r.center(), time_s);
+        let shapes_picker = settle_frames(ctx, app, base_input, time_s, 14);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::ThemePicker)
+        );
+        assert!(find_exact_text_rect_in_shapes(&shapes_picker, "Themes").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_picker, "System Themes").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_picker, "New Theme").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_picker, "Done").is_some());
         assert_eq!(
             app.view.infinite_presets_tab,
             crate::InfinitePresetTab::Starter
         );
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Theme Presets").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "System Themes").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Surface tint").is_none());
-        let shapes_after = assert_curated_starter_list_renders(ctx, app, &shapes_inf, time_s);
-        let my_presets_tab_r = find_text_rect_in_shapes(&shapes_after, "My Presets")
-            .expect("My Presets switch tab inside Infinite sidebar");
+        assert!(app.session.prefs.infinite_theme_presets.is_empty());
 
-        // Switching to My Presets starts empty with guidance, while Starter Presets remain read-only.
-        let shapes_my_empty = click_at(ctx, app, my_presets_tab_r.center(), time_s);
+        let shapes_after = assert_curated_starter_list_renders(ctx, app, &shapes_picker, time_s);
+        let my_presets_tab_r = find_text_rect_in_shapes(&shapes_after, "My Presets")
+            .expect("My Presets switch tab inside Themes modal");
+
+        // Switching to My Presets starts empty with guidance and a Create Custom Theme action.
+        let _ = click_at(ctx, app, my_presets_tab_r.center(), time_s);
+        let shapes_my_empty = settle_frames(ctx, app, base_input, time_s, 10);
         assert_eq!(
             app.view.infinite_presets_tab,
             crate::InfinitePresetTab::Custom
         );
-        assert!(find_text_rect_in_shapes(&shapes_my_empty, "No custom presets yet").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_my_empty, "No custom themes yet").is_some());
 
-        let new_preset_r = find_text_rect_in_shapes(&shapes_my_empty, "New Preset")
-            .expect("New Preset button inside Infinite sidebar");
+        let new_theme_r = find_exact_text_rect_in_shapes(&shapes_my_empty, "New Theme")
+            .expect("New Theme button in Themes modal footer");
 
-        // Clicking New Preset opens the centered InfinitePresetEditor modal with UI Color, direct Icon Color, and Auto-contrast.
-        let shapes_modal = click_at(ctx, app, new_preset_r.center(), time_s);
+        // Clicking New Theme opens the centered InfinitePresetEditor modal.
+        let _ = click_at(ctx, app, new_theme_r.center(), time_s);
+        let shapes_modal = settle_frames(ctx, app, base_input, time_s, 18);
         assert_eq!(
             app.view.active_modal,
             Some(crate::modal::ActiveModal::InfinitePresetEditor)
         );
-        assert!(find_text_rect_in_shapes(&shapes_modal, "New Theme Preset").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Toolbar").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Background").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Buttons").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_none());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
+        assert!(app.view.infinite_preset_editor.return_to_theme_picker);
+        assert_preset_editor_tabs_present(&shapes_modal);
+    }
+
+    fn assert_preset_editor_tabs_present(shapes_modal: &[egui::epaint::ClippedShape]) {
+        for label in [
+            "New Theme Preset",
+            "UI Color",
+            "Toolbar",
+            "Background",
+            "Icon Color",
+            "Buttons",
+            "Canvas",
+            "Auto-contrast",
+        ] {
+            assert!(
+                find_text_rect_in_shapes(shapes_modal, label).is_some(),
+                "expected `{label}` inside InfinitePresetEditor"
+            );
+        }
+        assert!(find_text_rect_in_shapes(shapes_modal, "Surface tint").is_none());
     }
 
     fn select_toolbar_tab_and_swatch(
@@ -3741,7 +3357,8 @@ mod auto_contrast_ui_tests {
 
         let save_r = find_text_rect_in_shapes(&shapes_ac, "Save Preset")
             .expect("Save Preset CTA in modal footer");
-        click_at(ctx, app, save_r.center(), time_s)
+        let _ = click_at(ctx, app, save_r.center(), time_s);
+        settle_frames(ctx, app, base_input, time_s, 18)
     }
 
     fn assert_saved_preset_preserves_ink(
@@ -3751,7 +3368,10 @@ mod auto_contrast_ui_tests {
         stroke_id: papercraft_doc::StrokeId,
         green: Color,
     ) {
-        assert_eq!(app.view.active_modal, None);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::ThemePicker)
+        );
         assert_eq!(
             app.view.infinite_presets_tab,
             crate::InfinitePresetTab::Custom
@@ -3887,11 +3507,16 @@ mod auto_contrast_ui_tests {
             Some("#282A36".to_string())
         );
 
-        // Open New Preset modal from Dracula (which uses a neutral explicit toolbar_color),
+        // Open New Theme modal from Dracula (which uses a neutral explicit toolbar_color),
         // verify picking a UI Color updates the toolbar too, test Toolbar/Background/Canvas overrides,
-        // and verify Cancel rolls everything cleanly back to Dracula.
-        let new_btn2 = find_text_rect_in_shapes(&shapes_switched, "New Preset").unwrap();
-        let shapes_modal2 = click_at(ctx, app, new_btn2.center(), time_s);
+        // and verify Cancel rolls everything cleanly back to Dracula and returns to Themes modal.
+        let new_btn2 = find_exact_text_rect_in_shapes(&shapes_switched, "New Theme").unwrap();
+        let _ = click_at(ctx, app, new_btn2.center(), time_s);
+        let shapes_modal2 = settle_frames(ctx, app, base_input, time_s, 18);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::InfinitePresetEditor)
+        );
         let cobalt_ui = egui::Color32::from_rgb(0x25, 0x63, 0xEB);
         let cobalt_ui_swatch_r = find_modal_swatch_rect(&shapes_modal2, cobalt_ui)
             .expect("Cobalt Blue UI starter swatch");
@@ -3943,8 +3568,12 @@ mod auto_contrast_ui_tests {
 
         let cancel_r = find_text_rect_in_shapes(&shapes_preview_tb, "Cancel")
             .expect("Cancel button in modal footer");
-        let shapes_canceled = click_at(ctx, app, cancel_r.center(), time_s);
-        assert_eq!(app.view.active_modal, None);
+        let _ = click_at(ctx, app, cancel_r.center(), time_s);
+        let shapes_canceled = settle_frames(ctx, app, base_input, time_s, 18);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::ThemePicker)
+        );
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         assert_eq!(
             app.session
@@ -3971,19 +3600,34 @@ mod auto_contrast_ui_tests {
             Some("#282A36".to_string())
         );
         assert_eq!(app.session.prefs.infinite_theme_presets.len(), 1);
+        assert_closing_picker_shows_active_dracula(ctx, app, &shapes_canceled, time_s);
+    }
 
-        // Switch to My Presets and verify custom preset can be edited/deleted via row actions.
-        let my_tab_r2 = find_text_rect_in_shapes(&shapes_canceled, "My Presets")
+    fn assert_closing_picker_shows_active_dracula(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        shapes_canceled: &[egui::epaint::ClippedShape],
+        time_s: &mut f64,
+    ) {
+        // Switch to My Presets and verify custom preset stays available, then close via Done.
+        let my_tab_r2 = find_text_rect_in_shapes(shapes_canceled, "My Presets")
             .expect("My Presets tab button");
-        let shapes_my_list = click_at(ctx, app, my_tab_r2.center(), time_s);
+        let _ = click_at(ctx, app, my_tab_r2.center(), time_s);
+        let shapes_my_list = settle_frames(ctx, app, base_input, time_s, 10);
         assert!(find_text_rect_in_shapes(&shapes_my_list, "Ocean Daylight").is_some());
+        let done_r = find_exact_text_rect_in_shapes(&shapes_my_list, "Done")
+            .expect("Done button in Themes modal footer");
+        let _ = click_at(ctx, app, done_r.center(), time_s);
+        let shapes_closed = settle_frames(ctx, app, base_input, time_s, 14);
+        assert_eq!(app.view.active_modal, None);
 
-        // Auto-adapt and Sync theme toggles remain visible below.
+        // Appearance card now directly shows the active Dracula preview and switches below.
+        assert!(find_text_rect_in_shapes(&shapes_closed, "Dracula").is_some());
         assert!(
-            find_text_rect_in_shapes(&shapes_my_list, "Auto-adapt canvas colors to theme")
+            find_text_rect_in_shapes(&shapes_closed, "Auto-adapt canvas colors to theme")
                 .is_some()
         );
-        assert!(find_text_rect_in_shapes(&shapes_my_list, "Sync theme across devices").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_closed, "Sync theme across devices").is_some());
     }
 
     #[test]
@@ -4230,8 +3874,10 @@ mod tests {
         let (_, app_texts) = render_inspector_tab(&mut app, SettingsTab::Appearance);
         assert!(app_texts.contains("Appearance"));
         assert!(app_texts.contains("Light"));
-        assert!(app_texts.contains("Dark"));
-        assert!(app_texts.contains("Infinite"));
+        assert!(app_texts.contains("Built-in · Light studio"));
+        assert!(app_texts.contains("Change"));
+        assert!(app_texts.contains("How Infinite works"));
+        assert!(!app_texts.contains("Theme Presets"));
         assert!(!app_texts.contains("Hue"));
         assert!(!app_texts.contains("Saturation"));
         assert!(app_texts.contains("Auto-adapt canvas colors to theme"));
@@ -5664,68 +5310,103 @@ mod tests {
         };
         let _ =
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
-        let shapes =
+        let shapes_sidebar =
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
 
-        let presets_hdr_r =
-            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Theme Presets")
-                .expect("Infinite Theme Presets header");
-        let new_preset_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "New Preset")
-            .expect("Infinite New Preset button");
-        let hint_r =
-            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Built-in · UI only")
-                .expect("Infinite hint text");
-        let first_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Orange Dark")
-            .expect("first preset in the preview grid");
-        let second_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Asuka")
-            .expect("second preset in the preview grid");
-
-        let panel_span = hint_r.bottom() - presets_hdr_r.top();
-        assert!(
-            (presets_hdr_r.center().y - new_preset_r.center().y).abs() <= 8.0,
-            "Theme Presets header and New Preset button should align on the same row"
-        );
-        assert!(
-            (330.0..=460.0).contains(&panel_span),
-            "Infinite preset grid should be tall enough to show several palettes at 360px (span={panel_span:.1})"
-        );
-        assert!(
-            (first_r.center().y - second_r.center().y).abs() <= 2.0
-                && first_r.right() < second_r.left(),
-            "presets should render as two cards per row ({first_r:?}, {second_r:?})"
-        );
-
-        // The auto-adapt and sync switches now sit just below the taller grid; the
-        // drawer scrolls down so both stay reachable on a narrow phone viewport.
-        let mut scroll_input = phone_input();
-        scroll_input
-            .events
-            .push(egui::Event::PointerMoved(presets_hdr_r.center()));
-        scroll_input.events.push(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -520.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        });
-        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, scroll_input, &mut time_s);
-        let scrolled =
-            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
+        // Narrow phone Appearance tab shows enlarged preview directly plus Auto-adapt & Sync.
+        let change_r =
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_sidebar, "Change")
+                .expect("Change pill on phone active theme preview");
         assert!(
             auto_contrast_ui_tests::find_text_rect_in_shapes(
-                &scrolled,
+                &shapes_sidebar,
                 "Auto-adapt canvas colors to theme"
             )
             .is_some(),
-            "Auto-adapt switch must stay reachable by scrolling the settings drawer"
+            "Auto-adapt switch should be directly visible below the compact Appearance card"
         );
         assert!(
             auto_contrast_ui_tests::find_text_rect_in_shapes(
-                &scrolled,
+                &shapes_sidebar,
                 "Sync theme across devices"
             )
             .is_some(),
-            "Sync theme switch must stay reachable by scrolling the settings drawer"
+            "Sync theme switch should be directly visible below Auto-adapt"
+        );
+
+        // Opening the Themes modal at 360px shows two preset cards per row cleanly.
+        let click_phone = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           pos: egui::Pos2,
+                           time_s: &mut f64| {
+            let mut down = phone_input();
+            down.events.push(egui::Event::PointerMoved(pos));
+            down.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+            let mut up = phone_input();
+            up.events.push(egui::Event::PointerMoved(pos));
+            up.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s);
+            let mut shapes = Vec::new();
+            for _ in 0..14 {
+                shapes = auto_contrast_ui_tests::run_editor_frame(ctx, app, phone_input(), time_s);
+            }
+            shapes
+        };
+        let shapes_modal = click_phone(&ctx, &mut app, change_r.center(), &mut time_s);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::ThemePicker)
+        );
+        let light_r =
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_modal, "Light")
+                .expect("Light card in Themes modal");
+        let dark_r = auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_modal, "Dark")
+            .expect("Dark card in Themes modal");
+        let orange_r =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_modal, "Orange Dark")
+                .expect("Orange Dark preset in Themes modal");
+        assert!(
+            (light_r.center().y - dark_r.center().y).abs() <= 2.0
+                && light_r.right() < dark_r.left(),
+            "Themes modal at 360px should render two cards per row ({light_r:?}, {dark_r:?})"
+        );
+        assert!(orange_r.top() > light_r.bottom());
+        assert!(
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_modal, "New Theme")
+                .is_some()
+        );
+        assert!(
+            auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes_modal, "Done").is_some()
+        );
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_modal, "System Themes")
+                .is_some()
+        );
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_modal, "My Presets").is_some()
+        );
+        assert!(
+            light_r.left() >= 0.0 && dark_r.right() <= 360.0,
+            "Theme cards at 360px must fit inside phone viewport bounds"
+        );
+        assert!(
+            orange_r.left() >= 0.0 && orange_r.right() <= 360.0,
+            "Starter preset cards at 360px must fit inside phone viewport bounds"
+        );
+        assert!(
+            change_r.left() >= 0.0 && change_r.right() <= 360.0,
+            "Appearance preview Change pill must fit inside phone viewport bounds"
         );
     }
 
@@ -5773,23 +5454,12 @@ mod tests {
                 "Stylus, appearance, and system.",
             )
             .expect("Settings subtitle");
-            let presets_hdr_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Theme Presets")
-                    .expect("Theme Presets header must not truncate to ellipsis");
-            let new_preset_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "New Preset")
-                    .expect("New Preset button must fit cleanly");
-            let starter_tab_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "System Themes")
-                    .expect("System Themes tab must fit cleanly");
-            let my_tab_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "My Presets")
-                .expect("My Presets tab must fit cleanly");
-            let starter_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Orange Dark")
-                    .expect("Starter preset Orange Dark");
-            let hint_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Built-in · UI only")
-                    .expect("Infinite hint text");
+            let change_r =
+                auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes, "Change")
+                    .expect("Change pill on active theme preview card");
+            let custom_r =
+                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Custom Theme")
+                    .expect("Active theme label on enlarged preview card");
             let auto_adapt_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
                 &shapes,
                 "Auto-adapt canvas colors to theme",
@@ -5799,12 +5469,8 @@ mod tests {
             for (label, rect) in [
                 ("Settings", settings_r),
                 ("subtitle", subtitle_r),
-                ("Theme Presets", presets_hdr_r),
-                ("New Preset", new_preset_r),
-                ("System Themes", starter_tab_r),
-                ("My Presets", my_tab_r),
-                ("Orange Dark", starter_r),
-                ("Infinite hint", hint_r),
+                ("Custom Theme", custom_r),
+                ("Change", change_r),
                 ("Auto-adapt", auto_adapt_r),
             ] {
                 assert!(
@@ -5813,8 +5479,8 @@ mod tests {
                 );
             }
             assert!(
-                presets_hdr_r.right() < new_preset_r.left(),
-                "{theme} {hex}: Theme Presets label {presets_hdr_r:?} should sit to the left of New Preset button {new_preset_r:?}"
+                custom_r.right() < change_r.left(),
+                "{theme} {hex}: theme label {custom_r:?} should sit to the left of Change pill {change_r:?}"
             );
         }
     }
@@ -5839,14 +5505,17 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, input(), &mut time_s);
-        let shapes = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, input(), &mut time_s);
+        crate::theme_picker_modal::open(&mut app);
+        let mut shapes = Vec::new();
+        for _ in 0..16 {
+            shapes = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, input(), &mut time_s);
+        }
 
         fn has_preview_well(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> bool {
             fn visit(shape: &egui::Shape, fill: egui::Color32) -> bool {
                 match shape {
                     egui::Shape::Rect(r)
-                        if r.fill == fill && (60.0..=64.0).contains(&r.rect.height()) =>
+                        if r.fill == fill && (74.0..=78.0).contains(&r.rect.height()) =>
                     {
                         true
                     }
@@ -5857,8 +5526,15 @@ mod tests {
             shapes.iter().any(|cs| visit(&cs.shape, fill))
         }
 
-        // Each card's mock studio is painted from that preset's own tokens, not from
-        // the theme currently applied to the app.
+        // Standard Light & Dark cards preview their own palette tokens.
+        for (name, tokens) in [("Light", Tokens::light()), ("Dark", Tokens::dark())] {
+            assert!(
+                has_preview_well(&shapes, tokens.canvas_bg),
+                "`{name}` card must preview its own canvas color {:?}",
+                tokens.canvas_bg
+            );
+        }
+        // Each starter card's mock studio is painted from that preset's own tokens.
         for name in ["Orange Dark", "Discord Dark", "Spotify Dark"] {
             let preset = papercraft_doc::starter_infinite_theme_presets()
                 .into_iter()
