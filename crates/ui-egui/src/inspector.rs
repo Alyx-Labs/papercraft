@@ -1694,21 +1694,6 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
         }
 
         ui.add_space(10.0);
-        draw_preference_sync_switch(
-            app,
-            ui,
-            PreferenceSyncSwitchSpec {
-                id_salt: "settings_sync_toolbar_position_switch",
-                label: "Sync toolbar position across devices",
-                enabled_tooltip: "Share your chosen toolbar edge (Top, Bottom, Left, Right) across signed-in devices. Leave off to keep a different layout on this device, such as Left on phones.",
-                disabled_tooltip: "Sign in to a synced server account in Profile to share your toolbar position across devices.",
-                param_key: "sync_toolbar_position",
-                persisted_enabled: app.session.is_sync_toolbar_position_enabled(),
-            },
-            t,
-        );
-
-        ui.add_space(8.0);
         let mut auto_hide_toolbar = app.session.prefs.toolbar_auto_hide;
         let auto_hide_resp = toggle_switch_row(
             ui,
@@ -1724,6 +1709,21 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                 &json!({ "toolbar_auto_hide": auto_hide_toolbar }),
             );
         }
+
+        ui.add_space(8.0);
+        draw_preference_sync_switch(
+            app,
+            ui,
+            PreferenceSyncSwitchSpec {
+                id_salt: "settings_sync_toolbar_position_switch",
+                label: "Sync toolbar position across devices",
+                enabled_tooltip: "Share your chosen toolbar edge (Top, Bottom, Left, Right) across signed-in devices. Leave off to keep a different layout on this device, such as Left on phones.",
+                disabled_tooltip: "Sign in to a synced server account in Profile to share your toolbar position across devices.",
+                param_key: "sync_toolbar_position",
+                persisted_enabled: app.session.is_sync_toolbar_position_enabled(),
+            },
+            t,
+        );
     });
 }
 
@@ -5275,10 +5275,14 @@ mod tests {
             tall_appearance_input(),
             &mut time_s,
         );
+        let theme_adapt_pos = find_text_center(&shapes, "Auto-adapt canvas colors to theme")
+            .expect("Auto-adapt switch inside Appearance card");
         let theme_sync_pos = find_text_center(&shapes, "Sync theme across devices")
             .expect("Sync theme switch inside Appearance card");
         let toolbar_heading_pos =
             find_text_center(&shapes, "Toolbar Position").expect("Toolbar Position heading");
+        let auto_hide_pos = find_text_center(&shapes, "Auto-hide toolbar")
+            .expect("Auto-hide toolbar switch inside Toolbar Position card");
         let toolbar_sync_pos = find_text_center(&shapes, "Sync toolbar position across devices")
             .expect("Sync toolbar position switch inside Toolbar Position card");
         let scale_heading_pos = find_text_center(&shapes, "App Scale").expect("App Scale heading");
@@ -5294,11 +5298,13 @@ mod tests {
             [Some(tokens.text); 3]
         );
         assert!(
-            theme_sync_pos.y < toolbar_heading_pos.y
-                && toolbar_sync_pos.y > toolbar_heading_pos.y
+            theme_adapt_pos.y < theme_sync_pos.y
+                && theme_sync_pos.y < toolbar_heading_pos.y
+                && auto_hide_pos.y > toolbar_heading_pos.y
+                && auto_hide_pos.y < toolbar_sync_pos.y
                 && toolbar_sync_pos.y < scale_heading_pos.y
                 && scale_sync_pos.y > scale_heading_pos.y,
-            "Sync switches must sit inside Appearance, Toolbar Position, and App Scale cards in order"
+            "Sync switches must sit last inside Appearance, Toolbar Position, and App Scale cards"
         );
 
         let shapes_theme_on = click_tall_appearance(&ctx, &mut app, theme_sync_pos, &mut time_s);
