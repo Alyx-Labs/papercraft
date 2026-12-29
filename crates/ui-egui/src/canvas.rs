@@ -37,6 +37,15 @@ pub(crate) fn compute_fit_view(app: &PaperCraftApp, rect: Rect) -> (f32, [f64; 2
     let scale = (avail_w / w).min(avail_h / h).clamp(0.15, 4.0);
     let ox = f64::from(rect.center().x) - f64::from(w) * f64::from(scale) * 0.5;
     let oy = f64::from(rect.center().y) - f64::from(h) * f64::from(scale) * 0.5;
+    if is_infinite_flow_mode(app) && app.session.doc.page_count() > 1 {
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let (_, pad_y) = crate::canvas_flow::viewport_padding(rect);
+        if layout.total_height * f64::from(scale) > f64::from(rect.height()) - 2.0 * pad_y {
+            let clamped =
+                layout.clamp_pan_to_stack(rect, scale, [ox, f64::from(rect.top()) + pad_y]);
+            return (scale, clamped);
+        }
+    }
     (scale, [ox, oy])
 }
 
@@ -52,17 +61,45 @@ fn cancel_camera_glide(app: &mut PaperCraftApp) {
     app.view.motion.fit_glide_requested = false;
 }
 
+fn cancel_flow_scroll(app: &mut PaperCraftApp) {
+    app.view.flow_scroll.reset_motion();
+    app.view.flow_scroll.clear_samples();
+    app.view.flow_scroll.prev_multi_touch_pan_engaged = false;
+}
+
 fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt: f32) {
     if !app.session.doc.id.is_empty()
         && app.view.active_camera_notebook_id.as_deref() != Some(app.session.doc.id.as_str())
     {
         app.view.active_camera_notebook_id = Some(app.session.doc.id.clone());
     }
+    let context_key = (
+        app.session.active_notebook,
+        app.session.prefs.canvas_page_mode,
+    );
+    let active_page = app.session.doc.active_page_index();
+    let context_changed = app
+        .view
+        .flow_scroll
+        .last_context_key
+        .is_some_and(|prev| prev != context_key);
+    let page_changed_externally = app
+        .view
+        .flow_scroll
+        .last_tracked_page
+        .is_some_and(|prev| prev != active_page);
+    if context_changed || page_changed_externally {
+        cancel_flow_scroll(app);
+    }
+    app.view.flow_scroll.last_context_key = Some(context_key);
+    app.view.flow_scroll.last_tracked_page = Some(active_page);
+
     if avail.width() > 32.0 && avail.height() > 32.0 {
         if app.view.fit_requested {
             fit_page_into_rect(app, avail);
             app.view.fit_requested = false;
             cancel_camera_glide(app);
+            cancel_flow_scroll(app);
         } else if app.view.motion.fit_glide_requested {
             let (target_zoom, target_pan) = compute_fit_view(app, avail);
             app.view.motion.camera_glide = Some(crate::motion::CameraGlide::new(
@@ -73,16 +110,35 @@ fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt
                 [f64::from(avail.center().x), f64::from(avail.center().y)],
             ));
             app.view.motion.fit_glide_requested = false;
+            cancel_flow_scroll(app);
         }
     }
 
     if let Some(mut glide) = app.view.motion.camera_glide.take() {
+        cancel_flow_scroll(app);
         let (zoom, pan, finished) = glide.step(dt);
         app.view.zoom = zoom;
         app.view.pan = pan;
         app.session.zoom = zoom;
         if !finished {
             app.view.motion.camera_glide = Some(glide);
+            ui.ctx().request_repaint();
+        }
+    } else if is_infinite_flow_mode(app)
+        && avail.is_positive()
+        && app.view.flow_scroll.is_active()
+        && !app.view.pan_dragging
+        && !app.view.finger_pan_engaged
+        && !app.view.multi_touch_camera.engaged
+    {
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let bounds = layout.rest_pan_bounds(avail, app.view.zoom);
+        let max_over = crate::canvas_flow::max_rubber_band_overscroll(avail);
+        if app
+            .view
+            .flow_scroll
+            .step(&mut app.view.pan, bounds, max_over, dt)
+        {
             ui.ctx().request_repaint();
         }
     }
@@ -2357,6 +2413,9 @@ fn cancel_or_finish_single_finger_before_multitouch(
         app.view.pan = origin_pan;
     }
     clear_finger_pan(app);
+    if !app.view.flow_scroll.prev_multi_touch_pan_engaged {
+        cancel_flow_scroll(app);
+    }
     let is_newborn =
         is_newborn_single_finger_action(app, now_s, frame.cluster_anchor_pos, slop_scale);
 
@@ -2874,9 +2933,19 @@ fn clamp_screen_pos_to_rect(pos: Pos2, rect: Rect) -> Pos2 {
 }
 
 fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Response) {
+    let infinite_flow = is_infinite_flow_mode(app);
     let read_only_pan_mode =
         app.session.is_read_only() && app.session.active_tool != ToolKind::LaserPointer;
-    let allow_finger_pan = (app.session.prefs.stylus_only_drawing || read_only_pan_mode)
+    let always_finger_pan = app.session.prefs.stylus_only_drawing || read_only_pan_mode;
+    let margin_swipe_allowed = infinite_flow
+        && !always_finger_pan
+        && !app.view.text_editing
+        && !app.view.text_insert_mode
+        && app.session.active_tool != ToolKind::Select
+        && app.view.ruler_drag_mode.is_none()
+        && !app.stylus.is_pen_in_proximity()
+        && !has_active_live(app);
+    let allow_finger_pan = (always_finger_pan || margin_swipe_allowed)
         && !app.view.text_editing
         && !app.view.text_insert_mode
         && (read_only_pan_mode || app.session.active_tool != ToolKind::Select)
@@ -2884,10 +2953,32 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
         && !app.stylus.is_pen_in_proximity()
         && !has_active_live(app);
     if !allow_finger_pan {
+        if infinite_flow && app.view.flow_scroll.is_active() {
+            let saw_canvas_touch_start = ui.input(|i| {
+                i.events.iter().any(|ev| match *ev {
+                    egui::Event::Touch {
+                        id,
+                        phase: egui::TouchPhase::Start,
+                        pos,
+                        force,
+                        ..
+                    } => {
+                        !app.stylus.is_ignored_touch(id)
+                            && !app.stylus.is_pen_touch(id, force)
+                            && can_start_on_canvas(app, ui, resp, pos)
+                    }
+                    _ => false,
+                })
+            });
+            if saw_canvas_touch_start {
+                app.view.flow_scroll.reset_motion();
+            }
+        }
         clear_finger_pan(app);
         return;
     }
 
+    let now_s = ui.input(|i| i.time);
     let events = ui.input(|i| i.events.clone());
     for ev in events {
         let egui::Event::Touch {
@@ -2903,61 +2994,66 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
         if app.stylus.is_ignored_touch(id) || app.stylus.is_pen_touch(id, force) {
             if app.view.finger_pan_touch_id == Some(id) {
                 clear_finger_pan(app);
+                if infinite_flow {
+                    app.view.flow_scroll.clear_samples();
+                }
             }
             continue;
         }
         match phase {
             egui::TouchPhase::Start => {
-                if app.view.finger_pan_touch_id.is_none()
+                if infinite_flow
+                    && app.view.flow_scroll.is_active()
+                    && can_start_on_canvas(app, ui, resp, pos)
+                {
+                    app.view.flow_scroll.reset_motion();
+                }
+                let pos_can_pan = always_finger_pan
+                    || !screen_pos_hits_any_page_if_infinite_flow(app, pos);
+                if pos_can_pan
+                    && app.view.finger_pan_touch_id.is_none()
                     && can_start_on_canvas(app, ui, resp, pos)
                     && !(app.view.ruler_active && screen_pos_hits_ruler_body_or_handle(app, pos))
                 {
                     app.view.finger_pan_touch_id = Some(id);
                     app.view.finger_pan_start = Some(pos);
                     app.view.finger_pan_last = Some(pos);
-                    app.view.finger_pan_started_s = Some(ui.input(|i| i.time));
+                    app.view.finger_pan_started_s = Some(now_s);
                     app.view.finger_pan_origin_pan = Some(app.view.pan);
                     app.view.finger_pan_engaged = false;
+                    if infinite_flow {
+                        app.view.flow_scroll.begin_touch_gesture(now_s);
+                    }
                 }
             }
             egui::TouchPhase::Move => {
                 if app.view.finger_pan_touch_id == Some(id) {
-                    if !app.view.finger_pan_engaged {
-                        let pan_deadzone = FINGER_PAN_DEADZONE_PX * tap_slop_scale(ui.ctx());
-                        let moved_far = app.view.finger_pan_start.is_some_and(|start| {
-                            start.x.is_finite()
-                                && start.y.is_finite()
-                                && pos.x.is_finite()
-                                && pos.y.is_finite()
-                                && (pos - start).length_sq() >= pan_deadzone * pan_deadzone
-                        });
-                        if moved_far {
-                            app.view.finger_pan_engaged = true;
-                        }
-                    }
-                    if app.view.finger_pan_engaged {
-                        if let Some(prev) = app.view.finger_pan_last {
-                            let delta = pos - prev;
-                            if delta.x.is_finite() && delta.y.is_finite() {
-                                cancel_camera_glide(app);
-                                app.view.pan[0] += f64::from(delta.x);
-                                app.view.pan[1] += f64::from(delta.y);
-                                clamp_pan_if_infinite_flow(app, resp.rect);
-                            }
-                        }
-                        app.view.finger_pan_last = Some(pos);
-                        ui.ctx().request_repaint();
-                    }
+                    apply_finger_pan_move(app, ui, resp, pos, now_s, infinite_flow);
                 }
             }
             egui::TouchPhase::End => {
                 if app.view.finger_pan_touch_id == Some(id) {
+                    if infinite_flow && app.view.finger_pan_engaged {
+                        let layout =
+                            crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+                        let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
+                        app.view.flow_scroll.finish_touch_gesture(
+                            now_s,
+                            app.view.pan,
+                            bounds,
+                            false,
+                        );
+                        if app.view.flow_scroll.is_active() {
+                            ui.ctx().request_repaint();
+                        }
+                    } else if infinite_flow {
+                        app.view.flow_scroll.clear_samples();
+                    }
                     clear_finger_pan(app);
                 }
             }
             egui::TouchPhase::Cancel => {
                 if app.view.finger_pan_touch_id == Some(id) {
-                    let now_s = ui.input(|i| i.time);
                     let slop_scale = tap_slop_scale(ui.ctx());
                     if app.view.finger_pan_engaged
                         && is_newborn_finger_pan(app, now_s, slop_scale)
@@ -2966,11 +3062,83 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
                         cancel_camera_glide(app);
                         app.view.pan = origin_pan;
                     }
+                    if infinite_flow {
+                        cancel_flow_scroll(app);
+                    }
                     clear_finger_pan(app);
                 }
             }
         }
     }
+}
+
+fn apply_finger_pan_move(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    pos: Pos2,
+    now_s: f64,
+    infinite_flow: bool,
+) {
+    let pan_deadzone = FINGER_PAN_DEADZONE_PX * tap_slop_scale(ui.ctx());
+    let mut engaged_now = false;
+    if !app.view.finger_pan_engaged
+        && let Some(start) = app.view.finger_pan_start
+        && start.x.is_finite()
+        && start.y.is_finite()
+        && pos.x.is_finite()
+        && pos.y.is_finite()
+        && (pos - start).length_sq() >= pan_deadzone * pan_deadzone
+    {
+        app.view.finger_pan_engaged = true;
+        engaged_now = true;
+    }
+    if !app.view.finger_pan_engaged {
+        return;
+    }
+    let delta_opt = if infinite_flow && engaged_now {
+        app.view.finger_pan_start.map(|start| {
+            let raw = pos - start;
+            let len = raw.length();
+            if len > pan_deadzone && len.is_finite() {
+                raw * ((len - pan_deadzone) / len)
+            } else {
+                Vec2::ZERO
+            }
+        })
+    } else {
+        app.view.finger_pan_last.map(|prev| pos - prev)
+    };
+    if let Some(delta) = delta_opt
+        && delta.x.is_finite()
+        && delta.y.is_finite()
+    {
+        cancel_camera_glide(app);
+        if infinite_flow {
+            let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+            let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
+            let max_over = crate::canvas_flow::max_rubber_band_overscroll(resp.rect);
+            app.view.pan = crate::canvas_flow::apply_rubber_band_drag(
+                app.view.pan,
+                [f64::from(delta.x), f64::from(delta.y)],
+                bounds,
+                max_over,
+            );
+            let sample_dx = if bounds.x_scrollable() {
+                f64::from(delta.x)
+            } else {
+                0.0
+            };
+            app.view
+                .flow_scroll
+                .record_touch_delta(now_s, sample_dx, f64::from(delta.y));
+        } else {
+            app.view.pan[0] += f64::from(delta.x);
+            app.view.pan[1] += f64::from(delta.y);
+        }
+    }
+    app.view.finger_pan_last = Some(pos);
+    ui.ctx().request_repaint();
 }
 
 fn handle_pan_and_zoom(
@@ -2980,6 +3148,7 @@ fn handle_pan_and_zoom(
     suppress_single_finger: bool,
     suppress_camera_for_constraint: bool,
 ) {
+    let infinite_flow = is_infinite_flow_mode(app);
     let mut xf = page_affine(app);
     let space_held = !app.view.text_editing && ui.input(|i| i.key_down(egui::Key::Space));
     let stylus_pan_held = !app.view.text_editing && app.stylus.pan_held();
@@ -3016,9 +3185,11 @@ fn handle_pan_and_zoom(
     if !ui.input(|i| i.focused) {
         app.view.pan_dragging = false;
         clear_finger_pan(app);
+        cancel_flow_scroll(app);
     } else if mid_drag || space_drag || stylus_pan_drag || read_only_pan {
         clear_finger_pan(app);
         cancel_camera_glide(app);
+        cancel_flow_scroll(app);
         let delta = ui.input(|i| i.pointer.delta());
         app.view.pan[0] += f64::from(delta.x);
         app.view.pan[1] += f64::from(delta.y);
@@ -3028,19 +3199,22 @@ fn handle_pan_and_zoom(
         app.view.pan_dragging = false;
     }
 
-    let (scroll, zoom_delta, modifiers, hover_pos, multi_touch) = ui.input(|i| {
+    let (scroll, zoom_delta, modifiers, hover_pos, multi_touch, now_s, dt) = ui.input(|i| {
         (
             i.smooth_scroll_delta,
             i.zoom_delta(),
             i.modifiers,
             i.pointer.hover_pos(),
             i.multi_touch(),
+            i.time,
+            i.stable_dt,
         )
     });
 
     if suppress_camera_for_constraint {
         clear_finger_pan(app);
         app.view.multi_touch_camera = MultiTouchCameraState::default();
+        cancel_flow_scroll(app);
         return;
     }
 
@@ -3048,23 +3222,22 @@ fn handle_pan_and_zoom(
         clear_finger_pan(app);
         update_multi_touch_camera_engagement(app, &mt, tap_slop_scale(ui.ctx()));
         if app.view.multi_touch_camera.engaged {
-            let anchor_pt = Point::new(f64::from(mt.center_pos.x), f64::from(mt.center_pos.y));
-            let moved = mt.translation_delta.length_sq() > 1e-4;
-            let zoomed = (mt.zoom_delta - 1.0).abs() > 1e-4;
-            if (moved || zoomed) && (resp.hovered() || resp.rect.contains(mt.center_pos)) {
-                cancel_camera_glide(app);
-                if moved {
-                    app.view.pan[0] += f64::from(mt.translation_delta.x);
-                    app.view.pan[1] += f64::from(mt.translation_delta.y);
-                    clamp_pan_if_infinite_flow(app, resp.rect);
-                    xf = page_affine(app);
-                }
-                if zoomed {
-                    apply_zoom_around_anchor(app, &mut xf, anchor_pt, f64::from(mt.zoom_delta));
-                }
-            }
+            apply_multi_touch_pan_zoom(app, resp, &mt, now_s, infinite_flow, &mut xf);
         }
         return;
+    }
+
+    if infinite_flow && app.view.flow_scroll.prev_multi_touch_pan_engaged {
+        app.view.flow_scroll.prev_multi_touch_pan_engaged = false;
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
+        let suppress_fling = (now_s - app.view.flow_scroll.last_pinch_zoom_s).abs() <= 0.12;
+        app.view
+            .flow_scroll
+            .finish_touch_gesture(now_s, app.view.pan, bounds, suppress_fling);
+        if app.view.flow_scroll.is_active() {
+            ui.ctx().request_repaint();
+        }
     }
 
     app.view.multi_touch_camera = MultiTouchCameraState::default();
@@ -3086,16 +3259,175 @@ fn handle_pan_and_zoom(
 
         if (zoom_delta - 1.0).abs() > 1e-4 {
             cancel_camera_glide(app);
+            cancel_flow_scroll(app);
             apply_zoom_around_anchor(app, &mut xf, anchor_pt, f64::from(zoom_delta));
-        } else if modifiers.ctrl && scroll.y.abs() > 0.1 {
+            clamp_pan_if_infinite_flow(app, resp.rect);
+        } else if (modifiers.ctrl || modifiers.command) && scroll.y.abs() > 0.1 {
             cancel_camera_glide(app);
+            cancel_flow_scroll(app);
             let factor = (1.0 + f64::from(scroll.y) * 0.0025).clamp(0.7, 1.4);
             apply_zoom_around_anchor(app, &mut xf, anchor_pt, factor);
+            clamp_pan_if_infinite_flow(app, resp.rect);
+        } else if infinite_flow && !modifiers.ctrl && !modifiers.command {
+            handle_infinite_flow_wheel_scroll(app, ui, resp, scroll, modifiers, dt);
         } else if scroll.length_sq() > 0.01 && !modifiers.ctrl {
             cancel_camera_glide(app);
             app.view.pan[0] += f64::from(scroll.x);
             app.view.pan[1] += f64::from(scroll.y);
-            clamp_pan_if_infinite_flow(app, resp.rect);
+        }
+    }
+}
+
+fn apply_multi_touch_pan_zoom(
+    app: &mut PaperCraftApp,
+    resp: &egui::Response,
+    mt: &egui::MultiTouchInfo,
+    now_s: f64,
+    infinite_flow: bool,
+    xf: &mut Affine2,
+) {
+    if infinite_flow && !app.view.flow_scroll.prev_multi_touch_pan_engaged {
+        app.view.flow_scroll.begin_touch_gesture(now_s);
+        app.view.flow_scroll.prev_multi_touch_pan_engaged = true;
+    }
+    if infinite_flow && (mt.zoom_delta - 1.0).abs() > 0.008 {
+        app.view.flow_scroll.last_pinch_zoom_s = now_s;
+    }
+    let anchor_pt = Point::new(f64::from(mt.center_pos.x), f64::from(mt.center_pos.y));
+    let moved = mt.translation_delta.length_sq() > 1e-4;
+    let zoomed = (mt.zoom_delta - 1.0).abs() > 1e-4;
+    if !(moved || zoomed) || !(resp.hovered() || resp.rect.contains(mt.center_pos)) {
+        return;
+    }
+    cancel_camera_glide(app);
+    if moved {
+        if infinite_flow {
+            let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+            let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
+            let max_over = crate::canvas_flow::max_rubber_band_overscroll(resp.rect);
+            app.view.pan = crate::canvas_flow::apply_rubber_band_drag(
+                app.view.pan,
+                [
+                    f64::from(mt.translation_delta.x),
+                    f64::from(mt.translation_delta.y),
+                ],
+                bounds,
+                max_over,
+            );
+            let sample_dx = if bounds.x_scrollable() {
+                f64::from(mt.translation_delta.x)
+            } else {
+                0.0
+            };
+            app.view
+                .flow_scroll
+                .record_touch_delta(now_s, sample_dx, f64::from(mt.translation_delta.y));
+        } else {
+            app.view.pan[0] += f64::from(mt.translation_delta.x);
+            app.view.pan[1] += f64::from(mt.translation_delta.y);
+        }
+        *xf = page_affine(app);
+    }
+    if zoomed {
+        apply_zoom_around_anchor(app, xf, anchor_pt, f64::from(mt.zoom_delta));
+    }
+}
+
+fn handle_infinite_flow_wheel_scroll(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    scroll: Vec2,
+    modifiers: egui::Modifiers,
+    dt: f32,
+) {
+    let (raw_wheel_events, is_egui_scrolling) = ui.input(|i| {
+        let wheel = i
+            .events
+            .iter()
+            .filter_map(|ev| match *ev {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    phase,
+                    source,
+                    modifiers,
+                } => Some((unit, delta, phase, source, modifiers)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (wheel, i.is_scrolling())
+    });
+    if raw_wheel_events.is_empty() {
+        if scroll.length_sq() > 0.01 && !app.view.flow_scroll.is_active() && !is_egui_scrolling {
+            cancel_camera_glide(app);
+            let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+            let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
+            if bounds.x_scrollable() {
+                app.view.pan[0] += f64::from(scroll.x);
+            }
+            app.view.pan[1] += f64::from(scroll.y);
+            app.view.pan = bounds.clamp(app.view.pan);
+        }
+        return;
+    }
+
+    cancel_camera_glide(app);
+    let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+    let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
+    let max_over = crate::canvas_flow::max_rubber_band_overscroll(resp.rect);
+    let mut wheel_queued = false;
+    for (unit, delta, phase, source, ev_mods) in raw_wheel_events {
+        if phase != egui::TouchPhase::Move {
+            continue;
+        }
+        let (mut dx, mut dy) = match unit {
+            egui::MouseWheelUnit::Point => (f64::from(delta.x), f64::from(delta.y)),
+            egui::MouseWheelUnit::Line => (
+                f64::from(delta.x) * crate::canvas_flow::FlowScrollPhysics::WHEEL_LINE_PX,
+                f64::from(delta.y) * crate::canvas_flow::FlowScrollPhysics::WHEEL_LINE_PX,
+            ),
+            egui::MouseWheelUnit::Page => {
+                let page_px = f64::from(resp.rect.height()) * 0.85;
+                (f64::from(delta.x) * page_px, f64::from(delta.y) * page_px)
+            }
+        };
+        if ev_mods.shift || modifiers.shift {
+            dx += dy;
+            dy = 0.0;
+        }
+        let is_continuous_trackpad = matches!(
+            source,
+            egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum
+        ) || (unit == egui::MouseWheelUnit::Point
+            && delta.length() < 8.0
+            && source != egui::MouseWheelSource::Wheel);
+        if is_continuous_trackpad {
+            cancel_flow_scroll(app);
+            if bounds.x_scrollable() && dx.is_finite() {
+                app.view.pan[0] += dx;
+            }
+            if dy.is_finite() {
+                app.view.pan[1] += dy;
+            }
+            app.view.pan = bounds.clamp(app.view.pan);
+        } else {
+            app.view.flow_scroll.add_wheel_delta(dx, dy, bounds);
+            wheel_queued = true;
+        }
+    }
+    if wheel_queued {
+        let step_dt = if dt.is_finite() && dt > 0.0 {
+            dt.max(1.0 / 120.0)
+        } else {
+            1.0 / 60.0
+        };
+        if app
+            .view
+            .flow_scroll
+            .step(&mut app.view.pan, bounds, max_over, step_dt)
+        {
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -18120,13 +18452,19 @@ fn activate_page_in_place(
     if target_idx == old_idx || target_idx >= app.session.doc.page_count() {
         return false;
     }
-    let next_pan = layout.pan_for_page_switch(old_idx, target_idx, app.view.zoom, app.view.pan);
+    let old_pan = app.view.pan;
+    let next_pan = layout.pan_for_page_switch(old_idx, target_idx, app.view.zoom, old_pan);
     if app
         .session
         .execute("page.select", &serde_json::json!({ "index": target_idx }))
         .is_ok()
     {
         app.view.pan = next_pan;
+        if let Some(origin) = app.view.finger_pan_origin_pan.as_mut() {
+            origin[0] += next_pan[0] - old_pan[0];
+            origin[1] += next_pan[1] - old_pan[1];
+        }
+        app.view.flow_scroll.last_tracked_page = Some(target_idx);
         app.view
             .motion
             .page_fade
@@ -18483,8 +18821,7 @@ fn canvas_scroll_bounds(
     app: &PaperCraftApp,
     avail: Rect,
 ) -> (CanvasScrollBounds, CanvasScrollBounds) {
-    let pad_x = f64::from((avail.width() * 0.04).clamp(8.0, 32.0));
-    let pad_y = f64::from((avail.height() * 0.04).clamp(8.0, 28.0));
+    let (pad_x, pad_y) = crate::canvas_flow::viewport_padding(avail);
     let scale = if app.view.zoom.is_finite() && app.view.zoom > 0.01 {
         f64::from(app.view.zoom)
     } else {
@@ -18603,6 +18940,7 @@ fn render_canvas_scrollbars(
         app.view.last_canvas_scrollbar_rects[1] = out_v.hit_rect;
         if let Some(next_eff_y) = out_v.new_offset {
             cancel_camera_glide(app);
+            cancel_flow_scroll(app);
             let next_raw_y = f64::from(next_eff_y) + eff_min_y;
             app.view.pan[1] += raw_y - next_raw_y;
             clamp_pan_if_infinite_flow(app, avail);
@@ -18656,6 +18994,7 @@ fn render_canvas_scrollbars(
         app.view.last_canvas_scrollbar_rects[0] = out_h.hit_rect;
         if let Some(next_eff_x) = out_h.new_offset {
             cancel_camera_glide(app);
+            cancel_flow_scroll(app);
             let next_raw_x = f64::from(next_eff_x) + eff_min_x;
             app.view.pan[0] += raw_x - next_raw_x;
             clamp_pan_if_infinite_flow(app, avail);
@@ -18726,6 +19065,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 app.view.touch_constraint_active = false;
                 sync_ruler_dimensions_for_live_canvas(app, avail);
                 clear_finger_pan(app);
+                cancel_flow_scroll(app);
                 if has_active_live(app) {
                     finish_active_stroke(app);
                 }
@@ -19975,6 +20315,7 @@ mod tests {
     fn canvas_render_cache_batches_dotted_paper_and_reuses_batches_across_hover_and_pan() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session
             .execute(
                 "page.setTemplate",
@@ -24813,6 +25154,7 @@ mod tests {
         let sec_down = Arc::new(AtomicBool::new(false));
         let sec_hook = Arc::clone(&sec_down);
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.hooks.secondary_barrel_down = Some(Box::new(move || sec_hook.load(Ordering::Relaxed)));
         app.session
             .execute(
@@ -24891,6 +25233,7 @@ mod tests {
     fn read_only_mode_blocks_drawing_and_pans_with_primary_drag() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session
             .execute(
                 "editor.setReadOnly",
@@ -24969,6 +25312,7 @@ mod tests {
     fn read_only_mode_allows_laser_pointer_without_panning_or_mutating_doc() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session
             .execute(
                 "editor.setReadOnly",
@@ -25773,6 +26117,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session.prefs.stylus_only_drawing = true;
 
         let kind_flag = Arc::new(AtomicU8::new(3)); // Touch
@@ -28057,6 +28402,7 @@ mod tests {
     fn multi_finger_taps_never_conflict_with_pinch_pan_holds_bounces_or_off_canvas() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session.prefs.stylus_only_drawing = false;
         app.view.motion.camera_glide = None;
         app.view.motion.fit_glide_requested = false;
@@ -32339,6 +32685,7 @@ mod tests {
     fn middle_mouse_pan_and_wheel_work_over_active_inline_text_editor() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.view.text_insert_mode = true;
 
         let xf = page_affine(&app);
@@ -33076,6 +33423,628 @@ mod tests {
             .drop_without_applying_deltas();
         assert_eq!(app.session.doc.active_page_index(), 1);
         assert_eq!(app.view.motion.page_fade.veil_alpha(), 0.0);
+    }
+
+    #[test]
+    fn blueprint_mode_preserves_free_pan_and_single_page_scroll_without_inertia() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
+        app.session.prefs.stylus_only_drawing = true;
+        app.session
+            .execute("page.add", &serde_json::json!({}))
+            .unwrap();
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = true;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+        let start_pan = app.view.pan;
+
+        // Middle-drag pans freely on both axes in Blueprint mode.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerMoved(pos2(640.0, 400.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(640.0, 400.0),
+                    button: egui::PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![egui::Event::PointerMoved(pos2(860.0, 440.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.056,
+            vec![egui::Event::PointerButton {
+                pos: pos2(860.0, 440.0),
+                button: egui::PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!((app.view.pan[0] - (start_pan[0] + 220.0)).abs() < 1e-2);
+        assert!((app.view.pan[1] - (start_pan[1] + 40.0)).abs() < 1e-2);
+        assert_eq!(app.session.doc.active_page_index(), 0);
+
+        // Finger flick scrolls directly with zero kinetic coasting after release.
+        let dev = egui::TouchDeviceId(1);
+        let finger = egui::TouchId(9);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: finger,
+                phase: egui::TouchPhase::Start,
+                pos: pos2(640.0, 500.0),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: finger,
+                phase: egui::TouchPhase::Move,
+                pos: pos2(640.0, 440.0),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.096,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: finger,
+                phase: egui::TouchPhase::End,
+                pos: pos2(640.0, 380.0),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        let pan_at_release = app.view.pan;
+        assert!(!app.view.flow_scroll.is_active());
+        for i in 1..=6 {
+            run_editor_frame_with_hooks(&ctx, &mut app, 0.096 + i as f64 * 0.016, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.pan, pan_at_release);
+
+        // Large wheel scroll in Blueprint never switches active page.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.22,
+            vec![
+                egui::Event::PointerMoved(pos2(640.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -3000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.active_page_index(), 0);
+    }
+
+    #[test]
+    fn infinite_flow_mouse_wheel_scrolls_continuously_like_pdf_and_locks_horizontal_center_until_zoomed()
+    {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+        for _ in 0..3 {
+            app.session
+                .execute("page.add", &serde_json::json!({}))
+                .unwrap();
+        }
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = true;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+        let avail = app.view.last_canvas_rect.expect("canvas rect");
+        let (_, pad_y) = crate::canvas_flow::viewport_padding(avail);
+        assert!(
+            (app.view.pan[1] - (f64::from(avail.top()) + pad_y)).abs() < 1.0,
+            "multi-page fit should open at top margin of page 1, got pan={:?}",
+            app.view.pan
+        );
+        let centered_x = app.view.pan[0];
+        let start_y = app.view.pan[1];
+
+        // Discrete mouse wheel notches glide smoothly downward and stay centered horizontally.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerMoved(avail.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(5.0, -3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let first_step_y = app.view.pan[1];
+        let expected_total = -3.0 * crate::canvas_flow::FlowScrollPhysics::WHEEL_LINE_PX;
+        assert!(first_step_y < start_y - 10.0);
+        assert!(first_step_y > start_y + expected_total + 10.0);
+        assert!((app.view.pan[0] - centered_x).abs() < 1e-6);
+
+        for i in 1..=35 {
+            run_editor_frame_with_hooks(&ctx, &mut app, 0.032 + i as f64 * 0.016, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert!(
+            (app.view.pan[1] - (start_y + expected_total)).abs() < 1.0,
+            "wheel glide must settle accurately without double-applying egui smooth_scroll_delta: start={start_y} expected={} actual={}",
+            start_y + expected_total,
+            app.view.pan[1]
+        );
+        assert!((app.view.pan[0] - centered_x).abs() < 1e-6);
+
+        // Scrolling far down clamps to the final page and updates active_page_index.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.70,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -10_000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        for i in 1..=50 {
+            run_editor_frame_with_hooks(&ctx, &mut app, 0.70 + i as f64 * 0.016, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(app.session.doc.active_page_index(), 3);
+        let layout_end = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let bounds_end = layout_end.rest_pan_bounds(avail, app.view.zoom);
+        assert!((app.view.pan[1] - bounds_end.y_min).abs() < 1.0);
+
+        // Once zoomed in wider than the viewport, horizontal scrolling unlocks within page bounds.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.6,
+            vec![
+                egui::Event::PointerMoved(avail.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 260.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let layout_z = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let bounds_z = layout_z.rest_pan_bounds(avail, app.view.zoom);
+        assert!(bounds_z.x_scrollable());
+        let x_before = app.view.pan[0];
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.62,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(-80.0, 0.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        for i in 1..=25 {
+            run_editor_frame_with_hooks(&ctx, &mut app, 1.62 + i as f64 * 0.016, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert!(app.view.pan[0] < x_before - 20.0);
+    }
+
+    #[test]
+    #[allow(clippy::cognitive_complexity)]
+    fn infinite_flow_finger_swipe_glides_with_inertia_rubber_bands_at_edges_and_catches_on_touch() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+        app.session.prefs.stylus_only_drawing = true;
+        for _ in 0..3 {
+            app.session
+                .execute("page.add", &serde_json::json!({}))
+                .unwrap();
+        }
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = true;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+        let avail = app.view.last_canvas_rect.expect("canvas rect");
+        let start_x = app.view.pan[0];
+        let start_y = app.view.pan[1];
+        let dev = egui::TouchDeviceId(1);
+
+        // 1. Diagonal 1-finger flick locks X at fit-width, coasts with inertia, and crosses pages.
+        let mut t = 0.032;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(1),
+                phase: egui::TouchPhase::Start,
+                pos: avail.center(),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        for step in 1..=3 {
+            t += 0.016;
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                t,
+                vec![egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Move,
+                    pos: avail.center() + egui::vec2(step as f32 * 24.0, -(step as f32) * 34.0),
+                    force: Some(0.0),
+                }],
+            )
+            .drop_without_applying_deltas();
+        }
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(1),
+                phase: egui::TouchPhase::End,
+                pos: avail.center() + egui::vec2(72.0, -102.0),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        let pan_after_lift = app.view.pan;
+        assert!(app.view.flow_scroll.is_active());
+        assert!((pan_after_lift[0] - start_x).abs() < 1e-6);
+
+        // Advance coasting frames and verify active page switches smoothly.
+        for _ in 0..8 {
+            t += 0.016;
+            run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert!(
+            app.view.pan[1] < pan_after_lift[1] - 80.0,
+            "flick must keep coasting after finger lift"
+        );
+        assert!(app.view.pan[1] < start_y - 160.0);
+        assert!((app.view.pan[0] - start_x).abs() < 1e-6);
+
+        // Touch-down mid-coast catches and halts inertia immediately.
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(2),
+                phase: egui::TouchPhase::Start,
+                pos: avail.center(),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        let caught_pan = app.view.pan;
+        assert!(!app.view.flow_scroll.is_active());
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(2),
+                phase: egui::TouchPhase::End,
+                pos: avail.center(),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.view.pan, caught_pan);
+
+        // 2. Pulling past top boundary rubber-bands with resistance and springs cleanly back.
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = true;
+        t += 0.016;
+        run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new()).drop_without_applying_deltas();
+        let top_rest_y = app.view.pan[1];
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(3),
+                phase: egui::TouchPhase::Start,
+                pos: avail.center(),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        for step in 1..=3 {
+            t += 0.016;
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                t,
+                vec![egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(3),
+                    phase: egui::TouchPhase::Move,
+                    pos: avail.center() + egui::vec2(0.0, step as f32 * 50.0),
+                    force: Some(0.0),
+                }],
+            )
+            .drop_without_applying_deltas();
+        }
+        assert!(app.view.pan[1] > top_rest_y + 10.0);
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(3),
+                phase: egui::TouchPhase::End,
+                pos: avail.center() + egui::vec2(0.0, 150.0),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        for _ in 0..80 {
+            t += 0.016;
+            run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert!(
+            (app.view.pan[1] - top_rest_y).abs() < 1.0,
+            "top overscroll must spring cleanly back to {top_rest_y}, got {}",
+            app.view.pan[1]
+        );
+
+        // 3. When stylus_only_drawing is false, swiping from outside page margin scrolls smoothly.
+        app.session.prefs.stylus_only_drawing = false;
+        let margin_pos = pos2(avail.right() - 80.0, avail.center().y);
+        assert!(
+            !screen_pos_hits_any_page_if_infinite_flow(&app, margin_pos),
+            "expected margin_pos {margin_pos:?} outside page bounds"
+        );
+        let y_before_margin = app.view.pan[1];
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(4),
+                phase: egui::TouchPhase::Start,
+                pos: margin_pos,
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        for step in 1..=3 {
+            t += 0.016;
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                t,
+                vec![egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(4),
+                    phase: egui::TouchPhase::Move,
+                    pos: margin_pos + egui::vec2(0.0, -(step as f32) * 32.0),
+                    force: Some(0.0),
+                }],
+            )
+            .drop_without_applying_deltas();
+        }
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(4),
+                phase: egui::TouchPhase::End,
+                pos: margin_pos + egui::vec2(0.0, -96.0),
+                force: Some(0.0),
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.strokes.is_empty());
+        assert!(app.view.pan[1] < y_before_margin - 40.0);
+        assert!(app.view.flow_scroll.is_active());
+        t += 0.016;
+        run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new()).drop_without_applying_deltas();
+        app.view.flow_scroll.reset_motion();
+
+        // 4. Two-finger swipe glides with inertia; pinch zoom suppresses fling.
+        let y_before_two = app.view.pan[1];
+        for (idx, dy) in [0.0_f32, -26.0, -56.0, -88.0].into_iter().enumerate() {
+            t += 0.016;
+            let phase = if idx == 0 {
+                egui::TouchPhase::Start
+            } else {
+                egui::TouchPhase::Move
+            };
+            let mut evs = Vec::with_capacity(3);
+            if idx == 0 {
+                evs.push(egui::Event::PointerMoved(avail.center()));
+            }
+            evs.push(egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(5),
+                phase,
+                pos: avail.center() + egui::vec2(-40.0, dy),
+                force: Some(0.0),
+            });
+            evs.push(egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(6),
+                phase,
+                pos: avail.center() + egui::vec2(40.0, dy),
+                force: Some(0.0),
+            });
+            run_editor_frame_with_hooks(&ctx, &mut app, t, evs).drop_without_applying_deltas();
+        }
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(5),
+                    phase: egui::TouchPhase::End,
+                    pos: avail.center() + egui::vec2(-40.0, -88.0),
+                    force: Some(0.0),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(6),
+                    phase: egui::TouchPhase::End,
+                    pos: avail.center() + egui::vec2(40.0, -88.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.pan[1] < y_before_two - 40.0);
+        // Trigger transition frame with multi_touch == None.
+        t += 0.016;
+        run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.view.flow_scroll.is_active(),
+            "two-finger swipe must continue gliding with inertia"
+        );
+        app.view.flow_scroll.reset_motion();
+
+        // Pinch zoom followed immediately by lift must suppress fling.
+        for (idx, spread) in [40.0_f32, 65.0, 90.0].into_iter().enumerate() {
+            t += 0.016;
+            let phase = if idx == 0 {
+                egui::TouchPhase::Start
+            } else {
+                egui::TouchPhase::Move
+            };
+            let mut evs = Vec::with_capacity(3);
+            if idx == 0 {
+                evs.push(egui::Event::PointerMoved(avail.center()));
+            }
+            evs.push(egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(7),
+                phase,
+                pos: avail.center() + egui::vec2(-spread, -(idx as f32) * 20.0),
+                force: Some(0.0),
+            });
+            evs.push(egui::Event::Touch {
+                device_id: dev,
+                id: egui::TouchId(8),
+                phase,
+                pos: avail.center() + egui::vec2(spread, -(idx as f32) * 20.0),
+                force: Some(0.0),
+            });
+            run_editor_frame_with_hooks(&ctx, &mut app, t, evs).drop_without_applying_deltas();
+        }
+        t += 0.016;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(7),
+                    phase: egui::TouchPhase::End,
+                    pos: avail.center() + egui::vec2(-90.0, -40.0),
+                    force: Some(0.0),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(8),
+                    phase: egui::TouchPhase::End,
+                    pos: avail.center() + egui::vec2(90.0, -40.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let pan_after_pinch = app.view.pan;
+        t += 0.016;
+        run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new()).drop_without_applying_deltas();
+        let layout_p = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let bounds_p = layout_p.rest_pan_bounds(avail, app.view.zoom);
+        if bounds_p.overscroll(pan_after_pinch).iter().all(|o| o.abs() <= 0.25) {
+            assert!(!app.view.flow_scroll.is_active());
+        }
     }
 
     #[test]
@@ -34072,6 +35041,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session.prefs.stylus_only_drawing = false;
 
         let pen_prox = Arc::new(AtomicBool::new(false));
@@ -34316,6 +35286,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
         app.session.prefs.stylus_only_drawing = true;
 
         let pen_prox = Arc::new(AtomicBool::new(true));

@@ -10,6 +10,494 @@ use papercraft_geom::{Affine2, Point};
 /// Vertical spacing in page points between stacked pages in Infinite Flow mode.
 pub(crate) const PAGE_STACK_GAP_PT: f64 = 36.0;
 
+/// Returns viewport margins `(pad_x, pad_y)` reserved around the stacked document in Infinite Flow.
+#[must_use]
+pub(crate) fn viewport_padding(avail: Rect) -> (f64, f64) {
+    let w = if avail.width().is_finite() {
+        avail.width()
+    } else {
+        0.0
+    };
+    let h = if avail.height().is_finite() {
+        avail.height()
+    } else {
+        0.0
+    };
+    let pad_x = f64::from((w * 0.04).clamp(8.0, 32.0));
+    let pad_y = f64::from((h * 0.04).clamp(12.0, 28.0));
+    (pad_x, pad_y)
+}
+
+/// Resting camera pan limits (in active-page `pan` coordinates) for an Infinite Flow stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StackPanBounds {
+    pub(crate) x_min: f64,
+    pub(crate) x_max: f64,
+    pub(crate) y_min: f64,
+    pub(crate) y_max: f64,
+}
+
+impl StackPanBounds {
+    #[inline]
+    pub(crate) fn x_scrollable(&self) -> bool {
+        self.x_max - self.x_min > 0.5
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub(crate) fn y_scrollable(&self) -> bool {
+        self.y_max - self.y_min > 0.5
+    }
+
+    #[must_use]
+    pub(crate) fn clamp(&self, pan: [f64; 2]) -> [f64; 2] {
+        let mid_x = (self.x_min + self.x_max) * 0.5;
+        let mid_y = (self.y_min + self.y_max) * 0.5;
+        let x = if pan[0].is_finite() {
+            pan[0].clamp(self.x_min, self.x_max)
+        } else {
+            mid_x
+        };
+        let y = if pan[1].is_finite() {
+            pan[1].clamp(self.y_min, self.y_max)
+        } else {
+            mid_y
+        };
+        [x, y]
+    }
+
+    /// Returns signed displacement outside `[min, max]` per axis (`0.0` when inside resting bounds).
+    #[must_use]
+    pub(crate) fn overscroll(&self, pan: [f64; 2]) -> [f64; 2] {
+        let ox = if !pan[0].is_finite() {
+            0.0
+        } else if pan[0] < self.x_min {
+            pan[0] - self.x_min
+        } else if pan[0] > self.x_max {
+            pan[0] - self.x_max
+        } else {
+            0.0
+        };
+        let oy = if !pan[1].is_finite() {
+            0.0
+        } else if pan[1] < self.y_min {
+            pan[1] - self.y_min
+        } else if pan[1] > self.y_max {
+            pan[1] - self.y_max
+        } else {
+            0.0
+        };
+        [ox, oy]
+    }
+}
+
+/// Returns the maximum rubber-band overscroll distance `[max_x, max_y]` in logical pixels.
+#[must_use]
+pub(crate) fn max_rubber_band_overscroll(avail: Rect) -> [f64; 2] {
+    let w = if avail.width().is_finite() {
+        avail.width()
+    } else {
+        0.0
+    };
+    let h = if avail.height().is_finite() {
+        avail.height()
+    } else {
+        0.0
+    };
+    [
+        f64::from((w * 0.12).clamp(36.0, 96.0)),
+        f64::from((h * 0.16).clamp(48.0, 128.0)),
+    ]
+}
+
+fn drag_axis_with_rubber_band(pos: f64, delta: f64, lo: f64, hi: f64, max_over: f64) -> f64 {
+    let safe_max = if max_over.is_finite() && max_over > 1.0 {
+        max_over
+    } else {
+        64.0
+    };
+    let safe_pos = if pos.is_finite() {
+        pos
+    } else {
+        (lo + hi) * 0.5
+    };
+    let safe_delta = if delta.is_finite() { delta } else { 0.0 };
+    let over = if safe_pos < lo {
+        safe_pos - lo
+    } else if safe_pos > hi {
+        safe_pos - hi
+    } else {
+        0.0
+    };
+    let next = if over == 0.0 && (safe_pos + safe_delta) > hi {
+        let in_bounds = (hi - safe_pos).max(0.0);
+        let excess = safe_delta - in_bounds;
+        hi + excess * 0.55
+    } else if over == 0.0 && (safe_pos + safe_delta) < lo {
+        let in_bounds = (lo - safe_pos).min(0.0);
+        let excess = safe_delta - in_bounds;
+        lo + excess * 0.55
+    } else if (over < 0.0 && safe_delta < 0.0) || (over > 0.0 && safe_delta > 0.0) {
+        let ratio = (over.abs() / safe_max).clamp(0.0, 1.0);
+        let resist = (0.55 * (1.0 - ratio).powi(2)).max(0.06);
+        safe_pos + safe_delta * resist
+    } else {
+        safe_pos + safe_delta
+    };
+    next.clamp(lo - safe_max, hi + safe_max)
+}
+
+/// Applies a touch drag delta with horizontal locking at fit-width and quadratic edge damping.
+#[must_use]
+pub(crate) fn apply_rubber_band_drag(
+    pan: [f64; 2],
+    delta: [f64; 2],
+    bounds: StackPanBounds,
+    max_over: [f64; 2],
+) -> [f64; 2] {
+    let next_x = if bounds.x_scrollable() {
+        drag_axis_with_rubber_band(pan[0], delta[0], bounds.x_min, bounds.x_max, max_over[0])
+    } else {
+        bounds.x_min
+    };
+    let next_y =
+        drag_axis_with_rubber_band(pan[1], delta[1], bounds.y_min, bounds.y_max, max_over[1]);
+    [next_x, next_y]
+}
+
+const TOUCH_SAMPLE_CAP: usize = 8;
+const TOUCH_VELOCITY_WINDOW_S: f64 = 0.095;
+const TOUCH_LIFT_PAUSE_S: f64 = 0.075;
+const TOUCH_MIN_FLING_SPEED: f64 = 55.0;
+const TOUCH_MAX_FLING_SPEED: f64 = 6_800.0;
+const TOUCH_MIN_DT_S: f64 = 0.016;
+const WHEEL_MAX_ACCUM_PX: f64 = 12_000.0;
+const WHEEL_GLIDE_RATE: f64 = 14.0;
+const KINETIC_DECEL_RATE: f64 = 2.6;
+const SPRING_OMEGA: f64 = 14.0;
+
+/// Page-switch-invariant momentum, smooth wheel glide, and rubber-band spring state for
+/// Infinite Flow continuous document scrolling.
+#[derive(Clone, Debug)]
+pub(crate) struct FlowScrollPhysics {
+    velocity: [f64; 2],
+    wheel_remaining: [f64; 2],
+    spring_back_active: bool,
+    samples: [(f64, f64, f64); TOUCH_SAMPLE_CAP],
+    sample_len: usize,
+    sample_head: usize,
+    gesture_start_s: Option<f64>,
+    pub(crate) last_pinch_zoom_s: f64,
+    pub(crate) prev_multi_touch_pan_engaged: bool,
+    pub(crate) last_context_key: Option<(usize, papercraft_doc::CanvasPageMode)>,
+    pub(crate) last_tracked_page: Option<usize>,
+}
+
+impl Default for FlowScrollPhysics {
+    fn default() -> Self {
+        Self {
+            velocity: [0.0, 0.0],
+            wheel_remaining: [0.0, 0.0],
+            spring_back_active: false,
+            samples: [(0.0, 0.0, 0.0); TOUCH_SAMPLE_CAP],
+            sample_len: 0,
+            sample_head: 0,
+            gesture_start_s: None,
+            last_pinch_zoom_s: -10.0,
+            prev_multi_touch_pan_engaged: false,
+            last_context_key: None,
+            last_tracked_page: None,
+        }
+    }
+}
+
+impl FlowScrollPhysics {
+    pub(crate) const WHEEL_LINE_PX: f64 = 48.0;
+
+    #[inline]
+    pub(crate) fn is_active(&self) -> bool {
+        self.spring_back_active
+            || self.velocity[0].hypot(self.velocity[1]) > 0.5
+            || self.wheel_remaining[0].hypot(self.wheel_remaining[1]) > 0.05
+    }
+
+    pub(crate) fn reset_motion(&mut self) {
+        self.velocity = [0.0, 0.0];
+        self.wheel_remaining = [0.0, 0.0];
+        self.spring_back_active = false;
+    }
+
+    pub(crate) fn clear_samples(&mut self) {
+        self.sample_len = 0;
+        self.sample_head = 0;
+        self.gesture_start_s = None;
+    }
+
+    pub(crate) fn begin_touch_gesture(&mut self, now_s: f64) {
+        self.reset_motion();
+        self.clear_samples();
+        self.gesture_start_s = now_s.is_finite().then_some(now_s);
+    }
+
+    pub(crate) fn record_touch_delta(&mut self, now_s: f64, dx: f64, dy: f64) {
+        if !(now_s.is_finite() && dx.is_finite() && dy.is_finite()) {
+            return;
+        }
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        self.samples[self.sample_head] = (now_s, dx, dy);
+        self.sample_head = (self.sample_head + 1) % TOUCH_SAMPLE_CAP;
+        self.sample_len = (self.sample_len + 1).min(TOUCH_SAMPLE_CAP);
+    }
+
+    fn compute_release_velocity(&self, now_s: f64, bounds: StackPanBounds) -> [f64; 2] {
+        if !now_s.is_finite() || self.sample_len == 0 {
+            return [0.0, 0.0];
+        }
+        let start = (self.sample_head + TOUCH_SAMPLE_CAP - self.sample_len) % TOUCH_SAMPLE_CAP;
+        let last = self.samples[(start + self.sample_len - 1) % TOUCH_SAMPLE_CAP];
+        if !last.0.is_finite() || now_s - last.0 > TOUCH_LIFT_PAUSE_S {
+            return [0.0, 0.0];
+        }
+
+        let mut first_in_window: Option<usize> = None;
+        let mut sum_dx = 0.0_f64;
+        let mut sum_dy = 0.0_f64;
+        for k in 0..self.sample_len {
+            let s = self.samples[(start + k) % TOUCH_SAMPLE_CAP];
+            if s.0.is_finite() && now_s - s.0 <= TOUCH_VELOCITY_WINDOW_S {
+                if first_in_window.is_none() {
+                    first_in_window = Some(k);
+                }
+                sum_dx += s.1;
+                sum_dy += s.2;
+            }
+        }
+        let Some(first_k) = first_in_window else {
+            return [0.0, 0.0];
+        };
+        let first_t = self.samples[(start + first_k) % TOUCH_SAMPLE_CAP].0;
+        let anchor_t = if first_k > 0 {
+            self.samples[(start + first_k - 1) % TOUCH_SAMPLE_CAP].0
+        } else {
+            self.gesture_start_s
+                .filter(|&t| t.is_finite() && t <= first_t)
+                .unwrap_or(first_t - TOUCH_MIN_DT_S)
+        };
+        let dt = (last.0 - anchor_t).max(TOUCH_MIN_DT_S);
+        let mut vx = if bounds.x_scrollable() {
+            sum_dx / dt
+        } else {
+            0.0
+        };
+        let mut vy = sum_dy / dt;
+        let speed = vx.hypot(vy);
+        if !speed.is_finite() || speed < TOUCH_MIN_FLING_SPEED {
+            return [0.0, 0.0];
+        }
+        if speed > TOUCH_MAX_FLING_SPEED {
+            let scale = TOUCH_MAX_FLING_SPEED / speed;
+            vx *= scale;
+            vy *= scale;
+        }
+        [vx, vy]
+    }
+
+    pub(crate) fn finish_touch_gesture(
+        &mut self,
+        now_s: f64,
+        pan: [f64; 2],
+        bounds: StackPanBounds,
+        suppress_fling: bool,
+    ) {
+        let mut vel = if suppress_fling {
+            [0.0, 0.0]
+        } else {
+            self.compute_release_velocity(now_s, bounds)
+        };
+        let over = bounds.overscroll(pan);
+        let over_x = over[0].abs() > 0.25;
+        let over_y = over[1].abs() > 0.25;
+        if over_x || over_y {
+            self.spring_back_active = true;
+            if over_x && vel[0] * over[0] > 0.0 {
+                vel[0] *= 0.25;
+            }
+            if over_y && vel[1] * over[1] > 0.0 {
+                vel[1] *= 0.25;
+            }
+        } else {
+            self.spring_back_active = false;
+        }
+        if !bounds.x_scrollable() && !over_x {
+            vel[0] = 0.0;
+        }
+        self.velocity = vel;
+        self.wheel_remaining = [0.0, 0.0];
+        self.clear_samples();
+    }
+
+    pub(crate) fn add_wheel_delta(&mut self, dx: f64, dy: f64, bounds: StackPanBounds) {
+        self.velocity = [0.0, 0.0];
+        self.spring_back_active = false;
+        let clean = [
+            if bounds.x_scrollable() && dx.is_finite() {
+                dx
+            } else {
+                0.0
+            },
+            if dy.is_finite() { dy } else { 0.0 },
+        ];
+        if !bounds.x_scrollable() {
+            self.wheel_remaining[0] = 0.0;
+        }
+        for (ax, &d) in clean.iter().enumerate() {
+            if d == 0.0 {
+                continue;
+            }
+            if d * self.wheel_remaining[ax] < 0.0 {
+                self.wheel_remaining[ax] = 0.0;
+            }
+            self.wheel_remaining[ax] =
+                (self.wheel_remaining[ax] + d).clamp(-WHEEL_MAX_ACCUM_PX, WHEEL_MAX_ACCUM_PX);
+        }
+    }
+
+    /// Advances smooth wheel glide, kinetic inertia, and critically-damped edge spring-back.
+    /// Returns `true` while motion remains active and another repaint is needed.
+    pub(crate) fn step(
+        &mut self,
+        pan: &mut [f64; 2],
+        bounds: StackPanBounds,
+        max_over: [f64; 2],
+        dt: f32,
+    ) -> bool {
+        let dt_s = if dt.is_finite() && dt > 0.0 {
+            f64::from(dt).min(0.05)
+        } else {
+            0.0
+        };
+        if dt_s <= 0.0 {
+            return self.is_active();
+        }
+
+        let wheel_factor = 1.0 - (-WHEEL_GLIDE_RATE * dt_s).exp();
+        for ax in 0..2 {
+            let rem = self.wheel_remaining[ax];
+            if rem == 0.0 {
+                continue;
+            }
+            let (lo, hi) = if ax == 0 {
+                (bounds.x_min, bounds.x_max)
+            } else {
+                (bounds.y_min, bounds.y_max)
+            };
+            if ax == 0 && !bounds.x_scrollable() {
+                self.wheel_remaining[0] = 0.0;
+                pan[0] = lo;
+                continue;
+            }
+            let cur = if pan[ax].is_finite() {
+                pan[ax]
+            } else {
+                (lo + hi) * 0.5
+            };
+            let move_d = if rem.abs() < 0.35 {
+                rem
+            } else {
+                rem * wheel_factor
+            };
+            self.wheel_remaining[ax] = if (rem - move_d).abs() < 0.35 {
+                0.0
+            } else {
+                rem - move_d
+            };
+            let next = cur + move_d;
+            let clamped = next.clamp(lo, hi);
+            if (clamped - next).abs() > 1e-6 {
+                self.wheel_remaining[ax] = 0.0;
+            }
+            pan[ax] = clamped;
+        }
+
+        for ax in 0..2 {
+            let (lo, hi) = if ax == 0 {
+                (bounds.x_min, bounds.x_max)
+            } else {
+                (bounds.y_min, bounds.y_max)
+            };
+            let scrollable = hi - lo > 0.5;
+            let max_o = if max_over[ax].is_finite() && max_over[ax] > 1.0 {
+                max_over[ax]
+            } else {
+                64.0
+            };
+            let cur = if pan[ax].is_finite() {
+                pan[ax]
+            } else {
+                (lo + hi) * 0.5
+            };
+            let v = if self.velocity[ax].is_finite() {
+                self.velocity[ax]
+            } else {
+                0.0
+            };
+
+            if ax == 0 && !scrollable {
+                if self.spring_back_active || v != 0.0 {
+                    pan[0] = lo;
+                    self.velocity[0] = 0.0;
+                }
+                continue;
+            }
+
+            let over = if cur < lo {
+                cur - lo
+            } else if cur > hi {
+                cur - hi
+            } else {
+                0.0
+            };
+            if over.abs() > 0.01 {
+                let e = (-SPRING_OMEGA * dt_s).exp();
+                let c1 = over;
+                let c2 = v + SPRING_OMEGA * over;
+                let next_over = ((c1 + c2 * dt_s) * e).clamp(-max_o, max_o);
+                let next_v = (c2 - SPRING_OMEGA * (c1 + c2 * dt_s)) * e;
+                let target = cur.clamp(lo, hi);
+                if next_over.abs() < 0.25 && next_v.abs() < 8.0 {
+                    pan[ax] = target;
+                    self.velocity[ax] = 0.0;
+                } else {
+                    pan[ax] = target + next_over;
+                    self.velocity[ax] = next_v;
+                }
+            } else if v.abs() > 0.0 {
+                let decay = (-KINETIC_DECEL_RATE * dt_s).exp();
+                let dp = v * (1.0 - decay) / KINETIC_DECEL_RATE;
+                let next_pos = cur + dp;
+                let mut next_v = v * decay;
+                if next_pos < lo || next_pos > hi {
+                    pan[ax] = next_pos.clamp(lo - max_o * 0.5, hi + max_o * 0.5);
+                    self.spring_back_active = true;
+                    next_v *= 0.35;
+                } else {
+                    pan[ax] = next_pos;
+                }
+                if next_v.abs() < 8.0 {
+                    next_v = 0.0;
+                }
+                self.velocity[ax] = next_v;
+            }
+        }
+
+        let over_after = bounds.overscroll(*pan);
+        self.spring_back_active = over_after[0].abs() >= 0.25 || over_after[1].abs() >= 0.25;
+        self.is_active()
+    }
+}
+
 /// Single page positioned along the shared vertical center spine of a notebook stack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StackedPageSlot {
@@ -249,52 +737,56 @@ impl StackedPageLayout {
         }
     }
 
-    /// Clamps `pan` so the page stack stays reachable inside `avail` during interactive scrolling.
+    /// Returns the resting PDF-style camera pan limits for the stacked document inside `avail`.
     #[must_use]
-    pub(crate) fn clamp_pan_to_stack(&self, avail: Rect, zoom: f32, pan: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn rest_pan_bounds(&self, avail: Rect, zoom: f32) -> StackPanBounds {
         if self.slots.is_empty() || !avail.is_positive() {
-            return pan;
+            return StackPanBounds {
+                x_min: 0.0,
+                x_max: 0.0,
+                y_min: 0.0,
+                y_max: 0.0,
+            };
         }
         let scale = f64::from(sanitize_zoom(zoom));
         let active = self.active_slot();
+        let (pad_x, pad_y) = viewport_padding(avail);
 
         let stack_h_px = self.total_height * scale;
-        let overscroll_y = f64::from((avail.height() * 0.5).max(64.0));
-        let max_origin_y = f64::from(avail.top()) + overscroll_y;
-        let min_origin_y = f64::from(avail.bottom()) - overscroll_y - stack_h_px;
+        let max_origin_y = f64::from(avail.top()) + pad_y;
+        let min_origin_y = f64::from(avail.bottom()) - pad_y - stack_h_px;
         let (y_lo, y_hi) = if min_origin_y <= max_origin_y {
             (min_origin_y, max_origin_y)
         } else {
             let center_y = f64::from(avail.center().y) - stack_h_px * 0.5;
             (center_y, center_y)
         };
-        let stack_origin_y = pan[1] - active.stack_y * scale;
-        let clamped_origin_y = if stack_origin_y.is_finite() {
-            stack_origin_y.clamp(y_lo, y_hi)
-        } else {
-            f64::from(avail.top())
-        };
-        let next_pan_y = clamped_origin_y + active.stack_y * scale;
 
         let half_max_w_px = self.max_width * 0.5 * scale;
-        let overscroll_x = f64::from((avail.width() * 0.5).max(64.0));
-        let spine_x = pan[0] - active.stack_x * scale;
-        let min_spine_x = f64::from(avail.left()) + overscroll_x - half_max_w_px;
-        let max_spine_x = f64::from(avail.right()) - overscroll_x + half_max_w_px;
+        let max_spine_x = f64::from(avail.left()) + pad_x + half_max_w_px;
+        let min_spine_x = f64::from(avail.right()) - pad_x - half_max_w_px;
         let (x_lo, x_hi) = if min_spine_x <= max_spine_x {
             (min_spine_x, max_spine_x)
         } else {
             let center_x = f64::from(avail.center().x);
             (center_x, center_x)
         };
-        let clamped_spine_x = if spine_x.is_finite() {
-            spine_x.clamp(x_lo, x_hi)
-        } else {
-            f64::from(avail.center().x)
-        };
-        let next_pan_x = clamped_spine_x + active.stack_x * scale;
 
-        [next_pan_x, next_pan_y]
+        StackPanBounds {
+            x_min: x_lo + active.stack_x * scale,
+            x_max: x_hi + active.stack_x * scale,
+            y_min: y_lo + active.stack_y * scale,
+            y_max: y_hi + active.stack_y * scale,
+        }
+    }
+
+    /// Clamps `pan` to the resting PDF-style document boundaries inside `avail`.
+    #[must_use]
+    pub(crate) fn clamp_pan_to_stack(&self, avail: Rect, zoom: f32, pan: [f64; 2]) -> [f64; 2] {
+        if self.slots.is_empty() || !avail.is_positive() {
+            return pan;
+        }
+        self.rest_pan_bounds(avail, zoom).clamp(pan)
     }
 }
 
@@ -573,5 +1065,137 @@ mod tests {
             clamp_translation_to_page([100.0, 100.0, 200.0, 150.0], [900.0, -300.0], 800, 600);
         assert!((clamped[0] - 500.0).abs() < 1e-6);
         assert!((clamped[1] - (-100.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rest_pan_bounds_locks_fit_width_centers_single_page_and_unlocks_when_zoomed() {
+        let mut single = Document::new(800, 600);
+        assert!(single.select_page(0));
+        let single_layout = StackedPageLayout::from_doc(&single);
+        let avail = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1000.0, 800.0));
+
+        // Single page fitting inside viewport centers vertically and locks horizontally.
+        let fit_bounds = single_layout.rest_pan_bounds(avail, 1.0);
+        assert!(!fit_bounds.x_scrollable());
+        assert!(!fit_bounds.y_scrollable());
+        assert!((fit_bounds.x_min - 100.0).abs() < 1e-6);
+        assert!((fit_bounds.y_min - 100.0).abs() < 1e-6);
+
+        // Zoomed-in page unlocks both horizontal and vertical scrolling.
+        let zoomed_bounds = single_layout.rest_pan_bounds(avail, 2.0);
+        assert!(zoomed_bounds.x_scrollable());
+        assert!(zoomed_bounds.y_scrollable());
+        assert!(zoomed_bounds.x_max > zoomed_bounds.x_min);
+        assert!(zoomed_bounds.y_max > zoomed_bounds.y_min);
+
+        // Multi-page stack at fit-width locks X on spine center and scrolls Y from top padding to bottom padding.
+        let mut multi = Document::new(800, 1000);
+        multi.add_page(None, None).expect("add page");
+        assert!(multi.select_page(0));
+        let multi_layout = StackedPageLayout::from_doc(&multi);
+        let m_bounds = multi_layout.rest_pan_bounds(avail, 1.0);
+        let (_, pad_y) = viewport_padding(avail);
+        assert!(!m_bounds.x_scrollable());
+        assert!(m_bounds.y_scrollable());
+        assert!((m_bounds.y_max - pad_y).abs() < 1e-6);
+        assert!(
+            (m_bounds.y_min - (800.0 - pad_y - multi_layout.total_height)).abs() < 1e-6,
+            "unexpected y_min: {}",
+            m_bounds.y_min
+        );
+    }
+
+    #[test]
+    fn rubber_band_drag_locks_x_and_damps_edge_overscroll() {
+        let bounds = StackPanBounds {
+            x_min: 100.0,
+            x_max: 100.0,
+            y_min: -500.0,
+            y_max: 28.0,
+        };
+        let max_over = [80.0, 100.0];
+
+        let locked = apply_rubber_band_drag([100.0, 0.0], [120.0, -40.0], bounds, max_over);
+        assert!((locked[0] - 100.0).abs() < 1e-6);
+        assert!((locked[1] - (-40.0)).abs() < 1e-6);
+
+        let stretched = apply_rubber_band_drag([100.0, 28.0], [0.0, 80.0], bounds, max_over);
+        assert!(stretched[1] > 28.0 && stretched[1] < 28.0 + 80.0);
+
+        let hard_cap = apply_rubber_band_drag([100.0, 128.0], [0.0, 500.0], bounds, max_over);
+        assert!((hard_cap[1] - 128.0).abs() < 1e-6);
+
+        let nan_safe = apply_rubber_band_drag(
+            [f64::NAN, f64::INFINITY],
+            [f64::NAN, f64::NEG_INFINITY],
+            bounds,
+            max_over,
+        );
+        assert!(nan_safe[0].is_finite() && nan_safe[1].is_finite());
+    }
+
+    #[test]
+    fn flow_scroll_physics_handles_fling_pause_pinch_suppress_spring_and_wheel_reversal() {
+        let bounds = StackPanBounds {
+            x_min: 100.0,
+            x_max: 100.0,
+            y_min: -1200.0,
+            y_max: 28.0,
+        };
+        let max_over = [80.0, 100.0];
+
+        // 1. Clean flick coasts smoothly to a stop in the swipe direction.
+        let mut physics = FlowScrollPhysics::default();
+        physics.begin_touch_gesture(0.0);
+        physics.record_touch_delta(0.016, 40.0, -24.0);
+        physics.record_touch_delta(0.032, 35.0, -28.0);
+        physics.record_touch_delta(0.048, 30.0, -26.0);
+        let mut pan = [100.0, -200.0];
+        physics.finish_touch_gesture(0.052, pan, bounds, false);
+        assert!(physics.is_active());
+        assert_eq!(physics.velocity[0], 0.0);
+        assert!(physics.velocity[1] < -500.0);
+        let start_y = pan[1];
+        for _ in 0..180 {
+            if !physics.step(&mut pan, bounds, max_over, 1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(pan[1] < start_y - 100.0);
+        assert!(!physics.is_active());
+
+        // 2. Pausing before lift cancels fling velocity.
+        physics.begin_touch_gesture(1.0);
+        physics.record_touch_delta(1.016, 0.0, -40.0);
+        physics.finish_touch_gesture(1.20, pan, bounds, false);
+        assert!(!physics.is_active());
+
+        // 3. Pinch suppression prevents launching velocity.
+        physics.begin_touch_gesture(2.0);
+        physics.record_touch_delta(2.016, 0.0, -40.0);
+        physics.finish_touch_gesture(2.02, pan, bounds, true);
+        assert!(!physics.is_active());
+
+        // 4. Overscrolled release springs smoothly back to resting boundary.
+        let mut over_pan = [100.0, 96.0];
+        physics.begin_touch_gesture(3.0);
+        physics.finish_touch_gesture(3.02, over_pan, bounds, true);
+        assert!(physics.is_active());
+        for _ in 0..120 {
+            if !physics.step(&mut over_pan, bounds, max_over, 1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!((over_pan[1] - bounds.y_max).abs() < 0.5);
+        assert!(!physics.is_active());
+
+        // 5. Wheel reversal immediately cancels opposite pending glide and clamps accumulation.
+        physics.add_wheel_delta(50.0, -1000.0, bounds);
+        assert_eq!(physics.wheel_remaining[0], 0.0);
+        assert_eq!(physics.wheel_remaining[1], -1000.0);
+        physics.add_wheel_delta(0.0, 120.0, bounds);
+        assert_eq!(physics.wheel_remaining[1], 120.0);
+        physics.add_wheel_delta(0.0, 99_999.0, bounds);
+        assert_eq!(physics.wheel_remaining[1], WHEEL_MAX_ACCUM_PX);
     }
 }
