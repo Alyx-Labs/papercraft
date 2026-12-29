@@ -126,18 +126,32 @@ fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt
         }
     } else if is_infinite_flow_mode(app)
         && avail.is_positive()
-        && app.view.flow_scroll.is_active()
         && !app.view.pan_dragging
         && !app.view.finger_pan_engaged
         && !app.view.multi_touch_camera.engaged
     {
         let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
         let bounds = layout.rest_pan_bounds(avail, app.view.zoom);
-        let max_over = crate::canvas_flow::max_rubber_band_overscroll(avail);
-        if app
-            .view
-            .flow_scroll
-            .step(&mut app.view.pan, bounds, max_over, dt)
+        if context_changed {
+            // Avoid sliding sideways when opening a notebook or switching into Infinite Flow
+            // while sidebar state differs from the saved camera.
+            app.view.pan = bounds.clamp(app.view.pan);
+        } else if app.view.flow_scroll.is_active() {
+            let max_over = crate::canvas_flow::max_rubber_band_overscroll(avail);
+            if app
+                .view
+                .flow_scroll
+                .step(&mut app.view.pan, bounds, max_over, dt)
+            {
+                ui.ctx().request_repaint();
+            }
+        } else if !has_active_live(app)
+            && app.view.selection_drag.is_none()
+            && app.view.shape_drag_start.is_none()
+            && !app.view.text_editing
+            && app.view.ruler_drag_mode.is_none()
+            && app.view.space_drag.is_none()
+            && crate::canvas_flow::settle_pan_to_bounds(&mut app.view.pan, bounds, dt)
         {
             ui.ctx().request_repaint();
         }
@@ -3367,9 +3381,10 @@ fn handle_infinite_flow_wheel_scroll(
             let bounds = layout.rest_pan_bounds(resp.rect, app.view.zoom);
             if bounds.x_scrollable() {
                 app.view.pan[0] += f64::from(scroll.x);
+                app.view.pan[0] = app.view.pan[0].clamp(bounds.x_min, bounds.x_max);
             }
             app.view.pan[1] += f64::from(scroll.y);
-            app.view.pan = bounds.clamp(app.view.pan);
+            app.view.pan[1] = app.view.pan[1].clamp(bounds.y_min, bounds.y_max);
         }
         return;
     }
@@ -3406,13 +3421,16 @@ fn handle_infinite_flow_wheel_scroll(
             && source != egui::MouseWheelSource::Wheel);
         if is_continuous_trackpad {
             cancel_flow_scroll(app);
-            if bounds.x_scrollable() && dx.is_finite() {
-                app.view.pan[0] += dx;
+            if bounds.x_scrollable() {
+                if dx.is_finite() {
+                    app.view.pan[0] += dx;
+                }
+                app.view.pan[0] = app.view.pan[0].clamp(bounds.x_min, bounds.x_max);
             }
             if dy.is_finite() {
                 app.view.pan[1] += dy;
             }
-            app.view.pan = bounds.clamp(app.view.pan);
+            app.view.pan[1] = app.view.pan[1].clamp(bounds.y_min, bounds.y_max);
         } else {
             app.view.flow_scroll.add_wheel_delta(dx, dy, bounds);
             wheel_queued = true;
@@ -33680,6 +33698,131 @@ mod tests {
                 .drop_without_applying_deltas();
         }
         assert!(app.view.pan[0] < x_before - 20.0);
+    }
+
+    #[test]
+    fn infinite_flow_smoothly_recenters_when_sidebars_toggle_without_manual_scroll() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.canvas_page_mode = papercraft_doc::CanvasPageMode::InfiniteFlow;
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.view.fit_requested = true;
+
+        let mut now = 0.0_f64;
+        let run_step = |ctx: &egui::Context, app: &mut PaperCraftApp, now: &mut f64| {
+            *now += 0.016;
+            run_editor_frame_with_hooks(ctx, app, *now, Vec::new()).drop_without_applying_deltas();
+        };
+
+        run_step(&ctx, &mut app, &mut now);
+        let closed_avail = app.view.last_canvas_rect.expect("closed canvas rect");
+        let closed_layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let closed_target_x = closed_layout
+            .rest_pan_bounds(closed_avail, app.view.zoom)
+            .x_min;
+        assert!((app.view.pan[0] - closed_target_x).abs() < 0.5);
+
+        // Open the left Pages sidebar: camera must smoothly shift right to stay centered
+        // in the narrowed viewport with zero manual scrolling.
+        app.view.pages_sidebar_open = true;
+        let mut saw_intermediate_open = false;
+        for _ in 0..80 {
+            run_step(&ctx, &mut app, &mut now);
+            let cur_avail = app.view.last_canvas_rect.expect("open step rect");
+            let cur_target_x = closed_layout
+                .rest_pan_bounds(cur_avail, app.view.zoom)
+                .x_min;
+            if (cur_target_x - app.view.pan[0]).abs() > 1.0 && app.view.pan[0] > closed_target_x {
+                saw_intermediate_open = true;
+            }
+        }
+        let open_avail = app.view.last_canvas_rect.expect("open canvas rect");
+        assert!(open_avail.left() > closed_avail.left() + 100.0);
+        let open_target_x = closed_layout
+            .rest_pan_bounds(open_avail, app.view.zoom)
+            .x_min;
+        assert!(
+            saw_intermediate_open,
+            "expected smooth intermediate pan positions while left sidebar opens"
+        );
+        assert!(
+            (app.view.pan[0] - open_target_x).abs() < 0.5,
+            "expected page centered with left sidebar open: pan_x={} target_x={open_target_x}",
+            app.view.pan[0]
+        );
+
+        // Close the left Pages sidebar: camera must smoothly return to full-viewport center
+        // without requiring a wheel/drag event.
+        app.view.pages_sidebar_open = false;
+        let mut saw_intermediate_close = false;
+        let mut prev_x = app.view.pan[0];
+        for _ in 0..80 {
+            run_step(&ctx, &mut app, &mut now);
+            assert!(
+                app.view.pan[0] <= prev_x + 0.5 && app.view.pan[0] >= closed_target_x - 0.5,
+                "pan jumped or overshot while closing sidebar: prev={prev_x}, cur={}, target={closed_target_x}",
+                app.view.pan[0]
+            );
+            if app.view.pan[0] < open_target_x - 1.0 && app.view.pan[0] > closed_target_x + 1.0 {
+                saw_intermediate_close = true;
+            }
+            prev_x = app.view.pan[0];
+        }
+        assert!(
+            saw_intermediate_close,
+            "expected smooth intermediate pan positions while left sidebar closes"
+        );
+        assert!(
+            (app.view.pan[0] - closed_target_x).abs() < 0.5,
+            "expected page recentered after closing left sidebar: pan_x={} target_x={closed_target_x}",
+            app.view.pan[0]
+        );
+
+        // Opening and closing the right Inspector sidebar also smoothly recenters.
+        app.view.inspector_open = true;
+        for _ in 0..80 {
+            run_step(&ctx, &mut app, &mut now);
+        }
+        let insp_avail = app.view.last_canvas_rect.expect("inspector canvas rect");
+        assert!(insp_avail.right() < closed_avail.right() - 100.0);
+        let insp_target_x = closed_layout
+            .rest_pan_bounds(insp_avail, app.view.zoom)
+            .x_min;
+        assert!(
+            (app.view.pan[0] - insp_target_x).abs() < 0.5,
+            "expected page centered with inspector open: pan_x={} target_x={insp_target_x}",
+            app.view.pan[0]
+        );
+
+        app.view.inspector_open = false;
+        for _ in 0..80 {
+            run_step(&ctx, &mut app, &mut now);
+        }
+        assert!(
+            (app.view.pan[0] - closed_target_x).abs() < 0.5,
+            "expected page recentered after closing inspector: pan_x={} target_x={closed_target_x}",
+            app.view.pan[0]
+        );
+
+        // While drawing a live stroke, sidebar changes never yank the canvas under the pen.
+        app.session
+            .begin_live_stroke(StrokeSample::from_xy_pressure(100.0, 100.0, 0.5));
+        let pen_pan = app.view.pan;
+        app.view.pages_sidebar_open = true;
+        for _ in 0..20 {
+            run_step(&ctx, &mut app, &mut now);
+        }
+        assert_eq!(app.view.pan, pen_pan);
+        app.session.cancel_live_stroke();
+        for _ in 0..80 {
+            run_step(&ctx, &mut app, &mut now);
+        }
+        assert!(
+            (app.view.pan[0] - open_target_x).abs() < 0.5,
+            "expected smooth settle after live stroke ends: pan_x={} target_x={open_target_x}",
+            app.view.pan[0]
+        );
     }
 
     #[test]

@@ -175,6 +175,48 @@ const WHEEL_MAX_ACCUM_PX: f64 = 12_000.0;
 const WHEEL_GLIDE_RATE: f64 = 14.0;
 const KINETIC_DECEL_RATE: f64 = 2.6;
 const SPRING_OMEGA: f64 = 14.0;
+const BOUNDS_SETTLE_RATE: f64 = 18.0;
+const BOUNDS_SETTLE_SNAP_PX: f64 = 0.25;
+
+fn settle_axis_toward(cur: f64, target: f64, alpha: f64) -> (f64, bool) {
+    if !cur.is_finite() {
+        return (target, false);
+    }
+    let diff = target - cur;
+    if diff.abs() <= BOUNDS_SETTLE_SNAP_PX {
+        return (target, false);
+    }
+    if alpha <= 0.0 {
+        return (cur, true);
+    }
+    let next = cur + diff * alpha;
+    if (target - next).abs() <= BOUNDS_SETTLE_SNAP_PX {
+        (target, false)
+    } else {
+        (next, true)
+    }
+}
+
+/// Smoothly eases `pan` back inside `bounds` without overshoot or sudden jumps.
+/// Returns `true` while motion remains active and another repaint is needed.
+pub(crate) fn settle_pan_to_bounds(pan: &mut [f64; 2], bounds: StackPanBounds, dt: f32) -> bool {
+    let dt_s = if dt.is_finite() && dt > 0.0 {
+        f64::from(dt).min(0.05)
+    } else {
+        0.0
+    };
+    let alpha = if dt_s > 0.0 {
+        1.0 - (-BOUNDS_SETTLE_RATE * dt_s).exp()
+    } else {
+        0.0
+    };
+    let target = bounds.clamp(*pan);
+    let (nx, ax) = settle_axis_toward(pan[0], target[0], alpha);
+    let (ny, ay) = settle_axis_toward(pan[1], target[1], alpha);
+    pan[0] = nx;
+    pan[1] = ny;
+    ax || ay
+}
 
 /// Page-switch-invariant momentum, smooth wheel glide, and rubber-band spring state for
 /// Infinite Flow continuous document scrolling.
@@ -383,7 +425,7 @@ impl FlowScrollPhysics {
         }
 
         let wheel_factor = 1.0 - (-WHEEL_GLIDE_RATE * dt_s).exp();
-        for ax in 0..2 {
+        for (ax, pan_ax) in pan.iter_mut().enumerate() {
             let rem = self.wheel_remaining[ax];
             if rem == 0.0 {
                 continue;
@@ -395,11 +437,10 @@ impl FlowScrollPhysics {
             };
             if ax == 0 && !bounds.x_scrollable() {
                 self.wheel_remaining[0] = 0.0;
-                pan[0] = lo;
                 continue;
             }
-            let cur = if pan[ax].is_finite() {
-                pan[ax]
+            let cur = if pan_ax.is_finite() {
+                *pan_ax
             } else {
                 (lo + hi) * 0.5
             };
@@ -418,7 +459,7 @@ impl FlowScrollPhysics {
             if (clamped - next).abs() > 1e-6 {
                 self.wheel_remaining[ax] = 0.0;
             }
-            pan[ax] = clamped;
+            *pan_ax = clamped;
         }
 
         for ax in 0..2 {
@@ -445,8 +486,14 @@ impl FlowScrollPhysics {
             };
 
             if ax == 0 && !scrollable {
-                if self.spring_back_active || v != 0.0 {
-                    pan[0] = lo;
+                if self.spring_back_active
+                    || v != 0.0
+                    || !cur.is_finite()
+                    || (lo - cur).abs() > BOUNDS_SETTLE_SNAP_PX
+                {
+                    let alpha = 1.0 - (-BOUNDS_SETTLE_RATE * dt_s).exp();
+                    let (next_x, _) = settle_axis_toward(cur, lo, alpha);
+                    pan[0] = next_x;
                     self.velocity[0] = 0.0;
                 }
                 continue;
@@ -1197,5 +1244,65 @@ mod tests {
         assert_eq!(physics.wheel_remaining[1], 120.0);
         physics.add_wheel_delta(0.0, 99_999.0, bounds);
         assert_eq!(physics.wheel_remaining[1], WHEEL_MAX_ACCUM_PX);
+    }
+
+    #[test]
+    fn settle_pan_to_bounds_glides_smoothly_preserves_in_bounds_and_handles_non_finite() {
+        let locked_bounds = StackPanBounds {
+            x_min: 100.0,
+            x_max: 100.0,
+            y_min: -400.0,
+            y_max: 28.0,
+        };
+        // Off-center after closing a sidebar: glides smoothly without overshoot or snap.
+        let mut pan = [224.0, -100.0];
+        assert!(settle_pan_to_bounds(&mut pan, locked_bounds, 1.0 / 60.0));
+        assert!(pan[0] < 224.0 && pan[0] > 100.0, "got {}", pan[0]);
+        assert!((pan[1] - (-100.0)).abs() < 1e-6);
+        let mut prev_x = pan[0];
+        for _ in 0..60 {
+            let active = settle_pan_to_bounds(&mut pan, locked_bounds, 1.0 / 60.0);
+            assert!(pan[0] <= prev_x + 1e-9 && pan[0] >= 100.0);
+            prev_x = pan[0];
+            if !active {
+                break;
+            }
+        }
+        assert!((pan[0] - 100.0).abs() <= BOUNDS_SETTLE_SNAP_PX);
+        assert!(!settle_pan_to_bounds(&mut pan, locked_bounds, 1.0 / 60.0));
+
+        // Zoomed-in pan strictly inside bounds stays completely stationary.
+        let wide_bounds = StackPanBounds {
+            x_min: -200.0,
+            x_max: 200.0,
+            y_min: -400.0,
+            y_max: 28.0,
+        };
+        let mut inside = [42.0, -150.0];
+        assert!(!settle_pan_to_bounds(&mut inside, wide_bounds, 1.0 / 60.0));
+        assert_eq!(inside, [42.0, -150.0]);
+
+        // Non-finite camera coordinates recover safely to the midpoint of resting bounds.
+        let mut broken = [f64::NAN, f64::INFINITY];
+        assert!(!settle_pan_to_bounds(
+            &mut broken,
+            locked_bounds,
+            1.0 / 60.0
+        ));
+        assert_eq!(broken, [100.0, -186.0]);
+
+        // Active vertical wheel scroll also eases off-center X instead of snapping on frame 1.
+        let mut physics = FlowScrollPhysics::default();
+        let mut scroll_pan = [224.0, -100.0];
+        physics.add_wheel_delta(0.0, -120.0, locked_bounds);
+        assert!(physics.step(&mut scroll_pan, locked_bounds, [80.0, 100.0], 1.0 / 60.0));
+        assert!(scroll_pan[0] < 224.0 && scroll_pan[0] > 100.0);
+        assert!(scroll_pan[1] < -100.0);
+        for _ in 0..60 {
+            if !physics.step(&mut scroll_pan, locked_bounds, [80.0, 100.0], 1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!((scroll_pan[0] - 100.0).abs() <= BOUNDS_SETTLE_SNAP_PX);
     }
 }
