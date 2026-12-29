@@ -535,15 +535,23 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
                 app.view.account.convert_source_nickname = active_local.nickname.clone();
                 app.view.account.convert_source_notebook_count = app.session.notebooks.len();
             }
-            if app.view.account.server_url.trim().is_empty() && app.session.is_server_configured() {
-                app.view.account.server_url = app.session.preferred_server_url().to_string();
-            }
-            app.view.account.invalidate_probe_if_url_changed();
-            app.view.account.profile_probe_pending = app.session.is_server_configured();
             if !app.view.account.convert_busy {
+                app.view.account.local_profile_rename_draft = app
+                    .session
+                    .active_local_profile()
+                    .map(|p| p.nickname.clone())
+                    .unwrap_or_default();
+                app.view.account.server_url = if app.session.is_server_configured() {
+                    app.session.preferred_server_url().to_string()
+                } else {
+                    String::new()
+                };
+                app.view.account.clear_url_probe_debounce();
                 app.view.account.convert_error = None;
                 app.view.account.convert_focus_pending = true;
             }
+            app.view.account.invalidate_probe_if_url_changed();
+            app.view.account.profile_probe_pending = app.session.is_server_configured();
         }
         ActiveModal::AccountSync => {
             crate::account_modal::sync_draft_from_session(app);

@@ -7937,7 +7937,12 @@ fn render_unified_edit_local_sync(app: &mut PaperCraftApp, ui: &mut egui::Ui, t:
             t,
         );
         if app.view.account.convert_focus_pending {
-            let focus_id = account_input_id(ui, "convert_local_email_input");
+            let focus_salt = if app.view.account.server_url.trim().is_empty() {
+                "convert_local_server_url_input"
+            } else {
+                "convert_local_email_input"
+            };
+            let focus_id = account_input_id(ui, focus_salt);
             ui.memory_mut(|m| m.request_focus(focus_id));
             app.view.account.convert_focus_pending = false;
         }
@@ -8650,7 +8655,7 @@ mod tests {
             !text.contains("Last check could not reach server"),
             "collapsed inactive server card should stay minimal:\n{text}"
         );
-        assert!(text.contains("Login"));
+        assert!(text.contains("Sync"));
         assert!(text.contains("Add Account"));
 
         click_profile_button(&ctx, &mut app, &shapes, "Forget", 0.30);

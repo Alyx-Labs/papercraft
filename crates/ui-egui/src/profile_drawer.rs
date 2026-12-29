@@ -7,10 +7,9 @@ use papercraft_sync::{SyncConnectionState, SyncStatusSummary};
 
 use crate::PaperCraftApp;
 use crate::account_modal::{
-    AccountModalMode, AddAccountMode, AuthTab, BannerTone, ProfileSection, ServerProbeState,
-    account_avatar_icon_and_colors, draw_active_pill, draw_status_banner, format_notebook_count,
-    probe_all_known_servers, render_accounts_switcher_section, render_auth_banners,
-    render_expired_session_reauth_box,
+    AccountModalMode, BannerTone, ProfileSection, ServerProbeState, account_avatar_icon_and_colors,
+    draw_active_pill, draw_status_banner, format_notebook_count, probe_all_known_servers,
+    render_accounts_switcher_section, render_auth_banners, render_expired_session_reauth_box,
 };
 use crate::icons::{
     Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
@@ -522,6 +521,23 @@ fn draw_active_account_summary_well(
     });
 }
 
+fn open_convert_active_local_account(app: &mut PaperCraftApp) -> bool {
+    if let Some(active_local) = app.session.active_local_profile().cloned() {
+        app.view.account.convert_source_profile_id = active_local.local_profile_id;
+        app.view.account.convert_source_nickname = active_local.nickname;
+        app.view.account.convert_source_notebook_count = app.session.notebooks.len();
+        app.view.account.convert_email.clear();
+        app.view.account.convert_password.clear();
+        app.view.account.convert_confirm_password.clear();
+        app.view.account.convert_show_password = false;
+        app.view.account.convert_error = None;
+        crate::modal::open(app, crate::modal::ActiveModal::ConvertLocalAccount);
+        true
+    } else {
+        false
+    }
+}
+
 fn draw_active_account_edit_button(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -571,14 +587,11 @@ fn draw_active_account_actions(
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if primary_action_button(ui, "Login", true, t)
-                    .on_hover_text("Sign in or connect a sync server account")
+                if primary_action_button(ui, "Sync", true, t)
+                    .on_hover_text("Upload and sync this local account with a server")
                     .clicked()
                 {
-                    app.view.account.modal_mode = AccountModalMode::Add;
-                    app.view.account.add_account_mode = AddAccountMode::Server;
-                    app.view.account.tab = AuthTab::SignIn;
-                    crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
+                    let _ = open_convert_active_local_account(app);
                 }
                 draw_active_account_edit_button(
                     app,
@@ -937,11 +950,14 @@ mod tests {
         assert!(!acct_text.contains("Connect Server"), "{acct_text}");
         assert!(!acct_text.contains("Upload to Server"), "{acct_text}");
         assert!(
-            !acct_text.lines().any(|line| line == "Sync"),
-            "Local card and drawer must not show standalone Sync tab/button: {acct_text}"
+            acct_text.lines().any(|line| line == "Sync"),
+            "Active local card must show Sync button: {acct_text}"
+        );
+        assert!(
+            !acct_text.lines().any(|line| line == "Login"),
+            "Active local card must not show Login button: {acct_text}"
         );
         assert!(acct_text.contains("Edit"), "{acct_text}");
-        assert!(acct_text.contains("Login"), "{acct_text}");
         assert!(
             !acct_text.lines().any(|line| line == "Details"),
             "Home Profile drawer must not show segmented Details switch: {acct_text}"
@@ -1362,10 +1378,10 @@ mod tests {
         let _local_val_r = find_rect(&local_rects, "Local");
         let nb_lbl_r = find_rect(&local_rects, "Notebooks");
         let edit_r = find_rect(&local_rects, "Edit");
-        let login_r = find_rect(&local_rects, "Login");
+        let sync_r = find_rect(&local_rects, "Sync");
         assert!(
-            !local_rects.iter().any(|(text, _)| text == "Sync"),
-            "Local card should not show standalone Sync button: {local_rects:?}"
+            !local_rects.iter().any(|(text, _)| text == "Login"),
+            "Local card should not show Login button: {local_rects:?}"
         );
         assert!(
             !local_rects.iter().any(|(text, _)| text == "Connect Server"),
@@ -1395,12 +1411,12 @@ mod tests {
             "Well Notebooks row ({nb_lbl_r:?}) should sit below Account row ({acct_lbl_r:?})"
         );
         assert!(
-            edit_r.top() > nb_lbl_r.bottom() && login_r.top() > nb_lbl_r.bottom(),
-            "Action buttons (edit={edit_r:?}, login={login_r:?}) should sit below well ({nb_lbl_r:?})"
+            edit_r.top() > nb_lbl_r.bottom() && sync_r.top() > nb_lbl_r.bottom(),
+            "Action buttons (edit={edit_r:?}, sync={sync_r:?}) should sit below well ({nb_lbl_r:?})"
         );
         assert!(
-            edit_r.right() < login_r.left(),
-            "Expected Edit left of Login on bottom right: edit={edit_r:?}, login={login_r:?}"
+            edit_r.right() < sync_r.left(),
+            "Expected Edit left of Sync on bottom right: edit={edit_r:?}, sync={sync_r:?}"
         );
 
         let acct = ActiveAccountSession {
@@ -1496,7 +1512,7 @@ mod tests {
     }
 
     #[test]
-    fn active_local_login_button_opens_add_account_modal_and_type_labels_use_semantic_colors() {
+    fn active_local_sync_button_opens_convert_modal_and_type_labels_use_semantic_colors() {
         fn find_text_color(shapes: &[ClippedShape], needle: &str) -> Option<Color32> {
             fn visit(shape: &Shape, needle: &str) -> Option<Color32> {
                 match shape {
@@ -1578,8 +1594,8 @@ mod tests {
             last
         }
 
-        let login_pos = find_last_text_rect(&last_shapes, "Login")
-            .expect("bottom-right Login button on active local card")
+        let sync_pos = find_last_text_rect(&last_shapes, "Sync")
+            .expect("bottom-right Sync button on active local card")
             .center();
         for (pressed, t_s) in [(true, 0.50), (false, 0.54)] {
             let out = ctx.run_ui(
@@ -1591,9 +1607,9 @@ mod tests {
                     time: Some(t_s),
                     predicted_dt: 0.04,
                     events: vec![
-                        egui::Event::PointerMoved(login_pos),
+                        egui::Event::PointerMoved(sync_pos),
                         egui::Event::PointerButton {
-                            pos: login_pos,
+                            pos: sync_pos,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: egui::Modifiers::NONE,
@@ -1610,10 +1626,15 @@ mod tests {
         }
         assert_eq!(
             app.view.active_modal,
-            Some(crate::modal::ActiveModal::AddAccount)
+            Some(crate::modal::ActiveModal::ConvertLocalAccount)
         );
-        assert_eq!(app.view.account.modal_mode, AccountModalMode::Add);
-        assert_eq!(app.view.account.add_account_mode, AddAccountMode::Server);
+        assert_eq!(app.view.account.modal_mode, AccountModalMode::Edit);
+        assert_eq!(
+            app.view.account.edit_local_section,
+            crate::account_modal::EditLocalSection::SyncToServer
+        );
+        assert_eq!(app.view.account.convert_source_nickname, "TestLocal");
+        assert!(app.view.account.server_url.is_empty());
 
         let acct = ActiveAccountSession {
             server_url: DEFAULT_SERVER_URL.to_string(),
