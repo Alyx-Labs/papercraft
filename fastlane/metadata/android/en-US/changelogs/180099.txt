@@ -5,4 +5,4 @@ Features:
 
 Bug Fixes:
 - Defaulted mobile toolbar to Top instead of Left on compact phones.
-- Fixed Android modal/keyboard flicker, SAF entry mapping, and encryption conversion recovery.
+- Fixed Android modal/keyboard flicker, SAF entry mapping, encryption conversion recovery, and Linux Secret Service build.
