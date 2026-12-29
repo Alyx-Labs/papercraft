@@ -5880,6 +5880,9 @@ pub(crate) fn urls_match(a: &str, b: &str) -> bool {
 pub(crate) const UNIFIED_ACCOUNT_MODAL_WIDTH: f32 = 780.0;
 pub(crate) const UNIFIED_ACCOUNT_MODAL_HEIGHT: f32 = 612.0;
 const UNIFIED_LEFT_RAIL_W: f32 = 248.0;
+const UNIFIED_LEFT_RAIL_BRAND_BADGE_SIZE: f32 = 42.0;
+const UNIFIED_LEFT_RAIL_BRAND_GAP: f32 = 10.0;
+const UNIFIED_LEFT_RAIL_BRAND_FONT_SIZE: f32 = 22.0;
 const UNIFIED_HEADER_H: f32 = 72.0;
 const UNIFIED_FOOTER_H: f32 = 60.0;
 const UNIFIED_CONTENT_PAD_X: f32 = 20.0;
@@ -6328,18 +6331,25 @@ fn draw_unified_left_rail(
 
     // Brand Identity (PaperCraft logo badge + contrast-safe wordmark)
     rail_ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+        ui.spacing_mut().item_spacing.x = UNIFIED_LEFT_RAIL_BRAND_GAP;
+        let (badge_rect, _) = ui.allocate_exact_size(
+            Vec2::splat(UNIFIED_LEFT_RAIL_BRAND_BADGE_SIZE),
+            Sense::hover(),
+        );
         crate::home::paint_brand_logo_badge(ui.painter(), ui.ctx(), badge_rect, t);
         ui.add(
             egui::Label::new(crate::theme::brand_wordmark_on_surface_job(
-                15.5, t.panel_bg, t,
+                UNIFIED_LEFT_RAIL_BRAND_FONT_SIZE,
+                t.panel_bg,
+                t,
             ))
+            .wrap_mode(egui::TextWrapMode::Extend)
             .selectable(false),
         );
     });
 
-    rail_ui.add_space(18.0);
+    // Align the rail context heading with the top of the right-pane body area.
+    rail_ui.add_space(24.0);
     let (ctx_title, ctx_sub) = unified_rail_context(app);
     rail_ui.add(
         egui::Label::new(crate::theme::ui_heading(&ctx_title, 15.5, t.text))
@@ -9992,16 +10002,21 @@ mod tests {
                 }
                 shapes.iter().any(|c| visit(&c.shape))
             };
-            let run_frame = |app: &mut PaperCraftApp,
-                             active: modal::ActiveModal|
-             -> (egui::Vec2, String, bool) {
+            let run_frame_shapes = |app: &mut PaperCraftApp,
+                                    active: modal::ActiveModal,
+                                    screen_size: egui::Vec2|
+             -> (egui::Rect, String, bool, Vec<ClippedShape>) {
                 let mut rect = egui::Rect::NOTHING;
                 let mut text = String::new();
                 let mut has_logo = false;
+                let mut last_shapes = Vec::new();
                 for step in 0..8 {
                     let out = ctx.run_ui(
                         egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vp)),
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                screen_size,
+                            )),
                             time: Some(f64::from(step) * 0.06),
                             predicted_dt: 0.06,
                             ..Default::default()
@@ -10013,6 +10028,7 @@ mod tests {
                     );
                     text = collect_text(&out.shapes);
                     has_logo = has_brand_logo_mesh(&out.shapes);
+                    last_shapes = out.shapes.clone();
                     out.drop_without_applying_deltas();
                     rect = ctx
                         .data(|d| {
@@ -10023,14 +10039,99 @@ mod tests {
                         })
                         .unwrap_or(egui::Rect::NOTHING);
                 }
+                (rect, text, has_logo, last_shapes)
+            };
+            let run_frame = |app: &mut PaperCraftApp,
+                             active: modal::ActiveModal|
+             -> (egui::Vec2, String, bool) {
+                let (rect, text, has_logo, _) = run_frame_shapes(app, active, vp);
                 (rect.size(), text, has_logo)
             };
+
+            let assert_rail_brand_layout =
+                |shapes: &[ClippedShape], modal_rect: egui::Rect, label: &str| {
+                    fn find_text(
+                        shapes: &[ClippedShape],
+                        needle: &str,
+                    ) -> Option<(egui::Rect, usize)> {
+                        fn visit(shape: &Shape, needle: &str) -> Option<(egui::Rect, usize)> {
+                            match shape {
+                                Shape::Text(ts) if ts.galley.text() == needle => {
+                                    Some((ts.visual_bounding_rect(), ts.galley.rows.len()))
+                                }
+                                Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                                _ => None,
+                            }
+                        }
+                        shapes.iter().find_map(|c| visit(&c.shape, needle))
+                    }
+                    fn find_logo_rect(shapes: &[ClippedShape]) -> Option<egui::Rect> {
+                        fn visit(shape: &Shape) -> Option<egui::Rect> {
+                            match shape {
+                                Shape::Mesh(m) if m.texture_id != egui::TextureId::Managed(0) => {
+                                    let b = m.calc_bounds();
+                                    ((b.width() - super::UNIFIED_LEFT_RAIL_BRAND_BADGE_SIZE).abs()
+                                        <= 1.5
+                                        && (b.height() - super::UNIFIED_LEFT_RAIL_BRAND_BADGE_SIZE)
+                                            .abs()
+                                            <= 1.5)
+                                        .then_some(b)
+                                }
+                                Shape::Vec(items) => items.iter().find_map(visit),
+                                _ => None,
+                            }
+                        }
+                        shapes.iter().find_map(|c| visit(&c.shape))
+                    }
+                    let inner_w = (modal_rect.width() - 2.0).max(160.0).floor();
+                    let left_w = super::UNIFIED_LEFT_RAIL_W.min(inner_w * 0.36).floor();
+                    let rail_right = modal_rect.left() + 1.0 + left_w;
+                    let rail_content_right = rail_right - 18.0;
+
+                    let logo_rect = find_logo_rect(shapes).unwrap_or_else(|| {
+                        panic!("{label}: expected enlarged brand logo badge in {theme:?}")
+                    });
+                    let (wordmark_rect, wordmark_rows) = find_text(shapes, "Paper Craft")
+                        .unwrap_or_else(|| {
+                            panic!("{label}: expected Paper Craft wordmark in {theme:?}")
+                        });
+                    let (add_rect, _) = find_text(shapes, "Add Account").unwrap_or_else(|| {
+                        panic!("{label}: expected Add Account heading in {theme:?}")
+                    });
+                    let (right_title_rect, _) =
+                        find_text(shapes, "Sync Server").unwrap_or_else(|| {
+                            panic!("{label}: expected Sync Server heading in {theme:?}")
+                        });
+
+                    assert_eq!(
+                        wordmark_rows, 1,
+                        "{label}: Paper Craft wrapped in {theme:?}"
+                    );
+                    assert!(
+                        wordmark_rect.right() <= rail_content_right + 1.0,
+                        "{label}: Paper Craft overflows left rail in {theme:?}: wordmark={wordmark_rect:?}, rail_content_right={rail_content_right}, modal={modal_rect:?}"
+                    );
+                    assert!(
+                        (logo_rect.center().y - wordmark_rect.center().y).abs() <= 4.0,
+                        "{label}: brand logo and wordmark vertically misaligned in {theme:?}: logo={logo_rect:?}, wordmark={wordmark_rect:?}"
+                    );
+                    assert!(
+                        wordmark_rect.height() > add_rect.height()
+                            && wordmark_rect.height() > right_title_rect.height(),
+                        "{label}: expected Paper Craft wordmark to be more prominent than headings in {theme:?}: wordmark={wordmark_rect:?}, add={add_rect:?}, right={right_title_rect:?}"
+                    );
+                    assert!(
+                        add_rect.top() > logo_rect.bottom(),
+                        "{label}: Add Account overlaps brand logo in {theme:?}: add={add_rect:?}, logo={logo_rect:?}"
+                    );
+                };
 
             modal::open(&mut app, modal::ActiveModal::AddAccount);
             app.view.account.add_account_mode = super::AddAccountMode::Server;
             app.view.account.tab = AuthTab::SignIn;
-            let (expected, add_text, add_has_logo) =
-                run_frame(&mut app, modal::ActiveModal::AddAccount);
+            let (modal_rect, add_text, add_has_logo, add_shapes) =
+                run_frame_shapes(&mut app, modal::ActiveModal::AddAccount, vp);
+            let expected = modal_rect.size();
             assert!(
                 add_text.contains("Paper") && add_text.contains("Craft"),
                 "AddAccount modal must display PaperCraft wordmark in {theme:?}: {add_text}"
@@ -10039,11 +10140,20 @@ mod tests {
                 add_has_logo,
                 "AddAccount modal must render PaperCraft brand logo texture in {theme:?}"
             );
+            assert_rail_brand_layout(&add_shapes, modal_rect, "desktop_780");
             assert!(
                 (expected.x - super::UNIFIED_ACCOUNT_MODAL_WIDTH).abs() <= 2.0
                     && (expected.y - super::UNIFIED_ACCOUNT_MODAL_HEIGHT).abs() <= 2.0,
                 "unexpected unified modal size in {theme:?}: {expected:?}"
             );
+
+            // Minimum split-layout modal width (640px inside 672px viewport).
+            let (min_modal_rect, _, _, min_shapes) = run_frame_shapes(
+                &mut app,
+                modal::ActiveModal::AddAccount,
+                egui::vec2(672.0, 600.0),
+            );
+            assert_rail_brand_layout(&min_shapes, min_modal_rect, "min_split_640");
 
             app.view.account.tab = AuthTab::CreateAccount;
             app.view.account.error_message =
