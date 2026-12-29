@@ -608,7 +608,7 @@ fn paint_drag_size_readout(
         pill_rect,
         8.0,
         t.field_bg,
-        Stroke::new(1.0, t.border),
+        Stroke::new(1.0, t.surface_rim()),
     );
     let text_pos = egui::pos2(
         pill_rect.center().x - galley.size().x * 0.5,
@@ -11761,13 +11761,13 @@ fn draw_sticker_search_input(
         edit_id.with("hov"),
         box_resp.hovered() && !has_focus,
     );
-    let fill = crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.35);
-    let rest_stroke =
-        crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t);
-    let stroke = Stroke::new(
-        crate::motion::lerp_f32(1.0, 1.4, focus_t),
-        crate::motion::lerp_color(rest_stroke, t.accent, focus_t),
-    );
+    let rest_fill = t.segmented_track_bg();
+    let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, hover_t * 0.28);
+    let stroke = if focus_t > 0.01 {
+        Stroke::new(1.4, t.accent.gamma_multiply(focus_t))
+    } else {
+        Stroke::NONE
+    };
     if ui.is_rect_visible(box_rect) {
         let p = ui.painter();
         crate::squircle::paint_squircle(p, box_rect, 12.0, fill, stroke);
@@ -11984,7 +11984,7 @@ fn draw_stickers_control_bar(
     let bar_inner_w = (inner_w - 22.0).max(180.0);
     SquircleFrame::new()
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(12)
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
@@ -12549,7 +12549,6 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     if user_saved.is_empty() {
                                         SquircleFrame::new()
                                             .fill(t.field_bg)
-                                            .stroke(Stroke::new(1.0, t.border))
                                             .corner_radius(12)
                                             .inner_margin(egui::Margin::same(14))
                                             .show(ui, |ui| {
@@ -12582,7 +12581,6 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     } else if filtered_saved.is_empty() {
                                         SquircleFrame::new()
                                             .fill(t.field_bg)
-                                            .stroke(Stroke::new(1.0, t.border))
                                             .corner_radius(12)
                                             .inner_margin(egui::Margin::same(14))
                                             .show(ui, |ui| {
@@ -12786,7 +12784,6 @@ fn draw_sticker_empty_search_card(
 ) {
     SquircleFrame::new()
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(12)
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
@@ -13228,7 +13225,7 @@ fn paint_smoothing_slider_readout(
         pill_rect,
         8.0,
         t.field_bg,
-        Stroke::new(1.0, t.border),
+        Stroke::new(1.0, t.surface_rim()),
     );
     painter.galley(
         egui::pos2(
@@ -14021,7 +14018,7 @@ pub(crate) fn show_overflow_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                     ui.painter().hline(
                         sep_rect.x_range(),
                         sep_rect.center().y,
-                        Stroke::new(1.0, t.border),
+                        Stroke::new(1.0, t.hairline()),
                     );
                     if draw_overflow_customize_button(ui, &t) {
                         open_customize = true;

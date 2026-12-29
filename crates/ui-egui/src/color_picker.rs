@@ -1535,7 +1535,7 @@ fn render_palette_editor_mode(
                 pos2(div_rect.left(), div_rect.center().y),
                 pos2(div_rect.right(), div_rect.center().y),
             ],
-            Stroke::new(1.0, t.border),
+            Stroke::new(1.0, t.hairline()),
         );
     }
     ui.add_space(6.0);
@@ -1728,7 +1728,7 @@ fn paint_sv_square_picker_with_drag(
         p.rect_stroke(
             rect,
             CornerRadius::same(4),
-            Stroke::new(1.0, t.border),
+            Stroke::new(1.0, t.surface_rim()),
             StrokeKind::Inside,
         );
 
@@ -1977,7 +1977,7 @@ fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -
             p.rect_stroke(
                 bar_rect,
                 CornerRadius::same(4),
-                Stroke::new(1.0, t.border),
+                Stroke::new(1.0, t.surface_rim()),
                 StrokeKind::Inside,
             );
 
@@ -2063,7 +2063,7 @@ fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: 
         ui.painter().rect_stroke(
             preview_rect,
             CornerRadius::same(5),
-            Stroke::new(1.0, t.border),
+            Stroke::new(1.0, t.surface_rim()),
             StrokeKind::Inside,
         );
 

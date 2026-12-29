@@ -4975,22 +4975,15 @@ fn draw_folder_list_row(
         } else {
             crate::motion::lerp_color(t.field_bg, vis.soft_fill, active_t * 0.45)
         };
-        let rest_border = if has_color {
-            crate::motion::lerp_color(t.border, vis.icon, if t.is_dark { 0.50 } else { 0.52 })
-        } else {
-            t.border
-        };
-        let border_stroke = Stroke::new(
-            crate::motion::lerp_f32(1.0, 1.4, active_t),
-            crate::motion::lerp_color(rest_border, vis.icon, active_t),
-        );
         p.rect_filled(rect, CornerRadius::same(10), row_fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            border_stroke,
-            StrokeKind::Inside,
-        );
+        if drag_t > 0.01 {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(10),
+                Stroke::new(1.5, vis.icon.gamma_multiply(drag_t)),
+                StrokeKind::Inside,
+            );
+        }
 
         // Left folder badge
         let badge_rect = Rect::from_center_size(
@@ -5149,17 +5142,23 @@ fn draw_new_folder_list_row(
         p.rect_filled(
             rect,
             CornerRadius::same(10),
-            crate::motion::lerp_color(t.panel_bg, t.accent_soft, active_t),
+            crate::motion::lerp_color(t.toolbar_bg, t.accent_soft, active_t),
         );
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            Stroke::new(
-                crate::motion::lerp_f32(1.0, 1.4, active_t),
-                crate::motion::lerp_color(t.border, t.accent, active_t),
-            ),
-            StrokeKind::Inside,
-        );
+        if drag_t > 0.01 {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(10),
+                Stroke::new(1.5, t.accent.gamma_multiply(drag_t)),
+                StrokeKind::Inside,
+            );
+        } else if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(1.5),
+                CornerRadius::same(11),
+                Stroke::new(2.0, t.focus_ring_color()),
+                StrokeKind::Outside,
+            );
+        }
         let ir =
             Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(16.0));
         paint_icon(p, ir, Icon::FolderPlus, t.accent_icon_fg());

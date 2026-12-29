@@ -1,6 +1,6 @@
 //! Software Update modal rendering release notes, download progress, and restart confirmation.
 
-use egui::{CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
+use egui::{CornerRadius, Margin, Rect, RichText, Sense, Stroke, Vec2, pos2};
 use papercraft_updater::{
     AppId, AssetFormat, AvailableUpdate, InstallCapability, UpdateStatus, detect_install_channel,
     format_bytes, platform_label_with_channel,
@@ -31,7 +31,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             draw_status_box(
                 ui,
                 t.panel_bg,
-                t.border,
+                t.surface_rim(),
                 t.accent,
                 Icon::RotateCw,
                 "Checking for updates...",
@@ -76,7 +76,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 InstallCapability::ReadOnly { reason, .. }
                 | InstallCapability::UnsupportedLayout { reason } => {
                     ui.add_space(8.0);
-                    draw_notice_box(ui, t.toolbar_bg, t.border, t.warning_fg, reason, t);
+                    draw_notice_box(ui, t.toolbar_bg, t.surface_rim(), t.warning_fg, reason, t);
                 }
             }
         }
@@ -125,7 +125,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             draw_notice_box(
                 ui,
                 t.toolbar_bg,
-                t.border,
+                t.surface_rim(),
                 t.warning_fg,
                 &format!(
                     "Release v{latest_version} was found, but no auto-update package is listed for `{platform}`. You can download it manually from GitHub Releases."
@@ -223,7 +223,6 @@ fn draw_release_header_card(
     let platform = platform_label_with_channel(update.install_channel);
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -267,7 +266,6 @@ fn draw_release_notes_box(ui: &mut egui::Ui, notes: &str, t: &Tokens) {
     };
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -334,7 +332,6 @@ fn draw_download_progress_box(
 
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -360,13 +357,7 @@ fn paint_progress_track(ui: &mut egui::Ui, downloaded_bytes: u64, total_bytes: u
     }
 
     let p = ui.painter();
-    p.rect_filled(bar_rect, CornerRadius::same(radius), t.toolbar_bg);
-    p.rect_stroke(
-        bar_rect,
-        CornerRadius::same(radius),
-        Stroke::new(1.0, t.border),
-        StrokeKind::Inside,
-    );
+    p.rect_filled(bar_rect, CornerRadius::same(radius), t.segmented_track_bg());
 
     if total_bytes > 0 {
         let target_frac = (downloaded_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);

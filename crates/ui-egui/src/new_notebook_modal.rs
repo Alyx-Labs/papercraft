@@ -2000,13 +2000,7 @@ fn draw_orientation_toggle(
 
     if ui.is_rect_visible(track_rect) {
         let p = ui.painter();
-        p.rect(
-            track_rect,
-            CornerRadius::same(7),
-            t.panel_bg,
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
-        );
+        p.rect_filled(track_rect, CornerRadius::same(7), t.segmented_track_bg());
 
         let target_x = seg_rects[active_idx].left() - track_rect.left();
         let anim_x = track_rect.left()
@@ -2072,7 +2066,6 @@ fn draw_custom_dimensions_collapse(
         let mut draw_dims_card = |ui: &mut egui::Ui| {
             egui::Frame::NONE
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
@@ -2144,7 +2137,6 @@ fn draw_settings_scope_banner(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     ];
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {

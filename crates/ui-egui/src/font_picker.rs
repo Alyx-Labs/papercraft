@@ -864,9 +864,16 @@ fn render_browser_header(ui: &mut egui::Ui, t: &Tokens) -> bool {
 
 fn render_browser_search_bar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let search_id = egui::Id::unique(SEARCH_INPUT_ID);
+    let has_focus = ui.ctx().memory(|m| m.has_focus(search_id));
+    let focus_t = crate::motion::hover_factor(ui.ctx(), search_id.with("focus_t"), has_focus);
+    let stroke = if focus_t > 0.01 {
+        Stroke::new(1.5, t.accent.gamma_multiply(focus_t))
+    } else {
+        Stroke::NONE
+    };
     SquircleFrame::new()
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .fill(t.segmented_track_bg())
+        .stroke(stroke)
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {

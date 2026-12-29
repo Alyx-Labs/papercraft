@@ -2549,4 +2549,89 @@ mod tests {
             "expected inactive server account row to display its server URL visibly:\n{text_with_bob}"
         );
     }
+
+    #[test]
+    fn sync_server_url_input_is_borderless_at_rest_in_light_and_dark() {
+        for theme in [papercraft_doc::UiTheme::Light, papercraft_doc::UiTheme::Dark] {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            app.session.prefs.theme = theme;
+            crate::open_profile_drawer(&mut app);
+            app.view.account.profile_section = ProfileSection::Sync;
+            app.view.account.probe = ServerProbeState::Untested;
+            app.view.account.server_url = DEFAULT_SERVER_URL.to_string();
+            let t = Tokens::for_theme(theme);
+
+            let mut rect_shapes = Vec::new();
+            let mut url_rect = None;
+            for frame in 0..8 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(420.0, 760.0),
+                    )),
+                    time: Some(frame as f64 * 0.1),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), theme);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        show_drawer_contents(&mut app, ui, &t);
+                    });
+                });
+                rect_shapes.clear();
+                url_rect = None;
+                fn visit(
+                    shape: &egui::Shape,
+                    rects: &mut Vec<(egui::Rect, Color32, Stroke)>,
+                    url_rect: &mut Option<egui::Rect>,
+                ) {
+                    match shape {
+                        egui::Shape::Rect(r) => rects.push((r.rect, r.fill, r.stroke)),
+                        egui::Shape::Text(text)
+                            if text.galley.text() == DEFAULT_SERVER_URL =>
+                        {
+                            let pos = text.pos;
+                            let size = text.galley.size();
+                            *url_rect = Some(egui::Rect::from_min_size(pos, size));
+                        }
+                        egui::Shape::Vec(items) => {
+                            for s in items {
+                                visit(s, rects, url_rect);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for clipped in &out.shapes {
+                    visit(&clipped.shape, &mut rect_shapes, &mut url_rect);
+                }
+                out.drop_without_applying_deltas();
+            }
+
+            let text_rect = url_rect.expect("Sync Server URL input text must render");
+            let input_fill = rect_shapes.iter().find(|(r, fill, _)| {
+                r.contains(text_rect.center())
+                    && r.height() <= 42.0
+                    && *fill == t.segmented_track_bg()
+            });
+            assert!(
+                input_fill.is_some(),
+                "expected recessed segmented_track_bg fill on Sync URL input in {theme:?}"
+            );
+            let input_strokes: Vec<_> = rect_shapes
+                .iter()
+                .filter(|(r, _, s)| {
+                    r.contains(text_rect.center())
+                        && r.height() <= 42.0
+                        && s.width > 0.0
+                        && s.color != Color32::TRANSPARENT
+                })
+                .collect();
+            assert!(
+                input_strokes.is_empty(),
+                "expected borderless Sync URL input at rest in {theme:?}, got {input_strokes:?}"
+            );
+        }
+    }
 }

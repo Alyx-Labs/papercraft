@@ -2610,14 +2610,16 @@ fn notebook_drag_visual(
     );
     let is_drag_source = egui::DragAndDrop::payload::<NotebookDragPayload>(ctx)
         .is_some_and(|payload| payload.index == idx);
-    let active_t = hover_t.max(hold_t);
-    let target_stroke_w = if hold_t > 0.0 { 2.0 } else { hover_stroke_w };
+    let rest_fill = crate::motion::lerp_color(t.field_bg, t.accent_soft, hover_t * 0.22);
+    let border = if hold_t > 0.01 {
+        Stroke::new(2.0 * hold_t, t.accent.gamma_multiply(hold_t))
+    } else {
+        let _ = hover_stroke_w;
+        Stroke::NONE
+    };
     NotebookDragVisual {
-        fill: crate::motion::lerp_color(t.field_bg, t.accent_soft, hold_t * 0.35),
-        border: Stroke::new(
-            crate::motion::lerp_f32(1.0, target_stroke_w, active_t),
-            crate::motion::lerp_color(t.border, t.accent, active_t),
-        ),
+        fill: crate::motion::lerp_color(rest_fill, t.accent_soft, hold_t * 0.35),
+        border,
         hold_t,
         is_drag_source,
     }
@@ -2691,12 +2693,14 @@ fn draw_notebook_list_row(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(10), drag_vis.fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            drag_vis.border,
-            StrokeKind::Inside,
-        );
+        if drag_vis.border.width > 0.01 && drag_vis.border.color != Color32::TRANSPARENT {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(10),
+                drag_vis.border,
+                StrokeKind::Inside,
+            );
+        }
     }
 
     let inner = rect.shrink2(Vec2::new(12.0, 8.0));
@@ -2981,17 +2985,16 @@ fn draw_create_notebook_list_row(
         p.rect_filled(
             rect,
             CornerRadius::same(10),
-            crate::motion::lerp_color(t.panel_bg, t.accent_soft, hover_t),
+            crate::motion::lerp_color(t.toolbar_bg, t.accent_soft, hover_t),
         );
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            Stroke::new(
-                crate::motion::lerp_f32(1.0, 1.4, hover_t),
-                crate::motion::lerp_color(t.border, t.accent, hover_t),
-            ),
-            StrokeKind::Inside,
-        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(1.5),
+                CornerRadius::same(11),
+                Stroke::new(2.0, t.focus_ring_color()),
+                StrokeKind::Outside,
+            );
+        }
         let ir =
             Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(16.0));
         paint_icon(p, ir, Icon::Plus, t.accent_icon_fg());
@@ -3024,7 +3027,6 @@ fn draw_empty_state_card(
 ) {
     egui::Frame::NONE
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(24))
         .show(ui, |ui| {
@@ -3144,15 +3146,10 @@ fn draw_trash_list_row(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(list_w, row_h), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(10), t.field_bg);
-        p.rect_stroke(
+        p.rect_filled(
             rect,
             CornerRadius::same(10),
-            Stroke::new(
-                crate::motion::lerp_f32(1.0, 1.4, hover_t),
-                crate::motion::lerp_color(t.border, t.accent, hover_t),
-            ),
-            StrokeKind::Inside,
+            crate::motion::lerp_color(t.field_bg, t.accent_soft, hover_t * 0.22),
         );
     }
 
@@ -11808,5 +11805,143 @@ mod tests {
         app.view.screen = crate::AppScreen::Home;
         let metrics = run_home_frames(&mut app, Vec2::new(1280.0, 900.0), 3);
         assert!(!metrics.card_rects.is_empty());
+    }
+
+    fn collect_rect_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32, Stroke)> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<(Rect, Color32, Stroke)>) {
+            match shape {
+                egui::Shape::Rect(r) => out.push((r.rect, r.fill, r.stroke)),
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            visit(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn home_list_rows_are_borderless_at_rest_in_light_and_dark() {
+        fn collect_texts_with_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        for theme in [papercraft_doc::UiTheme::Light, papercraft_doc::UiTheme::Dark] {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            app.session.prefs.theme = theme;
+            app.session.prefs.library_view_mode = LibraryViewMode::List;
+            app.session
+                .execute("library.folder.create", &json!({ "path": "Study" }))
+                .unwrap();
+            let t = Tokens::for_theme(theme);
+            let viewport = Vec2::new(1280.0, 900.0);
+
+            let mut m = HomeMetrics {
+                header_rect: Rect::NOTHING,
+                sidebar_rect: None,
+                drawer_rect: None,
+                content_rect: Rect::NOTHING,
+                folder_tile_rects: Vec::new(),
+                card_rects: Vec::new(),
+                create_card_rect: None,
+                first_card_actions_rect: Rect::NOTHING,
+            };
+            let mut shapes = Vec::new();
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_visuals(ui.ctx(), theme);
+                        m = show_inner(&mut app, ui);
+                    },
+                );
+                shapes = collect_rect_shapes(&out.shapes);
+                texts = collect_texts_with_rects(&out.shapes);
+                out.drop_without_applying_deltas();
+            }
+
+            let in_content = |r: Rect| r.left() >= m.content_rect.left() - 4.0;
+            let new_folder_lbl = texts
+                .iter()
+                .find(|(txt, r)| txt == "New Folder..." && in_content(*r))
+                .expect("New Folder... row label")
+                .1;
+            let create_rect = m.create_card_rect.expect("Create New Notebook... row rect");
+            let folder_row = m.folder_tile_rects[0];
+            let notebook_row = m.card_rects[0];
+
+            for (name, target_y, min_h) in [
+                ("New Folder...", new_folder_lbl.center().y, 40.0),
+                ("Create New Notebook...", create_rect.center().y, 40.0),
+                ("Folder list row", folder_row.center().y, 50.0),
+                ("Notebook list row", notebook_row.center().y, 56.0),
+            ] {
+                let row_fills: Vec<_> = shapes
+                    .iter()
+                    .filter(|(r, fill, _)| {
+                        in_content(*r)
+                            && r.width() > 500.0
+                            && r.height() >= min_h
+                            && r.top() <= target_y
+                            && r.bottom() >= target_y
+                            && *fill != Color32::TRANSPARENT
+                    })
+                    .collect();
+                assert!(
+                    !row_fills.is_empty(),
+                    "expected filled surface for {name} in {theme:?}"
+                );
+                for (_, fill, _) in &row_fills {
+                    assert_ne!(
+                        *fill, t.panel_bg,
+                        "{name} in {theme:?} must use tonal separation instead of panel_bg + border"
+                    );
+                }
+                let harsh_strokes: Vec<_> = shapes
+                    .iter()
+                    .filter(|(r, _, s)| {
+                        in_content(*r)
+                            && r.width() > 500.0
+                            && r.height() >= min_h
+                            && r.top() <= target_y
+                            && r.bottom() >= target_y
+                            && s.width > 0.0
+                            && s.color != Color32::TRANSPARENT
+                    })
+                    .collect();
+                assert!(
+                    harsh_strokes.is_empty(),
+                    "expected borderless {name} at rest in {theme:?}, got {harsh_strokes:?}"
+                );
+            }
+        }
     }
 }

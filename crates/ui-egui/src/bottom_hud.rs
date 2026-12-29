@@ -625,7 +625,7 @@ fn draw_zoom_percent_slot(
             ui.painter().hline(
                 sep_rect.x_range(),
                 sep_rect.center().y,
-                Stroke::new(1.0, t.border),
+                Stroke::new(1.0, t.hairline()),
             );
             ui.add_space(3.0);
 

@@ -887,7 +887,7 @@ pub(crate) fn render_unconfigured_server_notice(
     let mut opened_sync = false;
     egui::Frame::new()
         .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -3514,7 +3514,7 @@ fn draw_probe_status_pill_with_config(
                 ui,
                 PillStyle {
                     fill: t.toolbar_bg,
-                    border: t.border,
+                    border: t.surface_rim(),
                     fg: t.text_muted,
                     icon: PillIcon::None,
                 },
@@ -3554,7 +3554,7 @@ fn draw_probe_status_pill_with_config(
                     ui,
                     PillStyle {
                         fill: t.toolbar_bg,
-                        border: t.border,
+                        border: t.surface_rim(),
                         fg: t.warning_fg,
                         icon: PillIcon::Vector(Icon::AlertCircle),
                     },
@@ -3577,10 +3577,10 @@ fn draw_probe_status_pill_with_config(
             let (label, fill, border, fg) =
                 match crate::sync_worker::classify_browser_permission_error(message) {
                     crate::sync_worker::BrowserPermissionStatus::Blocked => {
-                        ("Blocked", t.toolbar_bg, t.border, t.warning_fg)
+                        ("Blocked", t.toolbar_bg, t.surface_rim(), t.warning_fg)
                     }
                     crate::sync_worker::BrowserPermissionStatus::Needed => {
-                        ("Allow Access", t.toolbar_bg, t.border, t.warning_fg)
+                        ("Allow Access", t.toolbar_bg, t.surface_rim(), t.warning_fg)
                     }
                     crate::sync_worker::BrowserPermissionStatus::None => {
                         ("Unreachable", t.danger_bg, t.danger_border, t.danger_fg)
@@ -4495,7 +4495,6 @@ fn draw_manual_agree_confirmation_input(
     ui.add_space(3.0);
     egui::Frame::new()
         .fill(t.toolbar_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -6775,24 +6774,29 @@ fn draw_input_shell(
     let is_hovered = !has_focus && ui.is_enabled() && ui.rect_contains_pointer(box_rect);
     let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);
     let hover_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("hover_t"), is_hovered);
-    let rest_border = border_override.unwrap_or(t.border);
-    let hover_border = border_override.unwrap_or_else(|| t.text_muted.gamma_multiply(0.55));
-    let active_border = crate::motion::lerp_color(rest_border, hover_border, hover_t);
-    let border_color = crate::motion::lerp_color(active_border, t.accent, focus_t);
-    let rest_width = if border_override.is_some() { 1.2 } else { 1.0 };
-    let stroke_width = crate::motion::lerp_f32(rest_width, 1.5, focus_t);
+    let rest_fill = t.segmented_track_bg();
+    let hover_fill = crate::motion::lerp_color(rest_fill, t.accent_soft, 0.30);
+    let fill = crate::motion::lerp_color(rest_fill, hover_fill, hover_t);
+    let stroke = if let Some(semantic) = border_override {
+        Stroke::new(
+            crate::motion::lerp_f32(1.2, 1.5, focus_t),
+            crate::motion::lerp_color(semantic, t.accent, focus_t),
+        )
+    } else if focus_t > 0.01 {
+        Stroke::new(1.5, t.accent.gamma_multiply(focus_t))
+    } else {
+        Stroke::NONE
+    };
     let p = ui.painter();
-    p.rect_filled(
-        box_rect,
-        CornerRadius::same(CONTROL_RADIUS as u8),
-        t.field_bg,
-    );
-    p.rect_stroke(
-        box_rect,
-        CornerRadius::same(CONTROL_RADIUS as u8),
-        Stroke::new(stroke_width, border_color),
-        StrokeKind::Inside,
-    );
+    p.rect_filled(box_rect, CornerRadius::same(CONTROL_RADIUS as u8), fill);
+    if stroke.width > 0.01 && stroke.color != Color32::TRANSPARENT {
+        p.rect_stroke(
+            box_rect,
+            CornerRadius::same(CONTROL_RADIUS as u8),
+            stroke,
+            StrokeKind::Inside,
+        );
+    }
     (box_rect, edit_id)
 }
 
@@ -7069,7 +7073,7 @@ pub(crate) fn fixed_secondary_button_rejectable(
 pub(crate) fn draw_section_card(ui: &mut egui::Ui, t: &Tokens, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(CARD_RADIUS)
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -7095,7 +7099,7 @@ pub(crate) fn draw_account_column_card(
     let border = match tone {
         AccountColumnTone::Local => t.accent.gamma_multiply(0.35),
         AccountColumnTone::Server => t.success_border,
-        AccountColumnTone::ServerOffline => t.border,
+        AccountColumnTone::ServerOffline => t.surface_rim(),
     };
     egui::Frame::new()
         .fill(t.panel_bg)
@@ -7173,7 +7177,7 @@ pub(crate) fn draw_local_vs_server_split<S>(
             ui.painter().vline(
                 div_rect.center().x,
                 top_y..=bottom_y,
-                Stroke::new(1.0, t.border),
+                Stroke::new(1.0, t.hairline()),
             );
         }
     } else {
@@ -7189,7 +7193,7 @@ pub(crate) fn draw_hairline(ui: &mut egui::Ui, t: &Tokens) {
     ui.painter().hline(
         sep_rect.x_range(),
         sep_rect.center().y,
-        Stroke::new(1.0, t.border),
+        Stroke::new(1.0, t.hairline()),
     );
 }
 
@@ -7255,7 +7259,7 @@ pub(crate) fn draw_status_banner(ui: &mut egui::Ui, tone: BannerTone, text: &str
     let (bg, border, fg) = match tone {
         BannerTone::Info => (t.accent_soft, t.accent, t.text),
         BannerTone::Success => (t.success_bg, t.success_border, t.success_fg),
-        BannerTone::Warning => (t.toolbar_bg, t.border, t.warning_fg),
+        BannerTone::Warning => (t.toolbar_bg, t.surface_rim(), t.warning_fg),
         BannerTone::Error => (t.danger_bg, t.danger_border, t.danger_fg),
     };
     egui::Frame::new()

@@ -1655,7 +1655,6 @@ fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tok
 fn section_frame(t: &Tokens) -> Frame {
     Frame::new()
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 11))
 }

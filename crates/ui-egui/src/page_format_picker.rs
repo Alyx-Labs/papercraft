@@ -575,7 +575,6 @@ pub fn render_page_format_picker(
     crate::motion::animated_collapse(ui, custom_id, custom_open, 42.0, |ui| {
         egui::Frame::NONE
             .fill(t.toolbar_bg)
-            .stroke(Stroke::new(1.0, t.border))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {

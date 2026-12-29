@@ -243,7 +243,6 @@ fn render_choose_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     // Centered element preview strip matching the collection picker flow.
     egui::Frame::new()
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, if short_vp { 8 } else { 12 }))
         .show(ui, |ui| {
@@ -259,7 +258,7 @@ fn render_choose_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
                     preview_rect,
                     CornerRadius::same(8),
                     preview_bg,
-                    Stroke::new(1.0, t.border),
+                    Stroke::new(1.0, t.surface_rim()),
                     egui::StrokeKind::Inside,
                 );
                 if let Some(el) = app.view.save_sticker_preview.as_ref() {
@@ -518,14 +517,19 @@ fn draw_collection_tile(
                 crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.35),
                 tint_t,
             );
-            let border = crate::motion::lerp_color(t.border, t.accent, tint_t);
-            ui.painter().rect(
-                card_rect,
-                CornerRadius::same(10),
-                fill,
-                Stroke::new(crate::motion::lerp_f32(1.0, 1.5, hov_t), border),
-                egui::StrokeKind::Inside,
-            );
+            ui.painter()
+                .rect_filled(card_rect, CornerRadius::same(10), fill);
+            if tint_t > 0.01 {
+                ui.painter().rect_stroke(
+                    card_rect,
+                    CornerRadius::same(10),
+                    Stroke::new(
+                        crate::motion::lerp_f32(1.0, 1.5, hov_t),
+                        t.accent.gamma_multiply(tint_t),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+            }
 
             // 2x2 miniature preview grid of up to 4 stickers in this collection.
             let pad = 6.0_f32;
@@ -640,7 +644,6 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     // Element preview strip matching the Create New Collection screen.
     egui::Frame::new()
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, if short_vp { 8 } else { 12 }))
         .show(ui, |ui| {
@@ -656,7 +659,7 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
                     preview_rect,
                     CornerRadius::same(8),
                     preview_bg,
-                    Stroke::new(1.0, t.border),
+                    Stroke::new(1.0, t.surface_rim()),
                     egui::StrokeKind::Inside,
                 );
                 if let Some(el) = app.view.save_sticker_preview.as_ref() {

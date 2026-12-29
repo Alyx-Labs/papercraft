@@ -1,6 +1,6 @@
 //! About, Open-Source Credits, and Third-Party Licenses modal dialog.
 
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
+use egui::{CornerRadius, Frame, Margin, RichText};
 
 use crate::PaperCraftApp;
 use crate::icons::{Icon, compact_icon_button, section_card_header};
@@ -122,7 +122,6 @@ fn draw_credit_group(
                 .fill(t.panel_bg)
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(9, 7))
-                .stroke(Stroke::new(1.0, t.border))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
@@ -153,7 +152,6 @@ fn draw_notice_block(ui: &mut egui::Ui, heading: &str, body: &str, t: &Tokens) {
         .fill(t.panel_bg)
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
-        .stroke(Stroke::new(1.0, t.border))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(

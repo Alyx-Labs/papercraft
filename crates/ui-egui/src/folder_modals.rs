@@ -248,8 +248,7 @@ fn draw_customize_mode_switch(ui: &mut egui::Ui, tab: &mut FolderCustomizeTab, t
             ui.add_space(side_pad);
         }
         egui::Frame::NONE
-            .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.border))
+            .fill(t.segmented_track_bg())
             .corner_radius(CornerRadius::same(9))
             .inner_margin(Margin::same(3))
             .show(ui, |ui| {
@@ -366,15 +365,15 @@ fn draw_folder_icon_picker(ui: &mut egui::Ui, selected: &mut Option<String>, t: 
             } else {
                 crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hover_t)
             };
-            let stroke_c = crate::motion::lerp_color(t.border, t.accent, select_t);
-            let stroke_w = crate::motion::lerp_f32(1.0, 1.5, select_t);
             p.rect_filled(none_rect, CornerRadius::same(7), fill);
-            p.rect_stroke(
-                none_rect,
-                CornerRadius::same(7),
-                Stroke::new(stroke_w, stroke_c),
-                StrokeKind::Inside,
-            );
+            if select_t > 0.01 {
+                p.rect_stroke(
+                    none_rect,
+                    CornerRadius::same(7),
+                    Stroke::new(1.5, t.accent.gamma_multiply(select_t)),
+                    StrokeKind::Inside,
+                );
+            }
             p.circle_stroke(center, 7.5, Stroke::new(1.2, t.text_muted));
             let offset = Vec2::splat(5.0);
             p.line_segment(
@@ -402,12 +401,15 @@ fn draw_folder_icon_picker(ui: &mut egui::Ui, selected: &mut Option<String>, t: 
                 let rest_fill =
                     crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hover_t);
                 let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
-                let stroke = Stroke::new(
-                    crate::motion::lerp_f32(1.0, 1.5, select_t),
-                    crate::motion::lerp_color(t.border, t.accent, select_t),
-                );
                 p.rect_filled(rect, CornerRadius::same(7), fill);
-                p.rect_stroke(rect, CornerRadius::same(7), stroke, StrokeKind::Inside);
+                if select_t > 0.01 {
+                    p.rect_stroke(
+                        rect,
+                        CornerRadius::same(7),
+                        Stroke::new(1.5, t.accent.gamma_multiply(select_t)),
+                        StrokeKind::Inside,
+                    );
+                }
                 let fg = crate::motion::lerp_color(t.text, t.accent, select_t);
                 crate::library_folders::paint_folder_icon(ui, rect.center(), 18.0, token, fg);
             }
@@ -616,7 +618,6 @@ fn draw_inline_color_studio(
 ) {
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -1227,7 +1228,6 @@ fn draw_color_preview_card(
     let vis = folder_visual_colors(color, t);
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -1265,7 +1265,7 @@ fn draw_color_preview_card(
                         };
                         egui::Frame::NONE
                             .fill(pill_fill)
-                            .stroke(Stroke::new(1.0, t.border))
+                            .stroke(Stroke::new(1.0, t.surface_rim()))
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(8, 3))
                             .show(ui, |ui| {
@@ -1291,7 +1291,6 @@ fn draw_folder_preview_card(
     let subtitle = format!("Library / {}  •  {summary}", display_folder_path(path));
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -1335,7 +1334,7 @@ fn draw_folder_preview_card(
                         };
                         egui::Frame::NONE
                             .fill(pill_fill)
-                            .stroke(Stroke::new(1.0, t.border))
+                            .stroke(Stroke::new(1.0, t.surface_rim()))
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(8, 3))
                             .show(ui, |ui| {

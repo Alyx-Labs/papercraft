@@ -635,7 +635,7 @@ fn draw_tool_card(
 
     let frame_resp = SquircleFrame::new()
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(14)
         .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
@@ -648,7 +648,7 @@ fn draw_tool_card(
                     ui.painter().hline(
                         sep_rect.x_range(),
                         sep_rect.center().y,
-                        Stroke::new(1.0, t.border.gamma_multiply(0.6)),
+                        Stroke::new(1.0, t.hairline()),
                     );
                     Some(sep_rect.center().y)
                 } else {

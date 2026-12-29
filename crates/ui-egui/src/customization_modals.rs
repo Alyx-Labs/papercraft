@@ -1112,7 +1112,6 @@ pub(crate) fn draw_inline_custom_cover_studio(
     let avail_w = ui.available_width();
     egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(8.0)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -1699,7 +1698,6 @@ pub(crate) fn render_reorder_page_confirmation_body(
 
             egui::Frame::NONE
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
@@ -1983,7 +1981,6 @@ pub(crate) fn render_insert_pdf_position_body(
         ui.set_width(ui.available_width());
         egui::Frame::NONE
             .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.border))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
