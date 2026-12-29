@@ -2902,8 +2902,8 @@ mod auto_contrast_ui_tests {
         assert_eq!(
             starter_names,
             vec![
-                "Orange Dark",
                 "Asuka",
+                "Orange Dark",
                 "Discord Dark",
                 "Spotify Dark",
                 "Nord",
@@ -2925,7 +2925,7 @@ mod auto_contrast_ui_tests {
             ]
         );
         let orange_row_r = find_text_rect_in_shapes(shapes_inf, "Orange Dark")
-            .expect("first curated starter preset Orange Dark");
+            .expect("curated starter preset Orange Dark");
         assert!(find_exact_text_rect_in_shapes(shapes_inf, "Light").is_some());
         assert!(find_exact_text_rect_in_shapes(shapes_inf, "Dark").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Asuka").is_some());

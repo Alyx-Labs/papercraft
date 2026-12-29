@@ -10748,6 +10748,7 @@ fn colorful_starter_preset(spec: ColorfulStarterSpec) -> InfiniteThemePreset {
 #[must_use]
 pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
     vec![
+        onboarding_infinite_theme_preset(),
         starter_preset(
             "starter_orange_dark",
             "Orange Dark",
@@ -10756,7 +10757,6 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             [0xFF, 0xFF, 0xFF],
             [0x59, 0x59, 0x59],
         ),
-        onboarding_infinite_theme_preset(),
         starter_preset(
             "starter_discord_dark",
             "Discord Dark",
@@ -14819,8 +14819,8 @@ mod tests {
         assert_eq!(
             starter_names,
             vec![
-                "Orange Dark",
                 "Asuka",
+                "Orange Dark",
                 "Discord Dark",
                 "Spotify Dark",
                 "Nord",
