@@ -479,11 +479,11 @@ mod android_entry {
                 .map(|e| RepositoryFileEntry {
                     name: e.name,
                     stamp: FileDiskStamp {
-                        len: e.len,
+                        len: e.size,
                         modified_ms: e.modified_ms,
                     },
                     is_dir: e.is_dir,
-                    is_symlink: e.is_symlink,
+                    is_symlink: false,
                 })
                 .collect())
         }
