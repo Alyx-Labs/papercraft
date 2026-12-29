@@ -218,20 +218,36 @@ fn compose_no_cover_svg(w_px: u32, h_px: u32, border: Color32) -> String {
 fn compose_multicolor_picker_svg(w_px: u32, h_px: u32, border: Color32) -> String {
     let g = CoverShellGeom::new(w_px, h_px, border);
     let inner_artwork = "<defs>\
-           <linearGradient id=\"pcRainbowGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\
-             <stop offset=\"0%\" stop-color=\"#EC4899\"/>\
-             <stop offset=\"20%\" stop-color=\"#F97316\"/>\
-             <stop offset=\"40%\" stop-color=\"#FACC15\"/>\
-             <stop offset=\"62%\" stop-color=\"#22C55E\"/>\
-             <stop offset=\"80%\" stop-color=\"#06B6D4\"/>\
-             <stop offset=\"100%\" stop-color=\"#6366F1\"/>\
+           <linearGradient id=\"pcMeshBase\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\
+             <stop offset=\"0%\" stop-color=\"#D95B96\"/>\
+             <stop offset=\"100%\" stop-color=\"#3B82F6\"/>\
            </linearGradient>\
+           <radialGradient id=\"pcSpotCoral\" cx=\"0.18\" cy=\"0.18\" r=\"0.56\">\
+             <stop offset=\"0%\" stop-color=\"#F45D7A\" stop-opacity=\"0.92\"/>\
+             <stop offset=\"100%\" stop-color=\"#F45D7A\" stop-opacity=\"0\"/>\
+           </radialGradient>\
+           <radialGradient id=\"pcSpotAmber\" cx=\"0.84\" cy=\"0.22\" r=\"0.58\">\
+             <stop offset=\"0%\" stop-color=\"#F5A642\" stop-opacity=\"0.92\"/>\
+             <stop offset=\"100%\" stop-color=\"#F5A642\" stop-opacity=\"0\"/>\
+           </radialGradient>\
+           <radialGradient id=\"pcSpotTeal\" cx=\"0.80\" cy=\"0.82\" r=\"0.58\">\
+             <stop offset=\"0%\" stop-color=\"#2DD4BF\" stop-opacity=\"0.92\"/>\
+             <stop offset=\"100%\" stop-color=\"#2DD4BF\" stop-opacity=\"0\"/>\
+           </radialGradient>\
+           <radialGradient id=\"pcSpotViolet\" cx=\"0.20\" cy=\"0.84\" r=\"0.58\">\
+             <stop offset=\"0%\" stop-color=\"#7C5CFF\" stop-opacity=\"0.92\"/>\
+             <stop offset=\"100%\" stop-color=\"#7C5CFF\" stop-opacity=\"0\"/>\
+           </radialGradient>\
            <linearGradient id=\"pcRainbowSheen\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\
-             <stop offset=\"0%\" stop-color=\"#FFFFFF\" stop-opacity=\"0.18\"/>\
-             <stop offset=\"100%\" stop-color=\"#0F172A\" stop-opacity=\"0.14\"/>\
+             <stop offset=\"0%\" stop-color=\"#FFFFFF\" stop-opacity=\"0.14\"/>\
+             <stop offset=\"100%\" stop-color=\"#0F172A\" stop-opacity=\"0.12\"/>\
            </linearGradient>\
          </defs>\
-         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcRainbowGrad)\"/>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcMeshBase)\"/>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcSpotViolet)\"/>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcSpotTeal)\"/>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcSpotAmber)\"/>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcSpotCoral)\"/>\
          <rect width=\"1536\" height=\"1960\" fill=\"url(#pcRainbowSheen)\"/>\
          <rect x=\"0\" y=\"0\" width=\"210\" height=\"1960\" fill=\"#0F172A\" fill-opacity=\"0.20\"/>\
          <line x1=\"210\" y1=\"0\" x2=\"210\" y2=\"1960\" stroke=\"#0F172A\" stroke-opacity=\"0.35\" stroke-width=\"4\"/>\
