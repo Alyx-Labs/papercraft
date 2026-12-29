@@ -534,6 +534,22 @@ fn is_package_path(path: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("pcraftpkg") || e.eq_ignore_ascii_case("ncraftpkg"))
 }
 
+fn is_encrypted_sync_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("enc"))
+}
+
+fn is_picked_encrypted_sync_file(picked: &PickedOpenFile) -> bool {
+    match picked {
+        PickedOpenFile::Path(path) => is_encrypted_sync_path(path),
+        PickedOpenFile::Bytes { name, bytes } => {
+            papercraft_engine::looks_like_encrypted_sync_bytes(bytes)
+                || is_encrypted_sync_path(std::path::Path::new(name))
+        }
+    }
+}
+
 fn is_picked_pdf(picked: &PickedOpenFile) -> bool {
     match picked {
         PickedOpenFile::Path(path) => is_pdf_path(path),
@@ -2388,6 +2404,12 @@ impl PaperCraftApp {
     }
 
     pub(crate) fn load_picked_open_file(&mut self, picked: PickedOpenFile) -> bool {
+        if is_picked_encrypted_sync_file(&picked) {
+            let msg = papercraft_engine::FormatError::EncryptedSyncedFile.to_string();
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+            return false;
+        }
         if is_picked_package(&picked) {
             return self.import_package_from_picked(picked);
         }
@@ -4653,6 +4675,12 @@ impl PaperCraftApp {
         drop_pdf_target: PdfImportTarget,
         drop_pdf_placement: NewNotebookPlacement,
     ) {
+        if papercraft_engine::looks_like_encrypted_sync_bytes(&bytes) {
+            let msg = papercraft_engine::FormatError::EncryptedSyncedFile.to_string();
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+            return;
+        }
         if papercraft_doc::looks_like_pdf_bytes(&bytes) {
             if self.view.screen == AppScreen::Editor && self.session.is_read_only() {
                 self.session.last_export_status = Some(
@@ -4902,6 +4930,12 @@ impl PaperCraftApp {
         dropped_pdfs: &mut Vec<PickedOpenFile>,
     ) {
         let path = file.path();
+        if is_encrypted_sync_path(path) {
+            let msg = papercraft_engine::FormatError::EncryptedSyncedFile.to_string();
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+            return;
+        }
         let is_notebook = path
             .extension()
             .and_then(|e| e.to_str())
@@ -5033,7 +5067,8 @@ impl PaperCraftApp {
             #[cfg(target_arch = "wasm32")]
             {
                 let path = file.path();
-                let is_nb_or_pkg = is_package_path(path)
+                let is_nb_or_pkg = is_encrypted_sync_path(path)
+                    || is_package_path(path)
                     || path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                         e.eq_ignore_ascii_case("pcraft") || e.eq_ignore_ascii_case("ncraft")
                     });
@@ -7021,18 +7056,31 @@ impl PaperCraftApp {
             )
         {
             e2ee_modal::open_unlock_modal(self);
-            if self.session.active_encryption_mode().is_server_managed()
-                && let Some(acct) = self.session.active_account_session().cloned()
-            {
-                self.view.e2ee_unlock.busy = true;
-                let _ = sync_worker::dispatch_command(
-                    self,
-                    Some(ui.ctx()),
-                    sync_worker::SyncWorkerCommand::FetchE2eeBundle {
-                        session_generation: self.sync_worker.current_session_generation(),
-                        session: acct,
-                    },
-                );
+            if let Some(acct) = self.session.active_account_session().cloned() {
+                if self.session.active_encryption_mode().is_server_managed() {
+                    self.view.e2ee_unlock.busy = true;
+                    if !sync_worker::dispatch_command(
+                        self,
+                        Some(ui.ctx()),
+                        sync_worker::SyncWorkerCommand::FetchE2eeBundle {
+                            session_generation: self.sync_worker.current_session_generation(),
+                            session: acct,
+                        },
+                    ) {
+                        self.view.e2ee_unlock.busy = false;
+                    }
+                } else if self.session.active_e2ee_key_bundle().is_none() {
+                    // Pre-fetch the encrypted key bundle silently while the user types so
+                    // clicking Unlock works immediately without disabling the form.
+                    let _ = sync_worker::dispatch_command(
+                        self,
+                        Some(ui.ctx()),
+                        sync_worker::SyncWorkerCommand::FetchE2eeBundle {
+                            session_generation: self.sync_worker.current_session_generation(),
+                            session: acct,
+                        },
+                    );
+                }
             }
         }
         modal::show(self, ui);

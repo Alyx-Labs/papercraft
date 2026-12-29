@@ -430,6 +430,7 @@ fn draw_active_account_summary_card(
         crate::motion::lerp_color(t.surface_rim(), t.danger_border, danger_t),
     );
 
+    let mut open_encryption_info = false;
     crate::squircle::SquircleFrame::new()
         .fill(hero_fill)
         .stroke(hero_stroke)
@@ -440,7 +441,9 @@ fn draw_active_account_summary_card(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.multiply_opacity(identity_opacity);
 
-            draw_active_account_header(ui, summary, server_online, &primary, &subtitle, t);
+            if draw_active_account_header(ui, summary, server_online, &primary, &subtitle, t) {
+                open_encryption_info = true;
+            }
             ui.add_space(8.0);
             draw_active_account_summary_well(
                 ui,
@@ -469,6 +472,9 @@ fn draw_active_account_summary_card(
                 t,
             );
         });
+    if open_encryption_info {
+        crate::modal::open(app, crate::modal::ActiveModal::EncryptionInfo);
+    }
 }
 
 fn draw_active_account_header(
@@ -478,7 +484,8 @@ fn draw_active_account_header(
     primary: &str,
     subtitle: &str,
     t: &Tokens,
-) {
+) -> bool {
+    let mut open_encryption_info = false;
     let (acct_icon, icon_fg, icon_bg, icon_border) =
         account_avatar_icon_and_colors(summary.signed_in, server_online, t);
     ui.horizontal(|ui| {
@@ -502,19 +509,21 @@ fn draw_active_account_header(
                 );
                 ui.horizontal(|ui| {
                     draw_active_pill(ui, t);
-                    if summary.signed_in && summary.encryption_mode.is_end_to_end() {
-                        crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 15.0, t);
+                    if summary.signed_in
+                        && crate::e2ee_modal::draw_encryption_info_button(
+                            ui,
+                            summary.encryption_mode,
+                            t,
+                        )
+                        .clicked()
+                    {
+                        open_encryption_info = true;
                     }
                 });
             } else {
                 ui.horizontal(|ui| {
-                    let e2ee_reserve =
-                        if summary.signed_in && summary.encryption_mode.is_end_to_end() {
-                            22.0
-                        } else {
-                            0.0
-                        };
-                    let name_max_w = (ui.available_width() - 78.0 - e2ee_reserve).max(48.0);
+                    let encrypt_btn_reserve = if summary.signed_in { 36.0 } else { 0.0 };
+                    let name_max_w = (ui.available_width() - 78.0 - encrypt_btn_reserve).max(48.0);
                     ui.scope(|ui| {
                         ui.set_max_width(name_max_w);
                         ui.add(
@@ -524,8 +533,15 @@ fn draw_active_account_header(
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         draw_active_pill(ui, t);
-                        if summary.signed_in && summary.encryption_mode.is_end_to_end() {
-                            crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 15.0, t);
+                        if summary.signed_in
+                            && crate::e2ee_modal::draw_encryption_info_button(
+                                ui,
+                                summary.encryption_mode,
+                                t,
+                            )
+                            .clicked()
+                        {
+                            open_encryption_info = true;
                         }
                     });
                 });
@@ -535,6 +551,7 @@ fn draw_active_account_header(
             }
         });
     });
+    open_encryption_info
 }
 
 fn draw_active_account_summary_well(

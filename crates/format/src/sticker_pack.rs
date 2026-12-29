@@ -68,6 +68,9 @@ pub fn save_sticker_pack_bytes(pack: &StickerPack) -> Result<Vec<u8>, FormatErro
 
 /// Decodes and sanitizes a `.pcraftstickers` package without touching the current workspace.
 pub fn load_sticker_pack_bytes(bytes: &[u8]) -> Result<StickerPack, FormatError> {
+    if crate::looks_like_encrypted_sync_bytes(bytes) {
+        return Err(FormatError::EncryptedSyncedFile);
+    }
     if bytes.len() < HEADER_LEN || !looks_like_sticker_pack_bytes(bytes) {
         return Err(FormatError::InvalidFormat(
             "missing .pcraftstickers magic header".to_string(),

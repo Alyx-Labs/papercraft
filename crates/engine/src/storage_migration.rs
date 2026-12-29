@@ -13,7 +13,7 @@ use papercraft_sync::{
     AccountDirectoryManager, DestinationConflictPolicy, DestinationStatus, DiskSpaceProbeFn,
     FsNotebookRepository, GlobalSyncState, LocalNotebookRepository, MigrationOutcome,
     MigrationProgress, OwnerId, RepositoryArea, StorageError, StorageLocation,
-    can_safely_delete_managed_dir, execute_repository_migration, is_notebook_filename,
+    can_safely_delete_managed_dir, execute_repository_migration, is_any_notebook_filename,
     save_global_state,
 };
 use papercraft_sync_protocol::normalize_server_url;
@@ -687,7 +687,7 @@ impl Session {
         entries
             .into_iter()
             .filter(|e| {
-                !e.is_dir && !e.is_symlink && is_notebook_filename(&e.name) && e.stamp.len > 0
+                !e.is_dir && !e.is_symlink && is_any_notebook_filename(&e.name) && e.stamp.len > 0
             })
             .take(crate::MAX_NOTEBOOKS)
             .count()

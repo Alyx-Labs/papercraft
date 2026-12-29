@@ -965,9 +965,12 @@ mod tests {
         let mutated: String = chars.into_iter().collect();
         assert!(RecoveryKey::parse(&mutated).is_err());
 
-        // Wrong length or invalid symbol.
+        // Wrong length or invalid symbol (always mutates index 0 to invalid Base32 char '0').
         assert!(RecoveryKey::parse("ABCD").is_err());
-        assert!(RecoveryKey::parse(&formatted.replace('A', "0")).is_err());
+        let mut invalid_sym: Vec<char> = formatted.chars().collect();
+        invalid_sym[0] = '0';
+        let invalid_sym: String = invalid_sym.into_iter().collect();
+        assert!(RecoveryKey::parse(&invalid_sym).is_err());
     }
 
     #[test]

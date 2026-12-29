@@ -47,6 +47,7 @@ pub enum ActiveModal {
     EncryptionModeChoice,
     E2eeRecoveryKey,
     E2eeUnlock,
+    EncryptionInfo,
 }
 
 struct DialogSpec {
@@ -94,6 +95,7 @@ impl ActiveModal {
             Self::E2eeRecoveryKey => 30,
             Self::E2eeUnlock => 31,
             Self::EncryptionModeChoice => 32,
+            Self::EncryptionInfo => 33,
         }
     }
 
@@ -316,6 +318,13 @@ impl ActiveModal {
                 width: 460.0,
                 min_body_height: 0.0,
             },
+            Self::EncryptionInfo => DialogSpec {
+                icon: Icon::ShieldKey,
+                title: "Encryption & Privacy",
+                subtitle: "How this account's notebooks are protected and recovered.",
+                width: 480.0,
+                min_body_height: 0.0,
+            },
         }
     }
 }
@@ -482,7 +491,8 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::StorageFolderConflict
         | ActiveModal::EncryptionModeChoice
         | ActiveModal::E2eeRecoveryKey
-        | ActiveModal::E2eeUnlock => {}
+        | ActiveModal::E2eeUnlock
+        | ActiveModal::EncryptionInfo => {}
         ActiveModal::InfinitePresetEditor => {
             crate::infinite_preset_modal::ensure_initialized_from_session(app);
         }
@@ -1006,6 +1016,14 @@ fn show_inner_with_motion(
             crate::e2ee_modal::render_unlock_body,
             crate::e2ee_modal::render_unlock_footer,
         ),
+        ActiveModal::EncryptionInfo => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::e2ee_modal::render_encryption_info_body,
+            crate::e2ee_modal::render_encryption_info_footer,
+        ),
     }
 }
 
@@ -1135,7 +1153,8 @@ pub(crate) fn allow_backdrop_dismiss(app: &PaperCraftApp, active: ActiveModal) -
         | ActiveModal::InfinitePresetEditor
         | ActiveModal::SaveSticker
         | ActiveModal::AboutLicenses
-        | ActiveModal::CustomizeToolbar => true,
+        | ActiveModal::CustomizeToolbar
+        | ActiveModal::EncryptionInfo => true,
     }
 }
 
@@ -1332,11 +1351,11 @@ fn show_dialog(
     } else {
         modal_area.anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
     };
+    let default_h = (cached_chrome_h + spec.min_body_height.max(160.0))
+        .min((viewport.height() - outer_v_pad).max(100.0))
+        .floor_ui();
     let modal_resp = modal_area
-        .default_size(egui::vec2(
-            dialog_width,
-            (viewport.height() - outer_v_pad).max(100.0).floor_ui(),
-        ))
+        .default_size(egui::vec2(dialog_width, default_h))
         .constrain_to(viewport)
         .fade_in(false)
         .interactable(motion.interactive)
@@ -1584,19 +1603,25 @@ fn show_adaptive_body(
     } else {
         0.0
     };
-    // Lock body height to the tallest tab/step/content seen while this modal stays open
-    // so navigating between sections never causes the dialog to grow and shrink repeatedly.
+    // Lock body height to the tallest tab/step/content seen while stepped/tabbed dialogs
+    // (`min_body_height > 0`) stay open so navigating sections never resizes the dialog.
+    // Adaptive compact dialogs (`min_body_height == 0`) shrink cleanly when transient notices
+    // or errors clear so they never leave a tall blank void above the footer.
+    let lock_peak_height = clean_base_min > 0.0;
     let peak_h_id = ui.make_persistent_id((
         "papercraft_modal_peak_h",
         tag,
         app.view.modal_open_seq,
         w_bucket,
     ));
-    let cached_peak_h = ui
-        .ctx()
-        .data(|d| d.get_temp::<f32>(peak_h_id))
-        .filter(|h| h.is_finite() && *h > 0.0)
-        .unwrap_or(0.0);
+    let cached_peak_h = if lock_peak_height {
+        ui.ctx()
+            .data(|d| d.get_temp::<f32>(peak_h_id))
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let base_min = clean_base_min
         .max(cached_peak_h)
         .min(max_body_height)
@@ -1636,7 +1661,7 @@ fn show_adaptive_body(
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .min_scrolled_height(effective_min_h)
                         .max_height(max_body_height)
-                        .auto_shrink([false, effective_min_h <= 0.0]);
+                        .auto_shrink([false, true]);
                     if let Some(y) = pending_y {
                         area = area.vertical_scroll_offset(y).animated(false);
                     }
@@ -1713,13 +1738,15 @@ fn show_adaptive_body(
     } else {
         0.0
     };
-    let next_peak_h = cached_peak_h
-        .max(base_min)
-        .max(clean_measured_h)
-        .min(max_body_height)
-        .round_ui();
-    if next_peak_h > cached_peak_h + 0.5 {
-        ui.ctx().data_mut(|d| d.insert_temp(peak_h_id, next_peak_h));
+    if lock_peak_height {
+        let next_peak_h = cached_peak_h
+            .max(base_min)
+            .max(clean_measured_h)
+            .min(max_body_height)
+            .round_ui();
+        if next_peak_h > cached_peak_h + 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(peak_h_id, next_peak_h));
+        }
     }
     ui.ctx()
         .data_mut(|d| d.insert_temp(height_cache_id, clean_measured_h));

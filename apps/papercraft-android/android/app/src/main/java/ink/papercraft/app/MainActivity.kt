@@ -288,9 +288,21 @@ class MainActivity : GameActivity() {
         }
     }
 
-    private class UnsupportedExternalFileException(displayName: String) : IllegalArgumentException(
-        "Unsupported file \"$displayName\". PaperCraft opens .pcraft, .pcraftpkg, and .pdf files.",
-    )
+    private class UnsupportedExternalFileException(message: String) : IllegalArgumentException(
+        message,
+    ) {
+        companion object {
+            fun unsupported(displayName: String): UnsupportedExternalFileException =
+                UnsupportedExternalFileException(
+                    "Unsupported file \"$displayName\". PaperCraft opens .pcraft, .pcraftpkg, and .pdf files.",
+                )
+
+            fun encryptedSynced(): UnsupportedExternalFileException =
+                UnsupportedExternalFileException(
+                    "This file is encrypted for a synced PaperCraft account and cannot be opened or imported directly. Open that account in PaperCraft and use Export (.pcraft, PDF, images, or a full .pcraftpkg backup).",
+                )
+        }
+    }
 
     @Volatile
     private var rustBridgeReady: Boolean = false
@@ -2077,6 +2089,21 @@ class MainActivity : GameActivity() {
             m3 == 'K'.code
     }
 
+    private fun isEncryptedSyncMagicHeader(head: ByteArray, len: Int): Boolean {
+        if (len < 4) return false
+        return (head[0].toInt() and 0xFF) == 'P'.code &&
+            (head[1].toInt() and 0xFF) == 'C'.code &&
+            (head[2].toInt() and 0xFF) == 'E'.code &&
+            (head[3].toInt() and 0xFF) == '1'.code
+    }
+
+    private fun isEncryptedSyncDisplayName(displayName: String): Boolean {
+        val lower = displayName.trim().lowercase(java.util.Locale.ROOT)
+        return lower.endsWith(".pcraft.enc") ||
+            lower.endsWith(".ncraft.enc") ||
+            lower.endsWith(".json.enc")
+    }
+
     private fun isPackageDisplayName(displayName: String): Boolean {
         val lower = displayName.trim().lowercase(java.util.Locale.ROOT)
         return lower.endsWith(".pcraftpkg") || lower.endsWith(".ncraftpkg")
@@ -2169,16 +2196,26 @@ class MainActivity : GameActivity() {
                             throw IOException("File exceeds $limitMiB MiB limit")
                         }
                         if (!headerChecked && headLen >= headBuf.size) {
+                            if (isEncryptedSyncMagicHeader(headBuf, headLen) ||
+                                isEncryptedSyncDisplayName(displayName)
+                            ) {
+                                throw UnsupportedExternalFileException.encryptedSynced()
+                            }
                             if (!looksLikeSupportedExternalHeader(headBuf, headLen)) {
-                                throw UnsupportedExternalFileException(displayName)
+                                throw UnsupportedExternalFileException.unsupported(displayName)
                             }
                             headerChecked = true
                         }
                         out.write(buf, 0, n)
                     }
                     if (!headerChecked) {
+                        if (isEncryptedSyncMagicHeader(headBuf, headLen) ||
+                            isEncryptedSyncDisplayName(displayName)
+                        ) {
+                            throw UnsupportedExternalFileException.encryptedSynced()
+                        }
                         if (!looksLikeSupportedExternalHeader(headBuf, headLen)) {
-                            throw UnsupportedExternalFileException(displayName)
+                            throw UnsupportedExternalFileException.unsupported(displayName)
                         }
                     }
                     if (total <= 0L) {

@@ -690,6 +690,7 @@ struct PathSliderRenderArgs<'a> {
     display_val: f32,
     is_dragging: bool,
     hovered: bool,
+    immediate_target: bool,
 }
 
 fn paint_path_size_slider(
@@ -705,13 +706,20 @@ fn paint_path_size_slider(
         crate::motion::reset_eased_value(ui.ctx(), frac_id, target_frac);
         target_frac
     } else {
-        crate::motion::eased_value_with_easing(
+        let eased = crate::motion::eased_value_with_easing(
             ui.ctx(),
             frac_id,
             target_frac,
             crate::motion::BUTTON_DURATION_S,
             crate::motion::ease_standard,
-        )
+        );
+        if args.immediate_target && (eased - target_frac).abs() > f32::EPSILON {
+            let predicted_half_frame = ui.ctx().input(|i| i.predicted_dt.max(0.0) * 0.5);
+            let advance = (predicted_half_frame / crate::motion::MICRO_DURATION_S).clamp(0.0, 1.0);
+            crate::motion::lerp_f32(eased, target_frac, advance)
+        } else {
+            eased
+        }
     }
     .clamp(0.0, 1.0);
     let hover_t = crate::motion::hover_factor(
@@ -750,6 +758,7 @@ fn draw_path_size_slider(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
     spec: &PathSizeSpec,
+    immediate_target: bool,
     t: &Tokens,
 ) -> Option<(f32, bool, bool)> {
     let (rect, resp) = ui.allocate_exact_size(
@@ -794,6 +803,7 @@ fn draw_path_size_slider(
             display_val,
             is_dragging,
             hovered: resp.hovered(),
+            immediate_target: immediate_target || emission.is_some(),
         },
         t,
     );
@@ -866,12 +876,13 @@ fn push_path_size_controls<'a>(
 
     let apply = on_apply;
     let live = live_current;
-    let _ = live_changed;
+    let changed = live_changed;
     flow.push_cohesive(PATH_SIZE_SLIDER_WIDTH, move |app, ui, t| {
         let mut live_spec = spec;
         live_spec.current = live.get();
+        let immediate_target = changed.replace(false);
         if let Some((next_size, record_history, persist_size)) =
-            draw_path_size_slider(ui, id_salt, &live_spec, t)
+            draw_path_size_slider(ui, id_salt, &live_spec, immediate_target, t)
         {
             live.set(next_size);
             apply(app, next_size, record_history, persist_size);

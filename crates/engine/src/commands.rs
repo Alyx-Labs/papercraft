@@ -6432,7 +6432,10 @@ fn cmd_notebook_load(
 }
 
 fn decode_notebook_bytes(id: &str, raw: &[u8]) -> Result<papercraft_doc::Document, EngineError> {
-    load_document_bytes(raw).map_err(|err| invalid(id, format!("invalid .pcraft notebook: {err}")))
+    load_document_bytes(raw).map_err(|err| match err {
+        papercraft_format::FormatError::EncryptedSyncedFile => invalid(id, err.to_string()),
+        other => invalid(id, format!("invalid .pcraft notebook: {other}")),
+    })
 }
 
 fn insert_loaded_document(

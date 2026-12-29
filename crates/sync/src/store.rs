@@ -649,7 +649,20 @@ pub fn load_manifest_checked_from_repo(
     let raw_bytes =
         match repo.read_bytes(crate::repository::RepositoryArea::Root, SYNC_MANIFEST_FILE) {
             Ok(bytes) => bytes,
-            Err(crate::repository::StorageError::NotFound(_)) => return StoreLoadOutcome::Missing,
+            Err(crate::repository::StorageError::NotFound(_)) => {
+                if !repo.is_encrypted()
+                    && let Ok(enc_bytes) = repo.read_bytes(
+                        crate::repository::RepositoryArea::Root,
+                        crate::repository::SYNC_MANIFEST_ENC_FILENAME,
+                    )
+                    && let Ok(hdr) = crate::crypto::inspect_pce1_header(&enc_bytes)
+                {
+                    return StoreLoadOutcome::Encrypted {
+                        account_tag: papercraft_sync_protocol::bytes_to_hex(&hdr.account_tag),
+                    };
+                }
+                return StoreLoadOutcome::Missing;
+            }
             Err(err) => {
                 log::warn!(
                     "Failed reading sync manifest from `{}`: {err}",
@@ -716,9 +729,10 @@ fn count_active_notebook_files(dir: &Path) -> usize {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file()
-            && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                e.eq_ignore_ascii_case("pcraft") || e.eq_ignore_ascii_case("ncraft")
-            })
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(crate::repository::is_any_notebook_filename)
         {
             count = count.saturating_add(1);
         }

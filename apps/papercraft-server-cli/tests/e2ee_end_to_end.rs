@@ -74,10 +74,14 @@ fn scan_dir_no_plaintext(dir: &Path, forbidden: &[&[u8]], require_pce1_notebooks
                 path.display()
             );
         }
-        if require_pce1_notebooks && name.ends_with(".pcraft") {
+        if require_pce1_notebooks
+            && (name.ends_with(".pcraft")
+                || name.ends_with(".pcraft.enc")
+                || name.ends_with(".json.enc"))
+        {
             assert!(
                 is_pce1_envelope(&bytes),
-                "expected PCE1 notebook at {}",
+                "expected PCE1 encrypted file at {}",
                 path.display()
             );
             assert!(!bytes.starts_with(b"PCFT"));

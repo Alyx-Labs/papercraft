@@ -46,7 +46,8 @@ pub use papercraft_compose::{
     text_has_mixed_math_delimiters, try_cached_system_font_families, with_pdf_renderer,
 };
 pub use papercraft_format::{
-    WorkspacePackage, looks_like_package_bytes, looks_like_sticker_pack_bytes,
+    FormatError, WorkspacePackage, looks_like_encrypted_sync_bytes, looks_like_package_bytes,
+    looks_like_sticker_pack_bytes,
 };
 pub use papercraft_sync::{
     AccountDek, AccountKeyContext, ArtifactKind, CryptoError, DiskSpaceProbeFn,

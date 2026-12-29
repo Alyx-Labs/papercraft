@@ -31,7 +31,15 @@ pub use sticker_pack::{
 
 pub const FORMAT_MAGIC: &str = "papercraft";
 const LEGACY_FORMAT_MAGIC: &str = "notecraft";
+/// Magic header identifying a `PCE1` encrypted synced account file.
+pub const ENCRYPTED_SYNC_MAGIC: &[u8; 4] = b"PCE1";
 pub const SCHEMA_VERSION: u32 = 1;
+
+/// Returns `true` when `bytes` start with the `PCE1` encrypted synced account envelope header.
+#[must_use]
+pub fn looks_like_encrypted_sync_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= ENCRYPTED_SYNC_MAGIC.len() && &bytes[..4] == ENCRYPTED_SYNC_MAGIC
+}
 
 #[derive(Debug, Error)]
 pub enum FormatError {
@@ -39,6 +47,10 @@ pub enum FormatError {
     Json(#[from] serde_json::Error),
     #[error("unrecognized document format `{0}`")]
     InvalidFormat(String),
+    #[error(
+        "This file is encrypted for a synced PaperCraft account and cannot be opened or imported directly. Open that account in PaperCraft and use Export (.pcraft, PDF, images, or a .pcraftpkg backup)."
+    )]
+    EncryptedSyncedFile,
     #[error("unsupported .pcraft schema version {0}")]
     UnsupportedVersion(u32),
     #[error("compression failed: {0}")]
@@ -98,6 +110,9 @@ pub fn save_document_bytes_fast(doc: &Document) -> Result<Vec<u8>, FormatError> 
 /// Loads a `.pcraft` (or legacy `.ncraft`) document from compressed binary v2 bytes
 /// or legacy UTF-8 v1 JSON bytes.
 pub fn load_document_bytes(bytes: &[u8]) -> Result<Document, FormatError> {
+    if looks_like_encrypted_sync_bytes(bytes) {
+        return Err(FormatError::EncryptedSyncedFile);
+    }
     if bytes.starts_with(BINARY_MAGIC) || bytes.starts_with(LEGACY_BINARY_MAGIC) {
         return binary::decode_binary_v2(bytes);
     }

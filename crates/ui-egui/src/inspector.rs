@@ -2510,6 +2510,7 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         ),
     };
 
+    let mut open_info = false;
     let mut open_unlock = false;
     let mut open_enable = false;
     let mut open_upgrade_to_e2ee = false;
@@ -2528,10 +2529,10 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         ui.horizontal(|ui| {
             ui.label(RichText::new("Status").size(12.5).color(t.text_muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if is_e2ee_mode
-                    && e2ee != papercraft_engine::AccountE2eeStatus::NotApplicableLocal
-                {
-                    crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 15.0, t);
+                if e2ee != papercraft_engine::AccountE2eeStatus::NotApplicableLocal {
+                    if crate::e2ee_modal::draw_encryption_info_button(ui, mode, t).clicked() {
+                        open_info = true;
+                    }
                     ui.add_space(4.0);
                 }
                 crate::squircle::SquircleFrame::new()
@@ -2629,7 +2630,9 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         }
     });
 
-    if open_unlock {
+    if open_info {
+        crate::modal::open(app, crate::modal::ActiveModal::EncryptionInfo);
+    } else if open_unlock {
         crate::e2ee_modal::open_unlock_modal(app);
     } else if open_enable {
         crate::e2ee_modal::open_encryption_mode_choice_modal(

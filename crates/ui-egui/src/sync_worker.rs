@@ -1650,7 +1650,7 @@ fn handle_remote_changes_available(
     ctx.request_repaint();
 }
 
-fn apply_e2ee_bundle_fetched(
+pub(crate) fn apply_e2ee_bundle_fetched(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     user_id: String,
@@ -1689,8 +1689,21 @@ fn apply_e2ee_bundle_fetched(
     if !app.view.e2ee_unlock.busy {
         return;
     }
+    let has_user_credentials = match app.view.e2ee_unlock.mode {
+        crate::e2ee_modal::E2eeUnlockMode::Password => !app.view.e2ee_unlock.password.is_empty(),
+        crate::e2ee_modal::E2eeUnlockMode::RecoveryKey => {
+            !app.view.e2ee_unlock.recovery_key_input.trim().is_empty()
+        }
+    };
     if let Some(b) = bundle {
-        crate::e2ee_modal::try_unlock_with_bundle(app, ctx, &user_id, &b);
+        if has_user_credentials {
+            crate::e2ee_modal::try_unlock_with_bundle(app, ctx, &user_id, &b);
+        } else {
+            // Bundle arrived from an automatic fetch before the user entered credentials:
+            // re-enable the form cleanly without displaying a premature error.
+            app.view.e2ee_unlock.busy = false;
+            app.view.e2ee_unlock.error = None;
+        }
     } else {
         app.view.e2ee_unlock.busy = false;
         app.view.e2ee_unlock.error = Some(match e2ee_state {

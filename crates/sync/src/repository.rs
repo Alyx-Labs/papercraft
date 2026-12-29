@@ -14,6 +14,10 @@ use crate::store::{
 use crate::types::{GLOBAL_SYNC_FILE, SYNC_MANIFEST_FILE, StorageLocation};
 
 pub const STUDIO_PREFS_FILENAME: &str = "studio_prefs.json";
+pub const ENCRYPTED_FILE_SUFFIX: &str = ".enc";
+pub const STUDIO_PREFS_ENC_FILENAME: &str = "studio_prefs.json.enc";
+pub const SYNC_MANIFEST_ENC_FILENAME: &str = "sync_manifest.json.enc";
+pub const ENCRYPTED_README_FILENAME: &str = "README_ENCRYPTED.txt";
 pub const LIBRARY_MARKER_FILENAME: &str = ".library_initialized";
 pub const TRASH_AREA_DIR: &str = "trash";
 const MAX_SCAN_ENTRIES: usize = 8192;
@@ -155,6 +159,22 @@ pub fn validate_repo_filename(name: &str) -> Result<&str, StorageError> {
     Ok(trimmed)
 }
 
+/// Strips a trailing `.enc` suffix (case-insensitive), returning the underlying filename.
+#[must_use]
+pub fn strip_encrypted_suffix(name: &str) -> Option<&str> {
+    if name.len() <= ENCRYPTED_FILE_SUFFIX.len() {
+        return None;
+    }
+    let split_at = name.len() - ENCRYPTED_FILE_SUFFIX.len();
+    if name.is_char_boundary(split_at)
+        && name[split_at..].eq_ignore_ascii_case(ENCRYPTED_FILE_SUFFIX)
+    {
+        Some(&name[..split_at])
+    } else {
+        None
+    }
+}
+
 /// Returns `true` when `name` has a PaperCraft notebook extension (`.pcraft` or legacy `.ncraft`).
 #[must_use]
 pub fn is_notebook_filename(name: &str) -> bool {
@@ -163,6 +183,36 @@ pub fn is_notebook_filename(name: &str) -> bool {
         return false;
     }
     lower.ends_with(".pcraft") || lower.ends_with(".ncraft")
+}
+
+/// Returns `true` when `name` is an encrypted synced PaperCraft notebook (`*.pcraft.enc` / `*.ncraft.enc`).
+#[must_use]
+pub fn is_encrypted_notebook_filename(name: &str) -> bool {
+    if is_temp_or_hidden_filename(name) {
+        return false;
+    }
+    strip_encrypted_suffix(name).is_some_and(is_notebook_filename)
+}
+
+/// Returns `true` for either plaintext (`.pcraft`/`.ncraft`) or encrypted (`.pcraft.enc`/`.ncraft.enc`)
+/// PaperCraft notebook filenames.
+#[must_use]
+pub fn is_any_notebook_filename(name: &str) -> bool {
+    is_notebook_filename(name) || is_encrypted_notebook_filename(name)
+}
+
+/// Returns `true` for either plaintext `studio_prefs.json` or encrypted `studio_prefs.json.enc`.
+#[must_use]
+pub fn is_prefs_filename(name: &str) -> bool {
+    name.eq_ignore_ascii_case(STUDIO_PREFS_FILENAME)
+        || name.eq_ignore_ascii_case(STUDIO_PREFS_ENC_FILENAME)
+}
+
+/// Returns `true` for either plaintext `sync_manifest.json` or encrypted `sync_manifest.json.enc`.
+#[must_use]
+pub fn is_manifest_filename(name: &str) -> bool {
+    name.eq_ignore_ascii_case(SYNC_MANIFEST_FILE)
+        || name.eq_ignore_ascii_case(SYNC_MANIFEST_ENC_FILENAME)
 }
 
 /// Returns `true` for temporary, staging, backup-swap, or hidden files that must not be treated
@@ -177,6 +227,8 @@ pub fn is_temp_or_hidden_filename(name: &str) -> bool {
         || lower.ends_with(".part")
         || lower.ends_with(".crdownload")
         || lower.ends_with(".pcraft.bak")
+        || lower.ends_with(".pcraft.enc.bak")
+        || lower.ends_with(".json.enc.bak")
         || lower.ends_with(crate::encrypted_repository::E2EE_MIGRATION_BACKUP_SUFFIX)
         || lower.starts_with(".pcraft_tmp_")
 }
@@ -218,12 +270,13 @@ pub fn is_workspace_owned_file(area: RepositoryArea, name: &str) -> bool {
     }
     match area {
         RepositoryArea::Root => {
-            is_notebook_filename(name)
-                || name.eq_ignore_ascii_case(STUDIO_PREFS_FILENAME)
-                || name.eq_ignore_ascii_case(SYNC_MANIFEST_FILE)
+            is_any_notebook_filename(name)
+                || is_prefs_filename(name)
+                || is_manifest_filename(name)
                 || name == LIBRARY_MARKER_FILENAME
+                || name.eq_ignore_ascii_case(ENCRYPTED_README_FILENAME)
         }
-        RepositoryArea::Trash => is_notebook_filename(name),
+        RepositoryArea::Trash => is_any_notebook_filename(name),
     }
 }
 

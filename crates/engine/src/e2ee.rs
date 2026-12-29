@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use papercraft_sync::{
     AccountDek, AccountDirectoryManager, AccountKeyContext, EncryptedNotebookRepository,
-    LocalNotebookRepository, OwnerId, RepositoryArea, SecureKeyStore, StorageError,
-    StorageLocation, StoreLoadOutcome, SyncManifest, account_keystore_id,
-    encrypt_repository_in_place, is_notebook_filename, is_pce1_envelope,
-    load_manifest_checked_from_repo,
+    LocalNotebookRepository, OwnerId, RepositoryArea, STUDIO_PREFS_ENC_FILENAME, SecureKeyStore,
+    StorageError, StorageLocation, StoreLoadOutcome, SyncManifest, account_keystore_id,
+    encrypt_repository_in_place, ensure_encrypted_readme, is_any_notebook_filename,
+    is_pce1_envelope, load_manifest_checked_from_repo,
 };
 use papercraft_sync_protocol::{AccountEncryptionMode, E2eeAccountState, E2eeKeyBundle};
 
@@ -80,7 +80,8 @@ impl PreparedE2eeUpgrade {
     }
 }
 
-/// Inspects whether `raw_repo` already contains any `PCE1` encrypted manifest or `.pcraft` file.
+/// Inspects whether `raw_repo` already contains any `PCE1` encrypted manifest, prefs, or notebook file
+/// (in either canonical `.enc` names or legacy pre-`.enc` names).
 pub(crate) fn repo_has_encrypted_data(raw_repo: &dyn LocalNotebookRepository) -> bool {
     if matches!(
         load_manifest_checked_from_repo(raw_repo),
@@ -88,17 +89,24 @@ pub(crate) fn repo_has_encrypted_data(raw_repo: &dyn LocalNotebookRepository) ->
     ) {
         return true;
     }
-    let Ok(entries) = raw_repo.list_entries(RepositoryArea::Root) else {
-        return false;
-    };
-    for entry in entries.into_iter().take(64) {
-        if entry.is_dir || entry.is_symlink || !is_notebook_filename(&entry.name) {
+    if let Ok(bytes) = raw_repo.read_bytes(RepositoryArea::Root, STUDIO_PREFS_ENC_FILENAME)
+        && is_pce1_envelope(&bytes)
+    {
+        return true;
+    }
+    for area in [RepositoryArea::Root, RepositoryArea::Trash] {
+        let Ok(entries) = raw_repo.list_entries(area) else {
             continue;
-        }
-        if let Ok(bytes) = raw_repo.read_bytes(RepositoryArea::Root, &entry.name)
-            && is_pce1_envelope(&bytes)
-        {
-            return true;
+        };
+        for entry in entries.into_iter().take(64) {
+            if entry.is_dir || entry.is_symlink || !is_any_notebook_filename(&entry.name) {
+                continue;
+            }
+            if let Ok(bytes) = raw_repo.read_bytes(area, &entry.name)
+                && is_pce1_envelope(&bytes)
+            {
+                return true;
+            }
         }
     }
     false
@@ -468,6 +476,7 @@ impl Session {
             self.sync.global.remember_server_account(acct);
             self.sync_persist_global_state();
         }
+        let _ = ensure_encrypted_readme(completed.encrypted_repo.as_ref());
         self.library.repo = Some(completed.encrypted_repo);
         self.library.write_frozen = false;
         self.sync_reconcile_slots();
@@ -532,6 +541,7 @@ impl Session {
             self.sync.global.remember_server_account(acct);
             self.sync_persist_global_state();
         }
+        let _ = ensure_encrypted_readme(completed.encrypted_repo.as_ref());
         self.library.repo = Some(completed.encrypted_repo);
         self.library.write_frozen = false;
         self.sync_reconcile_slots();

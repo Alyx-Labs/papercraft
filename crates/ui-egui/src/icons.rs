@@ -1612,6 +1612,7 @@ pub fn icon_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
+            icon_tint_override: None,
             lucide_stroke: LucideStroke::Regular,
         },
         &style,
@@ -1642,6 +1643,33 @@ pub fn sized_icon_button(
         None,
         selected,
         enabled,
+        &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, false),
+        t,
+    )
+}
+
+/// Tactile icon-only square button with standard surface chrome and an explicit icon tint.
+pub fn sized_tinted_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    spec: SquareButtonSpec,
+    tint: Color32,
+    enabled: bool,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        None,
+        ButtonInteractState {
+            selected: false,
+            icon_active: false,
+            enabled,
+            opts: RejectClickOptions::default(),
+            dynamic_color: None,
+            icon_tint_override: Some(tint),
+            lucide_stroke: LucideStroke::Regular,
+        },
         &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, false),
         t,
     )
@@ -1711,6 +1739,7 @@ pub fn sized_borderless_icon_button_with_state(
             enabled: state.enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: state.dynamic_color,
+            icon_tint_override: None,
             lucide_stroke: LucideStroke::Regular,
         },
         &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, true),
@@ -1778,6 +1807,7 @@ pub fn compact_icon_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
+            icon_tint_override: None,
             lucide_stroke: LucideStroke::Regular,
         },
         &ButtonStyle::compact(),
@@ -1807,6 +1837,7 @@ pub fn accent_rect_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
+            icon_tint_override: None,
             lucide_stroke: LucideStroke::Strong,
         },
         &ButtonStyle::accent_rect(),
@@ -1879,6 +1910,7 @@ pub(crate) fn toolbar_thin_icon_button(
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
+            icon_tint_override: None,
             lucide_stroke: LucideStroke::Thin,
         },
         &ButtonStyle::toolbar(),
@@ -1915,6 +1947,7 @@ struct ButtonInteractState {
     enabled: bool,
     opts: RejectClickOptions,
     dynamic_color: Option<Color32>,
+    icon_tint_override: Option<Color32>,
     lucide_stroke: LucideStroke,
 }
 
@@ -1937,6 +1970,7 @@ fn draw_styled_icon_button(
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
+            icon_tint_override: None,
             lucide_stroke: LucideStroke::Regular,
         },
         style,
@@ -2320,11 +2354,20 @@ fn draw_styled_icon_button_with_opts(
             }
             None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
         };
+        let icon_fg = if let Some(override_tint) = state.icon_tint_override {
+            if enabled {
+                override_tint
+            } else {
+                override_tint.gamma_multiply(0.55)
+            }
+        } else {
+            colors.icon_foreground
+        };
         paint_icon_styled_ex(
             painter,
             icon_rect,
             icon,
-            colors.icon_foreground,
+            icon_fg,
             state.icon_active,
             state.dynamic_color,
             state.lucide_stroke,

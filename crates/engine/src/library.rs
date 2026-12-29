@@ -774,7 +774,9 @@ fn has_existing_library_data(dir: &Path) -> bool {
         papercraft_sync::ACCOUNTS_DIR,
         LIBRARY_MARKER_FILE,
         STUDIO_PREFS_FILE,
+        papercraft_sync::STUDIO_PREFS_ENC_FILENAME,
         papercraft_sync::SYNC_MANIFEST_FILE,
+        papercraft_sync::SYNC_MANIFEST_ENC_FILENAME,
     ] {
         if dir.join(marker).exists() {
             return true;
@@ -1000,11 +1002,9 @@ pub(crate) fn seed_starter_library_prefs(prefs: &mut UserStudioConfig) {
 fn is_notebook_file(path: &Path) -> bool {
     path.is_file()
         && path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("pcraft") || ext.eq_ignore_ascii_case("ncraft")
-            })
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(papercraft_sync::is_any_notebook_filename)
 }
 
 /// Counts non-empty `.pcraft` / `.ncraft` files in `dir` without creating folders or parsing file contents.

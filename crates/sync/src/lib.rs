@@ -40,8 +40,9 @@ pub use e2ee_sync::{
     EncryptedPushMeta, decrypt_pull_response, decrypt_push_response, encrypt_push_request,
 };
 pub use encrypted_repository::{
-    E2EE_MIGRATION_BACKUP_SUFFIX, EncryptedNotebookRepository, InPlaceEncryptOutcome,
-    encrypt_repository_in_place, encrypt_unencrypted_legacy_files_in_place,
+    E2EE_MIGRATION_BACKUP_SUFFIX, ENCRYPTED_README_CONTENT, EncryptedNotebookRepository,
+    InPlaceEncryptOutcome, encrypt_repository_in_place, encrypt_unencrypted_legacy_files_in_place,
+    ensure_encrypted_readme, physical_encrypted_name,
 };
 pub use engine::{
     SyncCycleDriver, outcome_from_full_pull, run_e2ee_sync_cycle_with_recovery_and_info,
@@ -61,11 +62,14 @@ pub use papercraft_sync_protocol::{
     MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION, ServerCompatibilityStatus,
 };
 pub use repository::{
-    DiskSpaceProbeFn, FileDiskStamp, FsNotebookRepository, LIBRARY_MARKER_FILENAME,
-    LocalNotebookRepository, RepositoryArea, RepositoryFileEntry, ResolvedBookmarkAccess,
-    STUDIO_PREFS_FILENAME, SecurityScopedFolderAdapter, StorageError, TRASH_AREA_DIR,
-    is_atomic_temp_filename, is_notebook_filename, is_secret_or_lock_filename,
-    is_temp_or_hidden_filename, is_workspace_owned_file, validate_repo_filename,
+    DiskSpaceProbeFn, ENCRYPTED_FILE_SUFFIX, ENCRYPTED_README_FILENAME, FileDiskStamp,
+    FsNotebookRepository, LIBRARY_MARKER_FILENAME, LocalNotebookRepository, RepositoryArea,
+    RepositoryFileEntry, ResolvedBookmarkAccess, STUDIO_PREFS_ENC_FILENAME, STUDIO_PREFS_FILENAME,
+    SYNC_MANIFEST_ENC_FILENAME, SecurityScopedFolderAdapter, StorageError, TRASH_AREA_DIR,
+    is_any_notebook_filename, is_atomic_temp_filename, is_encrypted_notebook_filename,
+    is_manifest_filename, is_notebook_filename, is_prefs_filename, is_secret_or_lock_filename,
+    is_temp_or_hidden_filename, is_workspace_owned_file, strip_encrypted_suffix,
+    validate_repo_filename,
 };
 pub use store::{
     StoreLoadOutcome, WORKSPACE_LOCK_FILE, WorkspaceLockOutcome, account_library_dir,

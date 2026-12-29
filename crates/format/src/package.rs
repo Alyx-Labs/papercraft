@@ -166,6 +166,9 @@ pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError
 
 /// Decodes and validates a `.pcraftpkg` (or legacy `.ncraftpkg`) v1 workspace archive.
 pub fn load_package_bytes(bytes: &[u8]) -> Result<WorkspacePackage, FormatError> {
+    if crate::looks_like_encrypted_sync_bytes(bytes) {
+        return Err(FormatError::EncryptedSyncedFile);
+    }
     if bytes.len() < PACKAGE_HEADER_LEN {
         return Err(FormatError::BinaryCorrupt(
             "package file truncated before header".to_string(),

@@ -69,10 +69,11 @@ fn assert_dir_has_zero_plaintext(dir: &Path, forbidden: &[&[u8]]) {
                 path.display()
             );
         }
-        if name.ends_with(".pcraft") {
+        if name.ends_with(".pcraft") || name.ends_with(".pcraft.enc") || name.ends_with(".json.enc")
+        {
             assert!(
                 is_pce1_envelope(&bytes),
-                "notebook file is not PCE1-encrypted: {}",
+                "encrypted file is not PCE1-encrypted: {}",
                 path.display()
             );
             assert!(
@@ -459,8 +460,15 @@ fn password_rewrap_and_mock_saf_encrypt_without_reencrypting_notebooks() {
         .write_bytes_atomic(RepositoryArea::Root, "studio_prefs.json", &prefs_bytes)
         .unwrap();
     let snap = saf.snapshot_all();
+    assert!(
+        !snap.contains_key(&(RepositoryArea::Root, "studio_prefs.json".to_string())),
+        "encrypted SAF write must not leave plaintext-named studio_prefs.json"
+    );
     let raw = snap
-        .get(&(RepositoryArea::Root, "studio_prefs.json".to_string()))
+        .get(&(
+            RepositoryArea::Root,
+            papercraft_sync::STUDIO_PREFS_ENC_FILENAME.to_string(),
+        ))
         .unwrap();
     assert!(is_pce1_envelope(raw));
     assert!(!contains_bytes(raw, b"pen_sizes"));
@@ -695,6 +703,7 @@ fn startup_auto_unlock_heals_leftover_unencrypted_files_while_isolating_wrong_ac
     };
     doc.sync_active_to_pages();
     let plain_pcraft = papercraft_format::save_document_bytes(&doc).unwrap();
+    let _ = fs::remove_file(acct_dir.join(papercraft_sync::STUDIO_PREFS_ENC_FILENAME));
     fs::write(acct_dir.join("nb_interrupted_0001.pcraft"), &plain_pcraft).unwrap();
     fs::write(
         acct_dir.join("studio_prefs.json"),
@@ -748,18 +757,279 @@ fn startup_auto_unlock_heals_leftover_unencrypted_files_while_isolating_wrong_ac
         "isolated foreign file must not emit false tombstones"
     );
     assert!(
-        papercraft_sync::is_pce1_envelope(
-            &fs::read(acct_dir.join("nb_interrupted_0001.pcraft")).unwrap()
-        ),
-        "healed notebook must now be encrypted as PCE1 on disk"
+        !acct_dir.join("nb_interrupted_0001.pcraft").exists(),
+        "plaintext legacy notebook must be removed after healing to .pcraft.enc"
     );
     assert!(
-        papercraft_sync::is_pce1_envelope(&fs::read(acct_dir.join("studio_prefs.json")).unwrap()),
-        "healed studio_prefs.json must now be encrypted as PCE1 on disk"
+        !acct_dir.join("studio_prefs.json").exists(),
+        "plaintext studio_prefs.json must be removed after healing to studio_prefs.json.enc"
+    );
+    assert!(
+        papercraft_sync::is_pce1_envelope(
+            &fs::read(acct_dir.join("nb_interrupted_0001.pcraft.enc")).unwrap()
+        ),
+        "healed notebook must now be encrypted as PCE1 under .pcraft.enc"
+    );
+    assert!(
+        papercraft_sync::is_pce1_envelope(
+            &fs::read(acct_dir.join(papercraft_sync::STUDIO_PREFS_ENC_FILENAME)).unwrap()
+        ),
+        "healed studio_prefs must now be encrypted as PCE1 under studio_prefs.json.enc"
+    );
+    assert!(
+        acct_dir
+            .join(papercraft_sync::ENCRYPTED_README_FILENAME)
+            .is_file(),
+        "README_ENCRYPTED.txt must exist inside encrypted synced folder"
     );
     // Foreign file bytes must remain completely untouched.
     assert_eq!(
         fs::read(acct_dir.join("nb_foreign.pcraft")).unwrap(),
         foreign_blob
     );
+}
+
+fn setup_encrypted_cloud_session_with_notes(
+    root: &Path,
+    user_id: &str,
+    keystore: &Arc<dyn SecureKeyStore>,
+) -> (Session, AccountKeyContext, PathBuf) {
+    let auth = sample_cloud_auth(user_id, "enc@example.com", E2eeAccountState::Active);
+    let dek = Arc::new(AccountDek::generate().unwrap());
+    let kctx = AccountKeyContext::new(&auth.user.user_id, 1, Arc::clone(&dek));
+    let mut sess = Session::open_desktop_library(root.to_path_buf());
+    sess.configure_key_store(Arc::clone(keystore));
+    sess.enter_online_server_session_with_key(
+        auth.clone(),
+        empty_pull(auth.user.clone()),
+        Some(kctx.clone()),
+        true,
+    );
+    sess.execute("notebook.create", &json!({ "title": "KeepActiveEnc" }))
+        .unwrap();
+    sess.execute("notebook.create", &json!({ "title": "MoveToTrashEnc" }))
+        .unwrap();
+    let trash_id = sess
+        .notebooks
+        .iter()
+        .find(|n| n.title == "MoveToTrashEnc")
+        .expect("trash target")
+        .id
+        .clone();
+    sess.execute("notebook.delete", &json!({ "id": trash_id }))
+        .unwrap();
+    sess.save_library().unwrap();
+    let acct_dir = sess.library_dir().expect("cloud account dir").to_path_buf();
+    (sess, kctx, acct_dir)
+}
+
+#[test]
+fn encrypted_enc_layout_readme_local_isolation_and_friendly_import_error() {
+    // 1. LocalProfile stays 100% unencrypted: plain *.pcraft, studio_prefs.json, sync_manifest.json,
+    //    NO .enc files and NO README_ENCRYPTED.txt.
+    let local_root = temp_dir("local_plain_unchanged");
+    let mut local_sess = Session::open_desktop_library(local_root.0.clone());
+    local_sess
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "PlainLocal" }),
+        )
+        .unwrap();
+    local_sess
+        .execute("notebook.create", &json!({ "title": "LocalPlainNote" }))
+        .unwrap();
+    local_sess.save_library().unwrap();
+    let local_dir = local_sess
+        .library_dir()
+        .expect("local library dir")
+        .to_path_buf();
+    let local_names: Vec<String> = fs::read_dir(&local_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert!(local_names.iter().any(|n| n.ends_with(".pcraft")));
+    assert!(local_names.iter().all(|n| !n.ends_with(".enc")));
+    assert!(
+        !local_dir
+            .join(papercraft_sync::ENCRYPTED_README_FILENAME)
+            .exists()
+    );
+
+    // 2. Encrypted CloudUser stores *.pcraft.enc, trash/*.pcraft.enc, studio_prefs.json.enc,
+    //    sync_manifest.json.enc, .library_initialized, and README_ENCRYPTED.txt.
+    let cloud_root = temp_dir("cloud_enc_layout");
+    let keystore: Arc<dyn SecureKeyStore> = Arc::new(MemoryOnlyKeyStore::default());
+    let (_sess, _kctx, acct_dir) =
+        setup_encrypted_cloud_session_with_notes(&cloud_root.0, "u-enc-layout", &keystore);
+    let root_names: Vec<String> = fs::read_dir(&acct_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert!(root_names.iter().any(|n| n.ends_with(".pcraft.enc")));
+    assert!(root_names.iter().all(|n| !n.ends_with(".pcraft")));
+    assert!(
+        acct_dir
+            .join(papercraft_sync::STUDIO_PREFS_ENC_FILENAME)
+            .is_file()
+    );
+    assert!(
+        acct_dir
+            .join(papercraft_sync::SYNC_MANIFEST_ENC_FILENAME)
+            .is_file()
+    );
+    assert!(acct_dir.join(".library_initialized").is_file());
+    let readme = fs::read_to_string(acct_dir.join(papercraft_sync::ENCRYPTED_README_FILENAME))
+        .expect("README_ENCRYPTED.txt");
+    assert!(readme.contains("PaperCraft Encrypted Sync Folder"));
+    assert!(readme.contains(".pcraft.enc"));
+    assert!(readme.contains(".pcraftpkg"));
+
+    let trash_names: Vec<String> = fs::read_dir(acct_dir.join("trash"))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert!(trash_names.iter().any(|n| n.ends_with(".pcraft.enc")));
+    assert!(trash_names.iter().all(|n| !n.ends_with(".pcraft")));
+
+    // 3. Direct parsing / notebook.load of a .pcraft.enc file returns friendly EncryptedSyncedFile error.
+    let sample_enc_name = root_names
+        .iter()
+        .find(|n| n.ends_with(".pcraft.enc"))
+        .unwrap();
+    let sample_enc_bytes = fs::read(acct_dir.join(sample_enc_name)).unwrap();
+    let fmt_err = papercraft_format::load_document_bytes(&sample_enc_bytes).unwrap_err();
+    assert!(matches!(
+        fmt_err,
+        papercraft_format::FormatError::EncryptedSyncedFile
+    ));
+    assert!(fmt_err.to_string().contains("Export"));
+    assert!(matches!(
+        papercraft_format::load_package_bytes(&sample_enc_bytes).unwrap_err(),
+        papercraft_format::FormatError::EncryptedSyncedFile
+    ));
+    assert!(matches!(
+        papercraft_format::load_sticker_pack_bytes(&sample_enc_bytes).unwrap_err(),
+        papercraft_format::FormatError::EncryptedSyncedFile
+    ));
+    let cmd_err = local_sess
+        .execute(
+            "notebook.load",
+            &json!({ "path": acct_dir.join(sample_enc_name).to_string_lossy().to_string() }),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        cmd_err.contains("encrypted for a synced PaperCraft account")
+            && !cmd_err.contains("unrecognized binary"),
+        "unexpected notebook.load error: {cmd_err}"
+    );
+}
+
+#[test]
+fn legacy_pce1_auto_migrates_to_enc_without_overwriting_existing_or_foreign_and_migrates_folder() {
+    let cloud_root = temp_dir("cloud_enc_migrate_legacy");
+    let custom_dst = temp_dir("cloud_enc_migrated_custom");
+    let keystore: Arc<dyn SecureKeyStore> = Arc::new(MemoryOnlyKeyStore::default());
+    let (sess, kctx, acct_dir) =
+        setup_encrypted_cloud_session_with_notes(&cloud_root.0, "u-enc-mig", &keystore);
+
+    let mut legacy_doc = Document {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: "LegacyPce1Note".to_string(),
+        ..Default::default()
+    };
+    legacy_doc.sync_active_to_pages();
+    let legacy_pce1 = kctx
+        .seal(
+            papercraft_sync::ArtifactKind::LocalNotebook,
+            "",
+            &papercraft_format::save_document_bytes(&legacy_doc).unwrap(),
+        )
+        .unwrap();
+    fs::write(acct_dir.join("nb_legacy_pce1.pcraft"), &legacy_pce1).unwrap();
+
+    // Collision: both nb_collision.pcraft (legacy PCE1) and nb_collision.pcraft.enc (newer) exist -> keep .enc!
+    let mut newer_doc = Document {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: "NewerEncWins".to_string(),
+        ..Default::default()
+    };
+    newer_doc.sync_active_to_pages();
+    let newer_pce1 = kctx
+        .seal(
+            papercraft_sync::ArtifactKind::LocalNotebook,
+            "",
+            &papercraft_format::save_document_bytes(&newer_doc).unwrap(),
+        )
+        .unwrap();
+    fs::write(acct_dir.join("nb_collision.pcraft.enc"), &newer_pce1).unwrap();
+    fs::write(acct_dir.join("nb_collision.pcraft"), &legacy_pce1).unwrap();
+
+    // Foreign-account PCE1 file under legacy name must remain completely untouched.
+    let foreign_ctx = AccountKeyContext::new(
+        "u-other-foreign",
+        1,
+        Arc::new(AccountDek::generate().unwrap()),
+    );
+    let foreign_pce1 = foreign_ctx
+        .seal(papercraft_sync::ArtifactKind::LocalNotebook, "", b"secret")
+        .unwrap();
+    fs::write(acct_dir.join("nb_foreign_keep.pcraft"), &foreign_pce1).unwrap();
+    drop(sess);
+
+    let mut reopened = Session::open_desktop_library(cloud_root.0.clone());
+    reopened.configure_key_store(Arc::clone(&keystore));
+    assert!(reopened.try_auto_unlock_active_cloud_account());
+    assert!(
+        reopened
+            .notebooks
+            .iter()
+            .any(|n| n.title == "LegacyPce1Note")
+    );
+    assert!(reopened.notebooks.iter().any(|n| n.title == "NewerEncWins"));
+    assert!(acct_dir.join("nb_legacy_pce1.pcraft.enc").is_file());
+    assert!(!acct_dir.join("nb_legacy_pce1.pcraft").exists());
+    assert_eq!(
+        fs::read(acct_dir.join("nb_collision.pcraft.enc")).unwrap(),
+        newer_pce1
+    );
+    assert_eq!(
+        fs::read(acct_dir.join("nb_foreign_keep.pcraft")).unwrap(),
+        foreign_pce1
+    );
+    assert!(!acct_dir.join("nb_foreign_keep.pcraft.enc").exists());
+
+    // Migrating the encrypted account to a custom folder preserves .enc + README_ENCRYPTED.txt.
+    let _ = fs::remove_file(acct_dir.join("nb_foreign_keep.pcraft"));
+    let _ = fs::remove_file(acct_dir.join("nb_collision.pcraft"));
+    reopened
+        .migrate_storage_location_sync(
+            StorageLocation::CustomPath {
+                path: custom_dst.0.clone(),
+            },
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .expect("migrate encrypted account to custom folder");
+    assert!(
+        custom_dst
+            .0
+            .join(papercraft_sync::ENCRYPTED_README_FILENAME)
+            .is_file()
+    );
+    assert!(
+        custom_dst
+            .0
+            .join(papercraft_sync::STUDIO_PREFS_ENC_FILENAME)
+            .is_file()
+    );
+    assert!(
+        fs::read_dir(&custom_dst.0)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".pcraft.enc"))
+    );
+    assert_dir_has_zero_plaintext(&custom_dst.0, &[b"KeepActiveEnc", b"LegacyPce1Note"]);
 }

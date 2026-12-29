@@ -7,16 +7,16 @@ use papercraft_format::load_document_bytes;
 use papercraft_sync_protocol::normalize_server_url;
 
 use crate::repository::{
-    LocalNotebookRepository, RepositoryArea, STUDIO_PREFS_FILENAME, StorageError,
-    is_notebook_filename,
+    LocalNotebookRepository, RepositoryArea, StorageError, is_any_notebook_filename,
+    is_manifest_filename, is_prefs_filename,
 };
 use crate::store::{
     account_library_dir, account_library_dir_for_server, profile_library_dir,
     resolve_account_library_dir,
 };
 use crate::types::{
-    ACCOUNTS_DIR, GlobalSyncState, OwnerId, PROFILES_DIR, SYNC_MANIFEST_FILE, StorageLocation,
-    SyncManifest, server_urls_equivalent,
+    ACCOUNTS_DIR, GlobalSyncState, OwnerId, PROFILES_DIR, StorageLocation, SyncManifest,
+    server_urls_equivalent,
 };
 
 const MAX_INSPECT_SAMPLE_TITLES: usize = 4;
@@ -493,7 +493,7 @@ impl AccountDirectoryManager {
             if entry.is_dir || entry.is_symlink {
                 continue;
             }
-            if is_notebook_filename(&entry.name) && entry.stamp.len > 0 {
+            if is_any_notebook_filename(&entry.name) && entry.stamp.len > 0 {
                 summary.notebook_count = summary.notebook_count.saturating_add(1);
                 if entry.stamp.len <= MAX_INSPECT_NOTEBOOK_BYTES
                     && let Ok(bytes) = repo.read_bytes(RepositoryArea::Root, &entry.name)
@@ -516,9 +516,9 @@ impl AccountDirectoryManager {
                         summary.sample_titles.push(label);
                     }
                 }
-            } else if entry.name.eq_ignore_ascii_case(STUDIO_PREFS_FILENAME) {
+            } else if is_prefs_filename(&entry.name) {
                 summary.has_prefs = true;
-            } else if entry.name.eq_ignore_ascii_case(SYNC_MANIFEST_FILE) {
+            } else if is_manifest_filename(&entry.name) {
                 summary.has_manifest = true;
                 if let Ok(bytes) = repo.read_bytes(RepositoryArea::Root, &entry.name)
                     && let Ok(manifest) = serde_json::from_slice::<SyncManifest>(&bytes)
@@ -536,7 +536,7 @@ impl AccountDirectoryManager {
         for entry in &trash_entries {
             if !entry.is_dir
                 && !entry.is_symlink
-                && is_notebook_filename(&entry.name)
+                && is_any_notebook_filename(&entry.name)
                 && entry.stamp.len > 0
             {
                 summary.trash_count = summary.trash_count.saturating_add(1);

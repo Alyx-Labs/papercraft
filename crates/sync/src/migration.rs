@@ -11,9 +11,12 @@ use papercraft_format::load_document_bytes;
 use papercraft_sync_protocol::sha256_hex;
 
 use crate::directory_manager::{AccountDirectoryManager, DestinationStatus};
+use crate::encrypted_repository::ensure_encrypted_readme;
 use crate::repository::{
-    LIBRARY_MARKER_FILENAME, LocalNotebookRepository, RepositoryArea, STUDIO_PREFS_FILENAME,
-    StorageError, is_notebook_filename, is_secret_or_lock_filename, is_workspace_owned_file,
+    ENCRYPTED_FILE_SUFFIX, ENCRYPTED_README_FILENAME, LIBRARY_MARKER_FILENAME,
+    LocalNotebookRepository, RepositoryArea, STUDIO_PREFS_FILENAME, StorageError,
+    is_any_notebook_filename, is_manifest_filename, is_prefs_filename, is_secret_or_lock_filename,
+    is_workspace_owned_file, strip_encrypted_suffix,
 };
 use crate::types::{EntitySyncStatus, OwnerId, SYNC_MANIFEST_FILE, SyncManifest};
 
@@ -172,13 +175,13 @@ fn enumerate_source_items(
     }
     items.sort_by(|a, b| {
         let rank = |item: &PlannedCopyItem| -> u8 {
-            if item.area == RepositoryArea::Root && is_notebook_filename(&item.name) {
+            if item.area == RepositoryArea::Root && is_any_notebook_filename(&item.name) {
                 0
             } else if item.area == RepositoryArea::Trash {
                 1
-            } else if item.name.eq_ignore_ascii_case(STUDIO_PREFS_FILENAME) {
+            } else if is_prefs_filename(&item.name) {
                 2
-            } else if item.name.eq_ignore_ascii_case(SYNC_MANIFEST_FILE) {
+            } else if is_manifest_filename(&item.name) {
                 3
             } else {
                 4
@@ -197,14 +200,18 @@ fn allocate_non_colliding_name(
         existing_lower.insert(original_name.to_ascii_lowercase());
         return original_name.to_string();
     }
-    let (stem, ext) = match original_name.rsplit_once('.') {
+    let (base_without_enc, enc_tail) = match strip_encrypted_suffix(original_name) {
+        Some(base) => (base, ENCRYPTED_FILE_SUFFIX),
+        None => (original_name, ""),
+    };
+    let (stem, ext) = match base_without_enc.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
-        _ => (original_name, None),
+        _ => (base_without_enc, None),
     };
     for idx in 1..=MAX_RENAME_ATTEMPTS {
         let candidate = match ext {
-            Some(e) => format!("{stem}_migrated_{idx}.{e}"),
-            None => format!("{stem}_migrated_{idx}"),
+            Some(e) => format!("{stem}_migrated_{idx}.{e}{enc_tail}"),
+            None => format!("{stem}_migrated_{idx}{enc_tail}"),
         };
         let lower = candidate.to_ascii_lowercase();
         if !existing_lower.contains(&lower) {
@@ -212,7 +219,7 @@ fn allocate_non_colliding_name(
             return candidate;
         }
     }
-    let fallback = format!("{stem}_{}.pcraft", uuid::Uuid::new_v4());
+    let fallback = format!("{stem}_{}.pcraft{enc_tail}", uuid::Uuid::new_v4());
     existing_lower.insert(fallback.to_ascii_lowercase());
     fallback
 }
@@ -394,6 +401,9 @@ where
             total_bytes: 0,
         });
         commit_pointer()?;
+        if dst.is_encrypted() {
+            let _ = ensure_encrypted_readme(dst);
+        }
         return Ok(MigrationOutcome {
             preserved_existing_only: true,
             ..MigrationOutcome::default()
@@ -441,6 +451,9 @@ where
     if let Err(err) = commit_pointer() {
         journal.rollback(dst);
         return Err(err);
+    }
+    if dst.is_encrypted() {
+        let _ = ensure_encrypted_readme(dst);
     }
 
     on_progress(MigrationProgress {
@@ -537,7 +550,7 @@ fn copy_notebook_file(
 ) -> Result<CopyItemOutcome, StorageError> {
     let src_sha = sha256_hex(src_bytes);
     let source_is_healthy_notebook =
-        is_notebook_filename(&item.name) && load_document_bytes(src_bytes).is_ok();
+        is_any_notebook_filename(&item.name) && load_document_bytes(src_bytes).is_ok();
     let mut renamed_duplicate = false;
     let mut remapped_name = None;
 
@@ -615,9 +628,10 @@ where
 
         let src_bytes = ctx.src.read_bytes(item.area, &item.name)?;
         let is_root_meta = item.area == RepositoryArea::Root
-            && (item.name.eq_ignore_ascii_case(STUDIO_PREFS_FILENAME)
-                || item.name.eq_ignore_ascii_case(SYNC_MANIFEST_FILE)
-                || item.name == LIBRARY_MARKER_FILENAME);
+            && (is_prefs_filename(&item.name)
+                || is_manifest_filename(&item.name)
+                || item.name == LIBRARY_MARKER_FILENAME
+                || item.name.eq_ignore_ascii_case(ENCRYPTED_README_FILENAME));
         if is_root_meta {
             copy_metadata_file(ctx, item, src_bytes, &outcome.filename_remaps, journal)?;
             outcome.copied_files = outcome.copied_files.saturating_add(1);
