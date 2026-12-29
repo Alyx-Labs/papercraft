@@ -721,28 +721,42 @@ fn brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     brand_logo_texture_for_px(ctx, placement.raster_px)
 }
 
-fn draw_home_brand_badge(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
-    let (badge_rect, resp) = ui.allocate_exact_size(Vec2::splat(BRAND_BADGE_SIZE), Sense::hover());
-    let ppp = ui.painter().pixels_per_point();
-    if let Some(placement) = crate::icons::snap_icon_rect_to_pixels(badge_rect, ppp)
-        && let Some(logo_tex) = brand_logo_texture_for_px(ui.ctx(), placement.raster_px)
+pub(crate) fn paint_brand_logo_badge(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    rect: Rect,
+    t: &Tokens,
+) {
+    let ppp = painter.pixels_per_point();
+    if let Some(placement) = crate::icons::snap_icon_rect_to_pixels(rect, ppp)
+        && let Some(logo_tex) = brand_logo_texture_for_px(ctx, placement.raster_px)
     {
-        ui.painter().image(
+        painter.image(
             logo_tex.id(),
             placement.paint_rect,
             Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
     } else {
-        ui.painter()
-            .rect_filled(badge_rect, CornerRadius::same(9), t.header_active_bg);
+        let min_dim = rect.width().min(rect.height());
+        let radius = if min_dim <= 36.0 {
+            9
+        } else {
+            (min_dim * 0.22).round().clamp(9.0, 16.0) as u8
+        };
+        painter.rect_filled(rect, CornerRadius::same(radius), t.header_active_bg);
         paint_icon(
-            ui.painter(),
-            badge_rect.shrink(8.0),
+            painter,
+            rect.shrink(min_dim * 0.25),
             Icon::Library,
             t.header_active_fg,
         );
     }
+}
+
+fn draw_home_brand_badge(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    let (badge_rect, resp) = ui.allocate_exact_size(Vec2::splat(BRAND_BADGE_SIZE), Sense::hover());
+    paint_brand_logo_badge(ui.painter(), ui.ctx(), badge_rect, t);
     resp
 }
 

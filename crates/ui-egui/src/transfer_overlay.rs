@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::{
-    Color32, ColorImage, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2,
+    Color32, ColorImage, CornerRadius, FontFamily, FontId, Pos2, Rect, RichText, Sense, TextFormat,
+    Vec2, pos2,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use papercraft_engine::CompletedStorageMigration;
@@ -69,10 +70,25 @@ impl TransferKind {
         }
     }
 
-    fn icon(&self) -> Icon {
+    fn subtitle(&self) -> &str {
         match self {
-            Self::FolderMigration { .. } | Self::RestoreDefault => Icon::Folder,
-            Self::PackageBackupExport { .. } | Self::PackageBackupImport { .. } => Icon::Package,
+            Self::FolderMigration { target_label } => {
+                let trimmed = target_label.trim();
+                if trimmed.is_empty() {
+                    "Custom local folder"
+                } else {
+                    trimmed
+                }
+            }
+            Self::RestoreDefault => "Default PaperCraft folder",
+            Self::PackageBackupExport { file_name } | Self::PackageBackupImport { file_name } => {
+                let trimmed = file_name.trim();
+                if trimmed.is_empty() {
+                    "Backup archive"
+                } else {
+                    trimmed
+                }
+            }
         }
     }
 
@@ -1227,7 +1243,7 @@ fn fail_active_transfer(app: &mut PaperCraftApp, message: String) {
     }
 }
 
-/// Renders the full-window blurred scrim and centered minimalist progress card on `Order::Foreground`.
+/// Renders the full-window frameless blocking transfer overlay matching the web splash layout.
 pub(crate) fn show_overlay(app: &mut PaperCraftApp, ctx: &egui::Context, t: &Tokens) {
     let Some(ref transfer) = app.blocking_transfer else {
         return;
@@ -1243,11 +1259,7 @@ pub(crate) fn show_overlay(app: &mut PaperCraftApp, ctx: &egui::Context, t: &Tok
         _ => None,
     };
     let title = transfer.kind.title();
-    let icon = if is_failed {
-        Icon::AlertCircle
-    } else {
-        transfer.kind.icon()
-    };
+    let subtitle = transfer.kind.subtitle().to_string();
     let fraction = transfer.progress.fraction.clamp(0.0, 1.0);
     let stage_label = transfer.progress.stage_label.clone();
     let detail_label = transfer.progress.detail_label.clone();
@@ -1259,13 +1271,16 @@ pub(crate) fn show_overlay(app: &mut PaperCraftApp, ctx: &egui::Context, t: &Tok
     egui::Area::new(egui::Id::unique("papercraft_blocking_transfer_overlay"))
         .order(egui::Order::Foreground)
         .fixed_pos(full_rect.min)
+        .constrain(false)
+        .default_size(full_rect.size())
         .fade_in(false)
         .interactable(true)
         .show(ctx, |ui| {
             let (_, bg_resp) = ui.allocate_exact_size(full_rect.size(), Sense::click_and_drag());
             let painter = ui.painter();
 
-            // Paint blurred screenshot backdrop (when available) + theme-matched frosted veil.
+            // Paint a soft frosted backdrop when a blurred capture exists, or clean solid
+            // theme canvas matching the web initial screen (no card frame or drop shadow).
             if let Some(tex_id) = blur_tex_id {
                 painter.image(
                     tex_id,
@@ -1273,7 +1288,7 @@ pub(crate) fn show_overlay(app: &mut PaperCraftApp, ctx: &egui::Context, t: &Tok
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
-                let veil_alpha = if t.is_dark { 176 } else { 184 };
+                let veil_alpha = if t.is_dark { 222 } else { 228 };
                 let veil = Color32::from_rgba_unmultiplied(
                     t.panel_bg.r(),
                     t.panel_bg.g(),
@@ -1282,126 +1297,267 @@ pub(crate) fn show_overlay(app: &mut PaperCraftApp, ctx: &egui::Context, t: &Tok
                 );
                 painter.rect_filled(full_rect, CornerRadius::ZERO, veil);
             } else {
-                let scrim_alpha = if t.is_dark { 216 } else { 208 };
-                let scrim = Color32::from_rgba_unmultiplied(
-                    t.panel_bg.r(),
-                    t.panel_bg.g(),
-                    t.panel_bg.b(),
-                    scrim_alpha,
-                );
-                painter.rect_filled(full_rect, CornerRadius::ZERO, scrim);
+                painter.rect_filled(full_rect, CornerRadius::ZERO, t.panel_bg);
             }
             let _ = bg_resp;
 
-            // Centered minimalist progress card.
-            let card_w = (safe_rect.width() - 32.0).clamp(260.0, 388.0);
-            let card_area_rect = Rect::from_center_size(
-                safe_rect.center(),
-                Vec2::new(card_w, safe_rect.height().min(320.0)),
-            );
+            let max_shell_w = (safe_rect.width() - 48.0).max(120.0);
+            let shell_w = max_shell_w.min(480.0);
+            let compact = shell_w < 340.0;
+            let logo_size = if compact { 44.0 } else { 54.0 };
+            let logo_gap = if compact { 12.0 } else { 16.0 };
+            let title_col_w = (shell_w - logo_size - logo_gap).max(80.0);
+            let title_size = if compact { 22.0 } else { 28.0 };
+            let subtitle_size = if compact { 12.5 } else { 13.5 };
+            let stage_size = if compact { 13.0 } else { 14.0 };
+            let meta_size = 12.0;
+            let header_to_body_gap = if is_failed { 20.0 } else { 28.0 };
+            let bar_h = 7.0;
 
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt("papercraft_transfer_card_scope")
-                    .max_rect(card_area_rect),
-                |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(((card_area_rect.height() - 180.0) * 0.5).max(0.0));
-                        crate::squircle::SquircleFrame::new()
-                            .fill(t.panel_bg)
-                            .stroke(Stroke::new(1.0, t.hairline()))
-                            .corner_radius(14)
-                            .inner_margin(Margin::same(20))
-                            .shadow(egui::Shadow {
-                                offset: [0, 10],
-                                blur: 28,
-                                spread: 0,
-                                color: Color32::from_black_alpha(if t.is_dark { 110 } else { 36 }),
-                            })
-                            .show(ui, |ui| {
-                                ui.set_width((card_w - 40.0).max(200.0));
-                                ui.horizontal(|ui| {
-                                    let (ir, _) =
-                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                                    let icon_color = if is_failed {
-                                        t.danger_fg
-                                    } else {
-                                        t.accent_icon_fg()
-                                    };
-                                    paint_icon(ui.painter(), ir, icon, icon_color);
-                                    ui.add_space(6.0);
-                                    ui.label(crate::theme::ui_heading(title, 15.5, t.text));
-                                });
-
-                                ui.add_space(6.0);
-                                if let Some(ref err) = error_msg {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(err).size(12.5).color(t.danger_fg),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add_space(14.0);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if primary_action_button(ui, "Close", true, t).clicked()
-                                            {
-                                                dismiss_failed = true;
-                                            }
-                                        },
-                                    );
-                                } else {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&stage_label)
-                                                .size(12.5)
-                                                .color(t.text_muted),
-                                        )
-                                        .wrap(),
-                                    );
-
-                                    ui.add_space(12.0);
-                                    draw_minimalist_progress_bar(ui, fraction, t);
-
-                                    if !detail_label.is_empty() {
-                                        ui.add_space(6.0);
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(crate::theme::ui_caption(
-                                                    &detail_label,
-                                                    t.text_muted,
-                                                ));
-                                            },
-                                        );
-                                    }
-
-                                    ui.add_space(8.0);
-                                    let (footer_text, footer_color) = if close_blocked_notice {
-                                        (
-                                            "Please wait until this transfer finishes before closing PaperCraft.",
-                                            t.warning_fg,
-                                        )
-                                    } else {
-                                        (
-                                            "Keep this window open while files are being processed.",
-                                            t.text_muted,
-                                        )
-                                    };
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(footer_text)
-                                                .size(11.5)
-                                                .color(footer_color),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            });
-                    });
+            // Pre-measure every text galley so the frameless shell is pixel-centered on frame 1.
+            let mut title_job = egui::text::LayoutJob::single_section(
+                title.to_string(),
+                TextFormat {
+                    font_id: FontId::new(
+                        title_size,
+                        FontFamily::Name(crate::BRAND_DISPLAY_FAMILY.into()),
+                    ),
+                    color: t.text,
+                    extra_letter_spacing: -0.35,
+                    ..Default::default()
                 },
             );
+            title_job.wrap.max_width = title_col_w;
+            let title_galley = painter.layout_job(title_job);
+
+            let mut subtitle_job = egui::text::LayoutJob::single_section(
+                subtitle,
+                TextFormat {
+                    font_id: crate::theme::ui_medium_font(subtitle_size),
+                    color: t.text_muted,
+                    ..Default::default()
+                },
+            );
+            subtitle_job.wrap = egui::text::TextWrapping {
+                max_width: title_col_w,
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let subtitle_galley = painter.layout_job(subtitle_job);
+
+            let title_sub_gap = 2.0;
+            let title_group_h = title_galley.size().y + title_sub_gap + subtitle_galley.size().y;
+            let header_h = logo_size.max(title_group_h);
+
+            let origin_x = (safe_rect.center().x - shell_w * 0.5).round();
+
+            if let Some(ref err) = error_msg {
+                let mut err_job = egui::text::LayoutJob::single_section(
+                    err.clone(),
+                    TextFormat {
+                        font_id: crate::theme::ui_regular_font(13.5),
+                        color: t.danger_fg,
+                        ..Default::default()
+                    },
+                );
+                err_job.wrap.max_width = shell_w;
+                let err_galley = painter.layout_job(err_job);
+                let err_to_btn_gap = 20.0;
+                let btn_h = crate::modal::ACTION_BUTTON_HEIGHT;
+                let total_h =
+                    header_h + header_to_body_gap + err_galley.size().y + err_to_btn_gap + btn_h;
+                let origin_y = (safe_rect.center().y - total_h * 0.5)
+                    .clamp(
+                        safe_rect.top() + 16.0,
+                        (safe_rect.bottom() - total_h - 16.0).max(safe_rect.top() + 16.0),
+                    )
+                    .round();
+
+                let header_rect =
+                    Rect::from_min_size(pos2(origin_x, origin_y), Vec2::new(shell_w, header_h));
+                let logo_rect = Rect::from_min_size(
+                    pos2(header_rect.left(), header_rect.center().y - logo_size * 0.5),
+                    Vec2::splat(logo_size),
+                );
+                paint_icon(
+                    painter,
+                    Rect::from_center_size(logo_rect.center(), Vec2::splat(logo_size * 0.78)),
+                    Icon::AlertCircle,
+                    t.danger_fg,
+                );
+                let text_x = logo_rect.right() + logo_gap;
+                let text_top = header_rect.center().y - title_group_h * 0.5;
+                let title_h = title_galley.size().y;
+                painter.galley(pos2(text_x, text_top), title_galley, t.text);
+                painter.galley(
+                    pos2(text_x, text_top + title_h + title_sub_gap),
+                    subtitle_galley,
+                    t.text_muted,
+                );
+
+                let err_y = header_rect.bottom() + header_to_body_gap;
+                let err_h = err_galley.size().y;
+                painter.galley(pos2(origin_x, err_y), err_galley, t.danger_fg);
+
+                let btn_rect = Rect::from_min_size(
+                    pos2(origin_x, err_y + err_h + err_to_btn_gap),
+                    Vec2::new(shell_w, btn_h),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("papercraft_transfer_failed_close_scope")
+                        .max_rect(btn_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    |ui| {
+                        if primary_action_button(ui, "Close", true, t).clicked() {
+                            dismiss_failed = true;
+                        }
+                    },
+                );
+            } else {
+                let stage_fg = crate::motion::lerp_color(t.text, t.text_muted, 0.30);
+                let mut stage_job = egui::text::LayoutJob::single_section(
+                    stage_label,
+                    TextFormat {
+                        font_id: crate::theme::ui_medium_font(stage_size),
+                        color: stage_fg,
+                        ..Default::default()
+                    },
+                );
+                stage_job.wrap.max_width = shell_w;
+                let stage_galley = painter.layout_job(stage_job);
+
+                let (footer_text, footer_fg) = if close_blocked_notice {
+                    (
+                        "Please wait until this transfer finishes before closing PaperCraft.",
+                        t.warning_fg,
+                    )
+                } else {
+                    (
+                        "Keep this window open while files are being processed.",
+                        t.text_muted,
+                    )
+                };
+
+                let detail_galley = (!detail_label.is_empty()).then(|| {
+                    painter.layout_no_wrap(
+                        detail_label,
+                        crate::theme::ui_medium_font(meta_size),
+                        t.text_muted,
+                    )
+                });
+                let footer_single_galley = painter.layout_no_wrap(
+                    footer_text.to_string(),
+                    crate::theme::ui_medium_font(meta_size),
+                    footer_fg,
+                );
+                let footer_min_gap = 16.0;
+                let single_row_footer = match &detail_galley {
+                    Some(dg) => {
+                        footer_single_galley.size().x + footer_min_gap + dg.size().x <= shell_w
+                    }
+                    None => footer_single_galley.size().x <= shell_w,
+                };
+                let (footer_galley, stack_detail_above) = if single_row_footer {
+                    (footer_single_galley, false)
+                } else {
+                    let mut footer_job = egui::text::LayoutJob::single_section(
+                        footer_text.to_string(),
+                        TextFormat {
+                            font_id: crate::theme::ui_medium_font(meta_size),
+                            color: footer_fg,
+                            ..Default::default()
+                        },
+                    );
+                    footer_job.wrap.max_width = shell_w;
+                    (painter.layout_job(footer_job), detail_galley.is_some())
+                };
+                let stacked_gap = 4.0;
+                let footer_h = if stack_detail_above {
+                    detail_galley
+                        .as_ref()
+                        .map_or(0.0, |dg| dg.size().y + stacked_gap)
+                        + footer_galley.size().y
+                } else {
+                    footer_galley
+                        .size()
+                        .y
+                        .max(detail_galley.as_ref().map_or(0.0, |dg| dg.size().y))
+                };
+
+                let stage_to_bar_gap = 10.0;
+                let bar_to_footer_gap = 12.0;
+                let total_h = header_h
+                    + header_to_body_gap
+                    + stage_galley.size().y
+                    + stage_to_bar_gap
+                    + bar_h
+                    + bar_to_footer_gap
+                    + footer_h;
+                let origin_y = (safe_rect.center().y - total_h * 0.5)
+                    .clamp(
+                        safe_rect.top() + 16.0,
+                        (safe_rect.bottom() - total_h - 16.0).max(safe_rect.top() + 16.0),
+                    )
+                    .round();
+
+                let header_rect =
+                    Rect::from_min_size(pos2(origin_x, origin_y), Vec2::new(shell_w, header_h));
+                let logo_rect = Rect::from_min_size(
+                    pos2(header_rect.left(), header_rect.center().y - logo_size * 0.5),
+                    Vec2::splat(logo_size),
+                );
+                crate::home::paint_brand_logo_badge(painter, ctx, logo_rect, t);
+
+                let text_x = logo_rect.right() + logo_gap;
+                let text_top = header_rect.center().y - title_group_h * 0.5;
+                let title_h = title_galley.size().y;
+                painter.galley(pos2(text_x, text_top), title_galley, t.text);
+                painter.galley(
+                    pos2(text_x, text_top + title_h + title_sub_gap),
+                    subtitle_galley,
+                    t.text_muted,
+                );
+
+                let stage_y = header_rect.bottom() + header_to_body_gap;
+                let stage_h = stage_galley.size().y;
+                painter.galley(pos2(origin_x, stage_y), stage_galley, stage_fg);
+
+                let bar_rect = Rect::from_min_size(
+                    pos2(origin_x, stage_y + stage_h + stage_to_bar_gap),
+                    Vec2::new(shell_w, bar_h),
+                );
+                paint_minimalist_progress_bar(painter, bar_rect, fraction, t);
+
+                let footer_y = bar_rect.bottom() + bar_to_footer_gap;
+                if stack_detail_above {
+                    let mut y = footer_y;
+                    if let Some(dg) = detail_galley {
+                        let dh = dg.size().y;
+                        painter.galley(pos2(origin_x, y), dg, t.text_muted);
+                        y += dh + stacked_gap;
+                    }
+                    painter.galley(pos2(origin_x, y), footer_galley, footer_fg);
+                } else {
+                    let row_center_y = footer_y + footer_h * 0.5;
+                    let fg_h = footer_galley.size().y;
+                    painter.galley(
+                        pos2(origin_x, row_center_y - fg_h * 0.5),
+                        footer_galley,
+                        footer_fg,
+                    );
+                    if let Some(dg) = detail_galley {
+                        let dw = dg.size().x;
+                        let dh = dg.size().y;
+                        painter.galley(
+                            pos2(origin_x + shell_w - dw, row_center_y - dh * 0.5),
+                            dg,
+                            t.text_muted,
+                        );
+                    }
+                }
+            }
         });
 
     if dismiss_failed {
@@ -1410,18 +1566,19 @@ pub(crate) fn show_overlay(app: &mut PaperCraftApp, ctx: &egui::Context, t: &Tok
     }
 }
 
-fn draw_minimalist_progress_bar(ui: &mut egui::Ui, fraction: f32, t: &Tokens) {
-    let w = ui.available_width().max(120.0);
-    let h = 6.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    let radius = CornerRadius::same(3);
-    let track = t.border;
-    ui.painter().rect_filled(rect, radius, track);
+fn paint_minimalist_progress_bar(painter: &egui::Painter, rect: Rect, fraction: f32, t: &Tokens) {
+    let radius = CornerRadius::same(4);
+    let track = if t.is_dark {
+        crate::motion::lerp_color(t.panel_bg, t.text, 0.14)
+    } else {
+        crate::motion::lerp_color(t.panel_bg, t.text, 0.10)
+    };
+    painter.rect_filled(rect, radius, track);
 
     let clamped = fraction.clamp(0.03, 1.0);
-    let fill_w = (rect.width() * clamped).clamp(6.0, rect.width());
+    let fill_w = (rect.width() * clamped).clamp(rect.height(), rect.width());
     let fill_rect = Rect::from_min_max(rect.min, Pos2::new(rect.min.x + fill_w, rect.max.y));
-    ui.painter().rect_filled(fill_rect, radius, t.accent);
+    painter.rect_filled(fill_rect, radius, t.accent);
 }
 
 /// Renders the body of [`ActiveModal::StorageFolderConflict`].
@@ -1756,5 +1913,277 @@ mod tests {
             },
         );
         out_web.textures_delta.clear();
+    }
+
+    #[test]
+    fn transfer_overlay_is_frameless_shadowless_and_aligned_like_web_splash() {
+        let dir = temp_dir("frameless_splash");
+        for theme in [
+            papercraft_doc::UiTheme::Light,
+            papercraft_doc::UiTheme::Dark,
+        ] {
+            let ctx = egui::Context::default();
+            let mut session = Session::open_desktop_library(dir.0.clone());
+            session
+                .execute(
+                    "profile.completeFirstAccess",
+                    &json!({ "nickname": "Alice" }),
+                )
+                .unwrap();
+            session.prefs.theme = theme;
+            let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+            let (_keep_tx, rx) = mpsc::channel();
+            app.blocking_transfer = Some(BlockingTransferState::new(
+                TransferKind::PackageBackupImport {
+                    file_name: "notes-backup.pcraftpkg".to_string(),
+                },
+                TransferPhase::RunningBackupImport { rx },
+                TransferProgressView {
+                    fraction: 0.55,
+                    stage_label: "Verifying notebooks and preferences...".to_string(),
+                    detail_label: "56.8 MB · 55%".to_string(),
+                },
+            ));
+
+            let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+            // Frame 1 completes egui::Area's initial sizing pass and installs fonts.
+            let mut warmup = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    time: Some(0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.show_ui(ui);
+                },
+            );
+            warmup.textures_delta.clear();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    time: Some(0.2),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.show_ui(ui);
+                },
+            );
+            let shapes = std::mem::take(&mut out.shapes);
+            out.textures_delta.clear();
+
+            // Collect only shapes emitted from the overlay's full-viewport backdrop onward.
+            let mut seen_backdrop = false;
+            let mut rects = Vec::new();
+            let mut text_rects: Vec<(String, Rect)> = Vec::new();
+            fn visit(
+                shape: &egui::Shape,
+                viewport: Rect,
+                seen_backdrop: &mut bool,
+                rects: &mut Vec<(Rect, Color32, egui::Stroke, f32)>,
+                texts: &mut Vec<(String, Rect)>,
+            ) {
+                match shape {
+                    egui::Shape::Rect(r) => {
+                        if r.rect == viewport && r.stroke.width == 0.0 && r.blur_width == 0.0 {
+                            *seen_backdrop = true;
+                            rects.clear();
+                            texts.clear();
+                        } else if *seen_backdrop {
+                            rects.push((r.rect, r.fill, r.stroke, r.blur_width));
+                        }
+                    }
+                    egui::Shape::Text(t) if *seen_backdrop => {
+                        texts.push((
+                            t.galley.text().to_string(),
+                            Rect::from_min_size(t.pos, t.galley.size()),
+                        ));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, viewport, seen_backdrop, rects, texts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for cs in &shapes {
+                visit(
+                    &cs.shape,
+                    viewport,
+                    &mut seen_backdrop,
+                    &mut rects,
+                    &mut text_rects,
+                );
+            }
+            assert!(
+                seen_backdrop,
+                "{theme:?}: expected blocking transfer overlay full-viewport backdrop rect"
+            );
+
+            // No floating card border or drop shadow anywhere in the overlay layer.
+            let bordered_or_shadowed: Vec<_> = rects
+                .iter()
+                .filter(|(_, _, stroke, blur)| {
+                    *blur > 0.0 || (stroke.width > 0.0 && stroke.color != Color32::TRANSPARENT)
+                })
+                .collect();
+            assert!(
+                bordered_or_shadowed.is_empty(),
+                "{theme:?}: transfer overlay must have no card frame or shadow, found {bordered_or_shadowed:?}"
+            );
+
+            let find = |needle: &str| {
+                text_rects
+                    .iter()
+                    .find(|(s, _)| s == needle)
+                    .map(|(_, r)| *r)
+                    .unwrap_or_else(|| {
+                        panic!("{theme:?}: missing text '{needle}' in {text_rects:?}")
+                    })
+            };
+
+            let title_r = find("Importing Backup");
+            let sub_r = find("notes-backup.pcraftpkg");
+            let stage_r = find("Verifying notebooks and preferences...");
+            let footer_r = find("Keep this window open while files are being processed.");
+            let detail_r = find("56.8 MB · 55%");
+
+            // Progress bar track sits just below stage_r and above footer_r.
+            let bar_r = rects
+                .iter()
+                .find(|(r, _, _, _)| (6.0..=8.0).contains(&r.height()) && r.width() >= 400.0)
+                .map(|(r, _, _, _)| *r)
+                .expect("progress bar track rect");
+
+            assert!(
+                (title_r.left() - sub_r.left()).abs() <= 1.0,
+                "{theme:?}: title and subtitle must share left edge"
+            );
+            assert!(
+                (stage_r.left() - bar_r.left()).abs() <= 1.0
+                    && (footer_r.left() - bar_r.left()).abs() <= 1.0
+                    && (detail_r.right() - bar_r.right()).abs() <= 1.5,
+                "{theme:?}: stage/footer/detail must align to progress bar edges"
+            );
+            assert!(
+                (footer_r.center().y - detail_r.center().y).abs() <= 2.0,
+                "{theme:?}: footer and detail readout must sit on the same row (footer={footer_r:?}, detail={detail_r:?})"
+            );
+            assert!(
+                bar_r.top() - stage_r.bottom() <= 16.0 && footer_r.top() - bar_r.bottom() <= 20.0,
+                "{theme:?}: tight web-splash vertical rhythm expected (stage={stage_r:?}, bar={bar_r:?}, footer={footer_r:?})"
+            );
+            let group_center_y = (title_r.top().min(bar_r.top()) + footer_r.bottom()) * 0.5;
+            assert!(
+                (group_center_y - viewport.center().y).abs() <= 18.0,
+                "{theme:?}: overlay content must be vertically centered (group_center_y={group_center_y}, viewport_center={})",
+                viewport.center().y
+            );
+            assert!(
+                (bar_r.center().x - viewport.center().x).abs() <= 2.0,
+                "{theme:?}: overlay content must be horizontally centered"
+            );
+        }
+
+        // Narrow viewport stacks detail_label cleanly above wrapped footer text without overflow.
+        let ctx = egui::Context::default();
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "Alice" }),
+            )
+            .unwrap();
+        let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+        let (_keep_tx_narrow, rx_narrow) = mpsc::channel();
+        app.blocking_transfer = Some(BlockingTransferState::new(
+            TransferKind::PackageBackupImport {
+                file_name: "very-long-backup-archive-name-for-mobile-layout.pcraftpkg".to_string(),
+            },
+            TransferPhase::RunningBackupImport { rx: rx_narrow },
+            TransferProgressView {
+                fraction: 0.55,
+                stage_label: "Verifying notebooks and preferences...".to_string(),
+                detail_label: "56.8 MB · 55%".to_string(),
+            },
+        ));
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 640.0));
+        let mut warmup_narrow = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                time: Some(0.1),
+                ..Default::default()
+            },
+            |ui| {
+                app.show_ui(ui);
+            },
+        );
+        warmup_narrow.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                time: Some(0.2),
+                ..Default::default()
+            },
+            |ui| {
+                app.show_ui(ui);
+            },
+        );
+        let shapes_narrow = std::mem::take(&mut out.shapes);
+        out.textures_delta.clear();
+        let mut seen_narrow_backdrop = false;
+        let mut detail_r = None;
+        let mut footer_r = None;
+        fn visit_narrow(
+            shape: &egui::Shape,
+            viewport: Rect,
+            seen_backdrop: &mut bool,
+            detail_r: &mut Option<Rect>,
+            footer_r: &mut Option<Rect>,
+        ) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.rect == viewport && r.stroke.width == 0.0 && r.blur_width == 0.0 =>
+                {
+                    *seen_backdrop = true;
+                    *detail_r = None;
+                    *footer_r = None;
+                }
+                egui::Shape::Text(t) if *seen_backdrop => {
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    if t.galley.text() == "56.8 MB · 55%" {
+                        *detail_r = Some(r);
+                    } else if t.galley.text().starts_with("Keep this window open") {
+                        *footer_r = Some(r);
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit_narrow(s, viewport, seen_backdrop, detail_r, footer_r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &shapes_narrow {
+            visit_narrow(
+                &cs.shape,
+                narrow,
+                &mut seen_narrow_backdrop,
+                &mut detail_r,
+                &mut footer_r,
+            );
+        }
+        assert!(seen_narrow_backdrop, "narrow overlay backdrop rect");
+        let detail_r = detail_r.expect("detail readout on narrow viewport");
+        let footer_r = footer_r.expect("footer notice on narrow viewport");
+        assert!(
+            footer_r.top() >= detail_r.bottom(),
+            "narrow viewport should stack footer below detail readout (detail={detail_r:?}, footer={footer_r:?})"
+        );
+        assert!(
+            footer_r.right() <= narrow.right() && detail_r.right() <= narrow.right(),
+            "narrow viewport text must stay inside viewport bounds"
+        );
     }
 }
