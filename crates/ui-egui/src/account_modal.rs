@@ -5999,7 +5999,13 @@ pub(crate) fn show_unified_modal(
     let dialog_height = UNIFIED_ACCOUNT_MODAL_HEIGHT.min(max_dialog_h).floor_ui();
     let inner_w = (dialog_width - 2.0).max(160.0).floor_ui();
     let inner_h = (dialog_height - 2.0).max(160.0).floor_ui();
-    let split_layout = dialog_width >= 640.0 && dialog_height >= 420.0;
+    let non_ime_vp_h = (full_viewport.height() - app.view.safe_insets.top).max(viewport.height());
+    let split_min_h = if app.view.safe_insets.ime_bottom > 0.5 && non_ime_vp_h >= 480.0 {
+        260.0
+    } else {
+        420.0
+    };
+    let split_layout = dialog_width >= 640.0 && dialog_height >= split_min_h;
 
     let tag = active.id_tag();
     let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
@@ -6033,13 +6039,12 @@ pub(crate) fn show_unified_modal(
         0.0,
         ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
-    let safe_shift = viewport.center() - full_viewport.center();
     let allow_close = crate::modal::is_modal_closable(app, active);
 
     let mut outcome = UnifiedModalOutcome::default();
     let modal_resp = egui::Area::new(modal_id)
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
+        .anchor(egui::Align2::CENTER_CENTER, settle_offset)
         .default_size(Vec2::new(dialog_width, dialog_height))
         .constrain_to(viewport)
         .fade_in(false)
@@ -6376,175 +6381,190 @@ fn draw_unified_left_rail(
     let busy = app.view.account.auth_busy
         || app.view.account.password_reset.busy
         || app.view.account.convert_busy;
-    rail_ui.add_enabled_ui(!busy, |ui| match app.view.account.modal_mode {
-        AccountModalMode::Add => {
-            if draw_rail_option_card(
-                ui,
-                "unified_rail_add_server",
-                content_w,
-                UnifiedRailOption {
-                    icon: Icon::Server,
-                    title: "Sync Server",
-                    subtitle: "Self-hosted sync server",
-                    selected: app.view.account.add_account_mode == AddAccountMode::Server,
-                },
-                t,
-            )
-            .clicked()
-                && app.view.account.add_account_mode != AddAccountMode::Server
-            {
-                app.view.account.add_account_mode = AddAccountMode::Server;
-                app.view.account.error_message = None;
-                app.view.account.status_message = None;
-                app.view.account.select_local_error = None;
-            }
-            ui.add_space(10.0);
-            if draw_rail_option_card(
-                ui,
-                "unified_rail_add_local",
-                content_w,
-                UnifiedRailOption {
-                    icon: Icon::FolderLaptop,
-                    title: "Local Account",
-                    subtitle: "Offline only on this device",
-                    selected: app.view.account.add_account_mode == AddAccountMode::Local,
-                },
-                t,
-            )
-            .clicked()
-                && app.view.account.add_account_mode != AddAccountMode::Local
-            {
-                app.view.account.add_account_mode = AddAccountMode::Local;
-                app.view.account.error_message = None;
-                app.view.account.status_message = None;
-                app.view.account.select_local_error = None;
-                app.view.account.select_local_focus_pending = true;
-            }
-        }
-        AccountModalMode::Edit => {
-            if app.session.is_signed_in() {
-                let items = [
-                    (
-                        EditServerSection::Profile,
-                        "unified_rail_edit_profile",
-                        Icon::Account,
-                        "Profile",
-                        "Name, @username & email",
-                    ),
-                    (
-                        EditServerSection::Security,
-                        "unified_rail_edit_security",
-                        Icon::Lock,
-                        "Security",
-                        "Password & encryption",
-                    ),
-                    (
-                        EditServerSection::SyncServer,
-                        "unified_rail_edit_sync",
-                        Icon::Server,
-                        "Sync Server",
-                        "URL, status & session",
-                    ),
-                ];
-                for (idx, (section, salt, icon, title, sub)) in items.into_iter().enumerate() {
-                    if idx > 0 {
-                        ui.add_space(10.0);
-                    }
-                    if draw_rail_option_card(
-                        ui,
-                        salt,
-                        content_w,
-                        UnifiedRailOption {
-                            icon,
-                            title,
-                            subtitle: sub,
-                            selected: app.view.account.edit_server_section == section,
-                        },
-                        t,
-                    )
-                    .clicked()
-                        && app.view.account.edit_server_section != section
-                    {
-                        app.view.account.edit_server_section = section;
-                        app.view.account.error_message = None;
-                        app.view.account.status_message = None;
-                        app.view.account.clear_pending_forget_server();
-                    }
+    let mut draw_rail_cards = |ui: &mut egui::Ui| {
+        ui.add_enabled_ui(!busy, |ui| match app.view.account.modal_mode {
+            AccountModalMode::Add => {
+                if draw_rail_option_card(
+                    ui,
+                    "unified_rail_add_server",
+                    content_w,
+                    UnifiedRailOption {
+                        icon: Icon::Server,
+                        title: "Sync Server",
+                        subtitle: "Self-hosted sync server",
+                        selected: app.view.account.add_account_mode == AddAccountMode::Server,
+                    },
+                    t,
+                )
+                .clicked()
+                    && app.view.account.add_account_mode != AddAccountMode::Server
+                {
+                    app.view.account.add_account_mode = AddAccountMode::Server;
+                    app.view.account.error_message = None;
+                    app.view.account.status_message = None;
+                    app.view.account.select_local_error = None;
                 }
-            } else {
-                let items = [
-                    (
-                        EditLocalSection::LocalProfile,
-                        "unified_rail_local_profile",
-                        Icon::FolderLaptop,
-                        "Local Account",
-                        "Nickname & workspace",
-                    ),
-                    (
-                        EditLocalSection::SyncToServer,
-                        "unified_rail_local_sync",
-                        Icon::Sync,
-                        "Sync to Server",
-                        "Upload to a sync server",
-                    ),
-                ];
-                for (idx, (section, salt, icon, title, sub)) in items.into_iter().enumerate() {
-                    if idx > 0 {
-                        ui.add_space(10.0);
+                ui.add_space(10.0);
+                if draw_rail_option_card(
+                    ui,
+                    "unified_rail_add_local",
+                    content_w,
+                    UnifiedRailOption {
+                        icon: Icon::FolderLaptop,
+                        title: "Local Account",
+                        subtitle: "Offline only on this device",
+                        selected: app.view.account.add_account_mode == AddAccountMode::Local,
+                    },
+                    t,
+                )
+                .clicked()
+                    && app.view.account.add_account_mode != AddAccountMode::Local
+                {
+                    app.view.account.add_account_mode = AddAccountMode::Local;
+                    app.view.account.error_message = None;
+                    app.view.account.status_message = None;
+                    app.view.account.select_local_error = None;
+                    app.view.account.select_local_focus_pending = true;
+                }
+            }
+            AccountModalMode::Edit => {
+                if app.session.is_signed_in() {
+                    let items = [
+                        (
+                            EditServerSection::Profile,
+                            "unified_rail_edit_profile",
+                            Icon::Account,
+                            "Profile",
+                            "Name, @username & email",
+                        ),
+                        (
+                            EditServerSection::Security,
+                            "unified_rail_edit_security",
+                            Icon::Lock,
+                            "Security",
+                            "Password & encryption",
+                        ),
+                        (
+                            EditServerSection::SyncServer,
+                            "unified_rail_edit_sync",
+                            Icon::Server,
+                            "Sync Server",
+                            "URL, status & session",
+                        ),
+                    ];
+                    for (idx, (section, salt, icon, title, sub)) in items.into_iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(10.0);
+                        }
+                        if draw_rail_option_card(
+                            ui,
+                            salt,
+                            content_w,
+                            UnifiedRailOption {
+                                icon,
+                                title,
+                                subtitle: sub,
+                                selected: app.view.account.edit_server_section == section,
+                            },
+                            t,
+                        )
+                        .clicked()
+                            && app.view.account.edit_server_section != section
+                        {
+                            app.view.account.edit_server_section = section;
+                            app.view.account.error_message = None;
+                            app.view.account.status_message = None;
+                            app.view.account.clear_pending_forget_server();
+                        }
                     }
-                    if draw_rail_option_card(
-                        ui,
-                        salt,
-                        content_w,
-                        UnifiedRailOption {
-                            icon,
-                            title,
-                            subtitle: sub,
-                            selected: app.view.account.edit_local_section == section,
-                        },
-                        t,
-                    )
-                    .clicked()
-                        && app.view.account.edit_local_section != section
-                    {
-                        app.view.account.edit_local_section = section;
-                        app.view.account.error_message = None;
-                        app.view.account.status_message = None;
-                        app.view.account.convert_error = None;
-                        if section == EditLocalSection::SyncToServer {
-                            app.view.account.convert_focus_pending = true;
+                } else {
+                    let items = [
+                        (
+                            EditLocalSection::LocalProfile,
+                            "unified_rail_local_profile",
+                            Icon::FolderLaptop,
+                            "Local Account",
+                            "Nickname & workspace",
+                        ),
+                        (
+                            EditLocalSection::SyncToServer,
+                            "unified_rail_local_sync",
+                            Icon::Sync,
+                            "Sync to Server",
+                            "Upload to a sync server",
+                        ),
+                    ];
+                    for (idx, (section, salt, icon, title, sub)) in items.into_iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(10.0);
+                        }
+                        if draw_rail_option_card(
+                            ui,
+                            salt,
+                            content_w,
+                            UnifiedRailOption {
+                                icon,
+                                title,
+                                subtitle: sub,
+                                selected: app.view.account.edit_local_section == section,
+                            },
+                            t,
+                        )
+                        .clicked()
+                            && app.view.account.edit_local_section != section
+                        {
+                            app.view.account.edit_local_section = section;
+                            app.view.account.error_message = None;
+                            app.view.account.status_message = None;
+                            app.view.account.convert_error = None;
+                            if section == EditLocalSection::SyncToServer {
+                                app.view.account.convert_focus_pending = true;
+                            }
                         }
                     }
                 }
             }
-        }
-    });
+        });
+    };
+    if rail_h < 420.0 {
+        let cards_max_h = (inner_rect.bottom() - rail_ui.cursor().top()).max(62.0);
+        egui::ScrollArea::vertical()
+            .id_salt("papercraft_unified_left_rail_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .max_height(cards_max_h)
+            .auto_shrink([false, true])
+            .show(&mut rail_ui, draw_rail_cards);
+    } else {
+        draw_rail_cards(&mut rail_ui);
+    }
 
-    // Bottom privacy note pinned to the bottom of the left rail.
-    let note_rect = Rect::from_min_max(
-        egui::pos2(
-            inner_rect.left(),
-            (inner_rect.bottom() - 40.0).max(inner_rect.top()),
-        ),
-        inner_rect.max,
-    );
-    let mut note_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(note_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    note_ui.spacing_mut().item_spacing.x = 7.0;
-    let (ir, _) = note_ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-    paint_icon(note_ui.painter(), ir, Icon::ShieldKey, t.success_fg);
-    note_ui.add(
-        egui::Label::new(
-            egui::RichText::new("Document paper, ink, and exports stay private in every mode.")
-                .size(11.0)
-                .color(t.text_muted),
-        )
-        .wrap()
-        .selectable(false),
-    );
+    // Bottom privacy note pinned to the bottom of the left rail when vertical room permits.
+    if rail_ui.cursor().top() + 46.0 <= inner_rect.bottom() {
+        let note_rect = Rect::from_min_max(
+            egui::pos2(
+                inner_rect.left(),
+                (inner_rect.bottom() - 40.0).max(inner_rect.top()),
+            ),
+            inner_rect.max,
+        );
+        let mut note_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(note_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        note_ui.spacing_mut().item_spacing.x = 7.0;
+        let (ir, _) = note_ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+        paint_icon(note_ui.painter(), ir, Icon::ShieldKey, t.success_fg);
+        note_ui.add(
+            egui::Label::new(
+                egui::RichText::new("Document paper, ink, and exports stay private in every mode.")
+                    .size(11.0)
+                    .color(t.text_muted),
+            )
+            .wrap()
+            .selectable(false),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6914,6 +6934,10 @@ fn draw_unified_body_and_footer(
     let scroll_salt = ("papercraft_unified_account_scroll", active.id_tag());
     let mut body_ui = ui.new_child(
         egui::UiBuilder::new()
+            .scope_id(egui::Id::unique((
+                "papercraft_unified_account_body_scope",
+                active.id_tag(),
+            )))
             .max_rect(body_outer)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );

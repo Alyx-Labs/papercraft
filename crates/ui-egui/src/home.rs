@@ -1473,6 +1473,7 @@ fn draw_search_input_inner(
         egui::TextEdit::singleline(&mut app.view.library_search)
             .id(edit_id)
             .desired_width(text_w)
+            .min_size(Vec2::new(text_w, inner_rect.height().max(0.0)))
             .font(egui::FontId::proportional(
                 crate::form_input::FORM_INPUT_FONT_SIZE,
             ))
@@ -1488,9 +1489,10 @@ fn draw_search_input_inner(
     if focus_now {
         search_resp.request_focus();
     }
-    crate::record_text_edit_snapshot(
+    crate::record_text_edit_snapshot_with_hit_rect(
         child.ctx(),
         &search_resp,
+        box_rect,
         &app.view.library_search,
         false,
         false,

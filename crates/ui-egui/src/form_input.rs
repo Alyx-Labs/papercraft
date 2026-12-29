@@ -12,6 +12,7 @@ pub(crate) const FORM_INPUT_HEIGHT: f32 = 40.0;
 pub(crate) const COMPACT_INPUT_HEIGHT: f32 = 34.0;
 /// Height for monospace hex color fields inside color pickers.
 pub(crate) const HEX_INPUT_HEIGHT: f32 = 32.0;
+const SHELL_PRESS_FOCUS_ID: &str = "papercraft_form_input_shell_press_focus";
 /// Shared corner radius for all form input shells.
 pub(crate) const FORM_INPUT_RADIUS: u8 = 9;
 /// Readable body text size for standard form inputs.
@@ -362,6 +363,135 @@ fn paint_trailing(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ShellPressState {
+    edit_id: egui::Id,
+    released_pass: Option<u64>,
+}
+
+fn suppress_shell_focus_surrender(
+    ui: &egui::Ui,
+    box_rect: Rect,
+    excluded_rect: Rect,
+    edit_id: egui::Id,
+) -> Option<egui::SurrenderFocusOn> {
+    if !ui.is_enabled() || !ui.ctx().memory(|m| m.has_focus(edit_id)) {
+        return None;
+    }
+    let (any_click, is_decidedly_dragging) = ui.input(|i| {
+        (
+            i.pointer.any_click(),
+            i.pointer.is_decidedly_dragging(),
+        )
+    });
+    if !any_click || is_decidedly_dragging {
+        return None;
+    }
+    let key = egui::Id::unique(SHELL_PRESS_FOCUS_ID);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let stored_matches = ui
+        .ctx()
+        .data(|d| d.get_temp::<ShellPressState>(key))
+        .is_some_and(|st| st.edit_id == edit_id && st.released_pass.is_none_or(|rp| rp == pass));
+    let pointer_in_shell = ui.rect_contains_pointer(box_rect)
+        && (!excluded_rect.is_positive() || !ui.rect_contains_pointer(excluded_rect));
+    if !stored_matches && !pointer_in_shell {
+        return None;
+    }
+    let prev = ui.ctx().options_mut(|o| {
+        std::mem::replace(
+            &mut o.input_options.surrender_focus_on,
+            egui::SurrenderFocusOn::Never,
+        )
+    });
+    Some(prev)
+}
+
+fn restore_shell_focus_surrender(ui: &egui::Ui, prev: Option<egui::SurrenderFocusOn>) {
+    if let Some(prev) = prev {
+        ui.ctx().options_mut(|o| {
+            o.input_options.surrender_focus_on = prev;
+        });
+    }
+}
+
+fn preserve_shell_focus(
+    ui: &egui::Ui,
+    box_rect: Rect,
+    excluded_rect: Rect,
+    edit_id: egui::Id,
+    resp: &egui::Response,
+    suppressed_action: bool,
+) {
+    let pointer_in_shell = ui.rect_contains_pointer(box_rect)
+        && (!excluded_rect.is_positive() || !ui.rect_contains_pointer(excluded_rect));
+    let (primary_pressed, primary_released, primary_clicked, any_down, is_decidedly_dragging) = ui
+        .input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.primary_clicked(),
+                i.pointer.any_down(),
+                i.pointer.is_decidedly_dragging(),
+            )
+        });
+    let key = egui::Id::unique(SHELL_PRESS_FOCUS_ID);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let stored = ui.ctx().data(|d| d.get_temp::<ShellPressState>(key));
+    let active_stored = stored.filter(|st| st.released_pass.is_none_or(|rp| rp == pass));
+    if stored.is_some() && active_stored.is_none() {
+        ui.ctx().data_mut(|d| d.remove::<ShellPressState>(key));
+    }
+
+    if ui.is_enabled() && !suppressed_action && pointer_in_shell && primary_pressed {
+        if !resp.has_focus() {
+            resp.request_focus();
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                key,
+                ShellPressState {
+                    edit_id,
+                    released_pass: (primary_released || primary_clicked).then_some(pass),
+                },
+            );
+        });
+    } else if let Some(st) = active_stored
+        && st.edit_id == edit_id
+    {
+        if st.released_pass.is_none() && (primary_released || primary_clicked) {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    key,
+                    ShellPressState {
+                        edit_id,
+                        released_pass: Some(pass),
+                    },
+                );
+            });
+            if ui.is_enabled()
+                && !suppressed_action
+                && !is_decidedly_dragging
+                && !resp.has_focus()
+                && ui.ctx().memory(|m| m.focused()).is_none()
+            {
+                resp.request_focus();
+            }
+        } else if st.released_pass.is_none() && !any_down {
+            ui.ctx().data_mut(|d| d.remove::<ShellPressState>(key));
+        }
+    } else if active_stored.is_none()
+        && ui.is_enabled()
+        && !suppressed_action
+        && pointer_in_shell
+        && primary_clicked
+        && !resp.has_focus()
+        && ui.ctx().memory(|m| m.focused()).is_none()
+    {
+        resp.request_focus();
+    }
+}
+
 /// Allocates and renders a unified single-line form input.
 pub(crate) fn draw_text_input(
     ui: &mut egui::Ui,
@@ -435,7 +565,7 @@ pub(crate) fn draw_text_input_in_rect(
     let mut edit = egui::TextEdit::singleline(value)
         .id(edit_id)
         .desired_width(text_w)
-        .min_size(Vec2::new(text_w, 0.0))
+        .min_size(Vec2::new(text_w, inner_rect.height().max(0.0)))
         .font(font_id_for_spec(&spec))
         .margin(egui::Margin::ZERO)
         .align(egui::Align2::LEFT_CENTER)
@@ -445,11 +575,6 @@ pub(crate) fn draw_text_input_in_rect(
         edit = edit.char_limit(limit);
     }
 
-    let resp = child.add(edit);
-    crate::record_text_edit_snapshot(child.ctx(), &resp, value, false, false);
-    let lost_focus = resp.lost_focus();
-    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
-    let cleared = paint_trailing(&mut child, spec.trailing, value, &resp, t);
     let trailing_right_zone = if has_trailing {
         Rect::from_min_max(
             egui::pos2(box_rect.right() - pad_x - 24.0, box_rect.top()),
@@ -458,15 +583,15 @@ pub(crate) fn draw_text_input_in_rect(
     } else {
         Rect::NOTHING
     };
-    if ui.is_enabled()
-        && !resp.has_focus()
-        && !cleared
-        && ui.rect_contains_pointer(box_rect)
-        && !ui.rect_contains_pointer(trailing_right_zone)
-        && ui.input(|i| i.pointer.primary_pressed())
-    {
-        resp.request_focus();
-    }
+    let prev_surrender =
+        suppress_shell_focus_surrender(ui, box_rect, trailing_right_zone, edit_id);
+    let resp = child.add(edit);
+    restore_shell_focus_surrender(ui, prev_surrender);
+    let cleared = paint_trailing(&mut child, spec.trailing, value, &resp, t);
+    preserve_shell_focus(ui, box_rect, trailing_right_zone, edit_id, &resp, cleared);
+    let lost_focus = resp.lost_focus();
+    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
+    crate::record_text_edit_snapshot_with_hit_rect(child.ctx(), &resp, box_rect, value, false, false);
     let changed = resp.changed() || cleared;
 
     FormInputOutcome {
@@ -530,7 +655,7 @@ pub(crate) fn draw_password_input(
         .id(edit_id)
         .password(!*show_password)
         .desired_width(text_w)
-        .min_size(Vec2::new(text_w, 0.0))
+        .min_size(Vec2::new(text_w, inner_rect.height().max(0.0)))
         .font(font_id_for_spec(&spec))
         .margin(egui::Margin::ZERO)
         .align(egui::Align2::LEFT_CENTER)
@@ -540,10 +665,13 @@ pub(crate) fn draw_password_input(
         edit = edit.char_limit(limit);
     }
 
+    let eye_zone = Rect::from_min_max(
+        egui::pos2(box_rect.right() - 11.0 - toggle_w, box_rect.top()),
+        box_rect.max,
+    );
+    let prev_surrender = suppress_shell_focus_surrender(ui, box_rect, eye_zone, edit_id);
     let resp = child.add(edit);
-    crate::record_text_edit_snapshot(child.ctx(), &resp, password, false, true);
-    let lost_focus = resp.lost_focus();
-    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
+    restore_shell_focus_surrender(ui, prev_surrender);
 
     let (btn_rect, btn_resp) = child.allocate_exact_size(Vec2::splat(24.0), Sense::click());
     if child.is_rect_visible(btn_rect) {
@@ -573,15 +701,17 @@ pub(crate) fn draw_password_input(
     if toggle_clicked {
         *show_password = !*show_password;
     }
-    if ui.is_enabled()
-        && !resp.has_focus()
-        && !toggle_clicked
-        && ui.rect_contains_pointer(box_rect)
-        && !ui.rect_contains_pointer(btn_rect)
-        && ui.input(|i| i.pointer.primary_pressed())
-    {
-        resp.request_focus();
-    }
+    preserve_shell_focus(ui, box_rect, btn_rect, edit_id, &resp, toggle_clicked);
+    let lost_focus = resp.lost_focus();
+    let enter_pressed = lost_focus && child.input(|i| i.key_pressed(egui::Key::Enter));
+    crate::record_text_edit_snapshot_with_hit_rect(
+        child.ctx(),
+        &resp,
+        box_rect,
+        password,
+        false,
+        true,
+    );
 
     let changed = resp.changed();
     FormInputOutcome {
@@ -630,8 +760,11 @@ pub(crate) fn draw_multiline_input(
         edit = edit.char_limit(limit);
     }
 
+    let prev_surrender = suppress_shell_focus_surrender(ui, box_rect, Rect::NOTHING, edit_id);
     let resp = child.add_sized(inner_rect.size(), edit);
-    crate::record_text_edit_snapshot(child.ctx(), &resp, value, true, false);
+    restore_shell_focus_surrender(ui, prev_surrender);
+    preserve_shell_focus(ui, box_rect, Rect::NOTHING, edit_id, &resp, false);
+    crate::record_text_edit_snapshot_with_hit_rect(child.ctx(), &resp, box_rect, value, true, false);
     let lost_focus = resp.lost_focus();
     let changed = resp.changed();
 

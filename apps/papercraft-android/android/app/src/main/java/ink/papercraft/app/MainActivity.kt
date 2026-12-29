@@ -321,6 +321,10 @@ class MainActivity : GameActivity() {
     private var lastImeInputType: Int = 0
     private var lastImeActionId: Int = 0
     private var lastImeOptions: Int = 0
+    private var imeVisibleInActiveSession: Boolean = false
+    private var activeImeSessionStartedUptimeMs: Long = 0L
+    @Volatile
+    private var lastRawImeVisible: Boolean = false
 
     private var activeSaveRequest: PendingSaveRequest? = null
     private val pendingSaveQueue = ArrayDeque<PendingSaveRequest>()
@@ -495,18 +499,32 @@ class MainActivity : GameActivity() {
         registerActivityResultLaunchers()
         smallestScreenWidthDp = resolveSmallestScreenWidthDp(resources.configuration)
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, windowInsets ->
             val sysBars = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
             val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val rawImeVisible = ime.bottom > 0
+            lastRawImeVisible = rawImeVisible
+            if (rawImeVisible) {
+                imeVisibleInActiveSession = true
+            }
+            val contentView = findViewById<View>(android.R.id.content)
+            var alreadyShrunkBottomPx = 0
+            if (contentView != null && window.decorView.height > 0 && contentView.height > 0) {
+                contentView.getLocationInWindow(contentOrigin)
+                val contentBottom = contentOrigin[1] + contentView.height
+                alreadyShrunkBottomPx = max(0, window.decorView.height - contentBottom)
+            }
             val density = max(resources.displayMetrics.density, 1.0f)
             val topDp = sysBars.top / density
-            val bottomDp = max(sysBars.bottom, ime.bottom) / density
+            val rawBottomPx = max(sysBars.bottom, ime.bottom)
+            val bottomDp = max(0, rawBottomPx - alreadyShrunkBottomPx) / density
             val leftDp = sysBars.left / density
             val rightDp = sysBars.right / density
-            val imeDp = ime.bottom / density
+            val imeDp = max(0, ime.bottom - alreadyShrunkBottomPx) / density
             val changed = !insetsSentToNative ||
                 kotlin.math.abs(topDp - lastInsetsDp[0]) > 0.01f ||
                 kotlin.math.abs(bottomDp - lastInsetsDp[1]) > 0.01f ||
@@ -1672,13 +1690,18 @@ class MainActivity : GameActivity() {
             super.stateChanged(newState, dismissed)
         }
         if (!suppressTextInputCallback && rustBridgeReady && newState != null) {
+            val elapsedMs = SystemClock.uptimeMillis() - activeImeSessionStartedUptimeMs
+            val allowDismissed = dismissed && (
+                (imeVisibleInActiveSession && (!lastRawImeVisible || elapsedMs >= 350L)) ||
+                    elapsedMs >= 450L
+                )
             safeNativeCall {
                 nativeOnTextInputState(
                     activeImeSessionGen,
                     newState.text ?: "",
                     newState.selectionStart,
                     newState.selectionEnd,
-                    dismissed,
+                    allowDismissed,
                 )
             }
         }
@@ -1704,6 +1727,8 @@ class MainActivity : GameActivity() {
         val isMultiline = (flags and IME_SESSION_FLAG_MULTILINE) != 0
         runOnUiThread {
             activeImeSessionGen = sessionGen
+            activeImeSessionStartedUptimeMs = SystemClock.uptimeMillis()
+            imeVisibleInActiveSession = lastRawImeVisible
             val inputType = when {
                 isPassword -> InputType.TYPE_CLASS_TEXT or
                     InputType.TYPE_TEXT_VARIATION_PASSWORD or
@@ -1739,7 +1764,7 @@ class MainActivity : GameActivity() {
                     lastImeOptions = imeOptions
                 }
                 setTextInputState(State(text, clampedStart, clampedEnd, -1, -1))
-                if (wasInitialized && editorInfoChanged && lastInsetsDp[4] > 0.5f) {
+                if (wasInitialized && editorInfoChanged && lastRawImeVisible) {
                     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     currentFocus?.let { imm?.restartInput(it) }
                 }

@@ -234,12 +234,11 @@ pub(crate) fn show_illustrated_modal(
         0.0,
         ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
-    let safe_shift = viewport.center() - full_viewport.center();
 
     let max_total_h = (viewport.height() - 16.0).max(80.0).floor_ui();
     let modal_resp = egui::Area::new(modal_id)
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
+        .anchor(egui::Align2::CENTER_CENTER, settle_offset)
         .default_size(egui::vec2(
             dialog_width,
             540.0_f32.min(max_total_h).floor_ui(),

@@ -1394,7 +1394,6 @@ fn show_dialog(
         0.0,
         ((1.0 - motion.eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
-    let safe_shift = viewport.center() - full_viewport.center();
     let allow_close = is_modal_closable(app, active);
 
     let surface_size_id = ui.make_persistent_id((
@@ -1431,7 +1430,7 @@ fn show_dialog(
         .round_ui();
         modal_area.fixed_pos(fixed_pos)
     } else {
-        modal_area.anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
+        modal_area.anchor(egui::Align2::CENTER_CENTER, settle_offset)
     };
     let default_h = (cached_chrome_h + spec.min_body_height.max(160.0))
         .min((viewport.height() - outer_v_pad).max(100.0))

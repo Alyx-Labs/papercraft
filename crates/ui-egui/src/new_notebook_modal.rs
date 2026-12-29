@@ -249,7 +249,13 @@ fn show_mode_with_flow(
     let dialog_height = PREFERRED_HEIGHT.min(max_dialog_h).floor_ui();
     let inner_w = (dialog_width - 2.0).max(160.0).floor_ui();
     let inner_h = (dialog_height - 2.0).max(160.0).floor_ui();
-    let split_layout = dialog_width >= 660.0 && dialog_height >= 420.0;
+    let non_ime_vp_h = (full_viewport.height() - app.view.safe_insets.top).max(viewport.height());
+    let split_min_h = if app.view.safe_insets.ime_bottom > 0.5 && non_ime_vp_h >= 480.0 {
+        260.0
+    } else {
+        420.0
+    };
+    let split_layout = dialog_width >= 660.0 && dialog_height >= split_min_h;
 
     let tag = mode.active_modal().id_tag();
     let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
@@ -286,11 +292,10 @@ fn show_mode_with_flow(
         0.0,
         ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
-    let safe_shift = viewport.center() - full_viewport.center();
 
     let modal_resp = egui::Area::new(modal_id)
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, settle_offset + safe_shift)
+        .anchor(Align2::CENTER_CENTER, settle_offset)
         .default_size(vec2(dialog_width, dialog_height))
         .constrain_to(viewport)
         .fade_in(false)
@@ -904,6 +909,19 @@ fn draw_left_sidebar(
     }
 }
 
+fn notebook_input_id(
+    ui: &egui::Ui,
+    mode: NotebookModalMode,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> Id {
+    Id::unique((
+        "papercraft_notebook_modal_input",
+        ui.layer_id().id,
+        mode.id_salt(),
+        salt,
+    ))
+}
+
 fn draw_title_input_block(
     app: &mut PaperCraftApp,
     mode: NotebookModalMode,
@@ -913,7 +931,7 @@ fn draw_title_input_block(
     ui.label(RichText::new("Title").size(12.5).color(t.text_muted));
     ui.add_space(5.0);
 
-    let edit_id = ui.make_persistent_id((mode.id_salt(), "title_input"));
+    let edit_id = notebook_input_id(ui, mode, "title_input");
     let avail_w = ui.available_width().max(120.0);
     let title_buf = title_mut(app, mode);
     let _ = crate::form_input::draw_text_input(
@@ -1310,7 +1328,7 @@ fn draw_organization_controls(
         let tag_out = crate::form_input::draw_text_input(
             ui,
             crate::form_input::FormInputSpec::compact(
-                ui.make_persistent_id((mode.id_salt(), "sidebar_tag_input")),
+                notebook_input_id(ui, mode, "sidebar_tag_input"),
                 input_w,
                 "Add tags...",
             )
@@ -1503,7 +1521,7 @@ fn draw_tag_chip_inline_edit(
 ) -> (bool, bool) {
     let mut cancel_edit = false;
     let mut commit_edit = false;
-    let edit_id = ui.make_persistent_id((mode.id_salt(), "inline_tag_edit", idx));
+    let edit_id = notebook_input_id(ui, mode, ("inline_tag_edit", idx));
     let save_btn_id = ui.make_persistent_id((mode.id_salt(), "inline_tag_save", idx));
     let valid_edit = can_commit_inline_tag_edit(tag_snapshot, idx, &app.view.tag_edit_draft);
     let box_w = (avail_w - 64.0).clamp(64.0, 130.0);
