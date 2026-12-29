@@ -274,6 +274,115 @@ where
     Ok(outcome)
 }
 
+/// Atomically encrypts any genuine unencrypted PaperCraft artifacts left on disk (for example,
+/// after an interrupted local-to-sync conversion) while leaving already-encrypted (`PCE1`),
+/// wrong-account, and corrupted files completely untouched for normal repository isolation.
+pub fn encrypt_unencrypted_legacy_files_in_place(
+    repo: &dyn LocalNotebookRepository,
+    ctx: &AccountKeyContext,
+) -> Result<InPlaceEncryptOutcome, StorageError> {
+    let mut targets: Vec<(RepositoryArea, String, ArtifactKind, &'static str, Vec<u8>)> =
+        Vec::new();
+    for area in [RepositoryArea::Root, RepositoryArea::Trash] {
+        let entries = repo.list_entries(area)?;
+        for entry in entries {
+            if entry.is_dir || entry.is_symlink || is_secret_or_lock_filename(&entry.name) {
+                continue;
+            }
+            let Some((kind, entity_id)) = artifact_spec(area, &entry.name) else {
+                continue;
+            };
+            let Ok(original) = repo.read_bytes(area, &entry.name) else {
+                continue;
+            };
+            if is_pce1_envelope(&original) {
+                continue;
+            }
+            if !looks_like_plaintext_papercraft_artifact(kind, &original) {
+                continue;
+            }
+            targets.push((area, entry.name, kind, entity_id, original));
+        }
+    }
+    if targets.is_empty() {
+        return Ok(InPlaceEncryptOutcome::default());
+    }
+
+    repo.verify_writable()?;
+    let mut outcome = InPlaceEncryptOutcome::default();
+    let mut backups: Vec<(RepositoryArea, String, String)> = Vec::new();
+
+    for (area, name, kind, entity_id, original) in targets {
+        let backup_name = format!("{name}{E2EE_MIGRATION_BACKUP_SUFFIX}");
+        if let Err(err) = repo.write_bytes_atomic(area, &backup_name, &original) {
+            let _ = repo.remove_file(area, &backup_name);
+            rollback_backups(repo, &backups);
+            return Err(err);
+        }
+        backups.push((area, name.clone(), backup_name));
+
+        let sealed = match ctx.seal(kind, entity_id, &original) {
+            Ok(s) => s,
+            Err(err) => {
+                rollback_backups(repo, &backups);
+                return Err(map_crypto_err(err));
+            }
+        };
+        if let Err(err) = repo.write_bytes_atomic(area, &name, &sealed) {
+            rollback_backups(repo, &backups);
+            return Err(err);
+        }
+        let verified = match repo.read_bytes(area, &name) {
+            Ok(v) => v,
+            Err(err) => {
+                rollback_backups(repo, &backups);
+                return Err(err);
+            }
+        };
+        let decrypted = match ctx.open(kind, entity_id, &verified) {
+            Ok(d) => d,
+            Err(err) => {
+                rollback_backups(repo, &backups);
+                return Err(map_crypto_err(err));
+            }
+        };
+        if decrypted != original {
+            rollback_backups(repo, &backups);
+            return Err(StorageError::VerificationFailed(format!(
+                "encrypted verification mismatch for `{name}`"
+            )));
+        }
+        outcome.encrypted_files = outcome.encrypted_files.saturating_add(1);
+        outcome.total_bytes = outcome.total_bytes.saturating_add(sealed.len() as u64);
+    }
+
+    for (area, _, backup_name) in backups {
+        let _ = repo.remove_file(area, &backup_name);
+    }
+    Ok(outcome)
+}
+
+fn looks_like_plaintext_papercraft_artifact(kind: ArtifactKind, bytes: &[u8]) -> bool {
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(4)
+        .collect::<Vec<u8>>();
+    match kind {
+        ArtifactKind::StudioPrefs | ArtifactKind::SyncManifest => {
+            trimmed.first() == Some(&b'{')
+                && serde_json::from_slice::<serde_json::Value>(bytes).is_ok()
+        }
+        ArtifactKind::LocalNotebook => {
+            bytes.starts_with(b"PCFT")
+                || (trimmed.first() == Some(&b'{')
+                    && serde_json::from_slice::<serde_json::Value>(bytes).is_ok())
+        }
+        _ => false,
+    }
+}
+
 fn rollback_backups(
     repo: &dyn LocalNotebookRepository,
     backups: &[(RepositoryArea, String, String)],

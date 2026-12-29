@@ -2774,18 +2774,28 @@ impl Session {
                     &keep_disk_probe,
                     &keep_repo_factory,
                 ) {
-                let repo: Arc<dyn LocalNotebookRepository> =
-                    if crate::e2ee::repo_has_encrypted_data(raw_repo.as_ref())
-                        || auth.user.e2ee_state
-                            == papercraft_sync_protocol::E2eeAccountState::Active
+                let repo: Arc<dyn LocalNotebookRepository> = if crate::e2ee::repo_has_encrypted_data(
+                    raw_repo.as_ref(),
+                ) || auth.user.e2ee_state
+                    == papercraft_sync_protocol::E2eeAccountState::Active
+                {
+                    if !keep_root_locked
+                        && let Err(err) = papercraft_sync::encrypt_unencrypted_legacy_files_in_place(
+                            raw_repo.as_ref(),
+                            ctx,
+                        )
                     {
-                        Arc::new(papercraft_sync::EncryptedNotebookRepository::new(
-                            raw_repo,
-                            ctx.clone(),
-                        ))
-                    } else {
-                        raw_repo
-                    };
+                        log::warn!(
+                            "Could not encrypt leftover unencrypted account files on load: {err}"
+                        );
+                    }
+                    Arc::new(papercraft_sync::EncryptedNotebookRepository::new(
+                        raw_repo,
+                        ctx.clone(),
+                    ))
+                } else {
+                    raw_repo
+                };
                 Self::open_desktop_workspace_repo(repo, keep_root_locked, keep_root_reason.clone())
             } else {
                 Self::open_desktop_workspace_for_owner(
@@ -3080,8 +3090,34 @@ impl Session {
     pub fn complete_local_account_conversion(
         &mut self,
         source_profile_id: &str,
-        mut auth: ActiveAccountSession,
+        auth: ActiveAccountSession,
         initial_pull: SyncPullResponse,
+    ) {
+        let defer_local_encryption = self.sync.desktop_root.is_some()
+            && (auth.user.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active
+                || initial_pull.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active);
+        self.complete_local_account_conversion_with_key(
+            source_profile_id,
+            auth,
+            initial_pull,
+            None,
+            defer_local_encryption,
+        );
+    }
+
+    /// Finalizes local-to-cloud conversion with explicit encryption handoff control.
+    ///
+    /// When `defer_local_encryption` is `true` (Desktop/Android), the newly moved/bound folder
+    /// still holds unencrypted local files until the blocking encryption overlay runs in place,
+    /// so the session opens the raw folder cleanly in `Upgrading` state first without mounting
+    /// `EncryptedNotebookRepository` over plaintext files.
+    pub fn complete_local_account_conversion_with_key(
+        &mut self,
+        source_profile_id: &str,
+        mut auth: ActiveAccountSession,
+        mut initial_pull: SyncPullResponse,
+        key_ctx: Option<papercraft_sync::AccountKeyContext>,
+        defer_local_encryption: bool,
     ) {
         auth.server_url =
             normalize_server_url(&auth.server_url).unwrap_or_else(|_| auth.server_url.clone());
@@ -3198,7 +3234,17 @@ impl Session {
         if is_active_local {
             self.sync.manifest.owner_id = None;
         }
-        self.enter_online_server_session(auth, initial_pull);
+        if defer_local_encryption {
+            if auth.user.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active {
+                auth.user.e2ee_state = papercraft_sync_protocol::E2eeAccountState::Upgrading;
+            }
+            if initial_pull.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active {
+                initial_pull.e2ee_state = papercraft_sync_protocol::E2eeAccountState::Upgrading;
+            }
+            self.enter_online_server_session_inner(auth, initial_pull, None, false);
+        } else {
+            self.enter_online_server_session_with_key(auth, initial_pull, key_ctx, true);
+        }
     }
 
     /// Returns the number of notebooks stored in a saved local profile on this device.

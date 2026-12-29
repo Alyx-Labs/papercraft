@@ -215,8 +215,9 @@ impl Session {
             .map(|p| (OwnerId::LocalProfile(p.local_profile_id.clone()), None))
     }
 
-    /// Constructs a [`LocalNotebookRepository`] for `location` belonging to `(owner, server_url)`.
-    pub(crate) fn build_repository_for_location(
+    /// Constructs an unwrapped raw [`LocalNotebookRepository`] for `location` belonging to
+    /// `(owner, server_url)` (never wrapped in `EncryptedNotebookRepository`).
+    pub(crate) fn build_raw_repository_for_location(
         &self,
         owner: &OwnerId,
         server_url: Option<&str>,
@@ -230,19 +231,15 @@ impl Session {
         match location {
             StorageLocation::Default => {
                 let dir = AccountDirectoryManager::default_fs_dir(desktop_root, owner, server_url);
-                let raw: Arc<dyn LocalNotebookRepository> = Arc::new(
+                Ok(Arc::new(
                     FsNotebookRepository::new(dir, StorageLocation::Default)
                         .with_disk_space_probe(self.sync.disk_space_probe.clone()),
-                );
-                Ok(self.wrap_repo_if_unlocked(raw, owner))
+                ))
             }
-            StorageLocation::CustomPath { path } => {
-                let raw: Arc<dyn LocalNotebookRepository> = Arc::new(
-                    FsNotebookRepository::new(path.clone(), location.clone())
-                        .with_disk_space_probe(self.sync.disk_space_probe.clone()),
-                );
-                Ok(self.wrap_repo_if_unlocked(raw, owner))
-            }
+            StorageLocation::CustomPath { path } => Ok(Arc::new(
+                FsNotebookRepository::new(path.clone(), location.clone())
+                    .with_disk_space_probe(self.sync.disk_space_probe.clone()),
+            )),
             StorageLocation::CustomUri { .. } | StorageLocation::SecurityScopedBookmark { .. } => {
                 let Some(ref factory) = self.sync.repository_factory else {
                     return Err(StorageError::InvalidLocation(
@@ -250,10 +247,20 @@ impl Session {
                             .to_string(),
                     ));
                 };
-                let raw = factory(location)?;
-                Ok(self.wrap_repo_if_unlocked(raw, owner))
+                factory(location)
             }
         }
+    }
+
+    /// Constructs a [`LocalNotebookRepository`] for `location` belonging to `(owner, server_url)`.
+    pub(crate) fn build_repository_for_location(
+        &self,
+        owner: &OwnerId,
+        server_url: Option<&str>,
+        location: &StorageLocation,
+    ) -> Result<Arc<dyn LocalNotebookRepository>, StorageError> {
+        let raw = self.build_raw_repository_for_location(owner, server_url, location)?;
+        Ok(self.wrap_repo_if_unlocked(raw, owner))
     }
 
     /// Returns a UI-ready summary of the active account's current local storage location.

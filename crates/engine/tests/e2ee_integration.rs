@@ -549,3 +549,217 @@ fn uniform_pcraftpkg_works_identically_across_local_standard_and_e2ee() {
         &[secret_title.as_bytes(), secret_body.as_bytes()],
     );
 }
+
+#[derive(Default)]
+struct PersistentTestKeyStore {
+    entries: Mutex<std::collections::HashMap<String, [u8; 32]>>,
+}
+
+impl papercraft_sync::SecureKeyStore for PersistentTestKeyStore {
+    fn backend_name(&self) -> &'static str {
+        "TestPersistentKeyStore"
+    }
+
+    fn is_persistent(&self) -> bool {
+        true
+    }
+
+    fn load_dek(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<AccountDek>, papercraft_sync::KeyStoreError> {
+        let guard = self.entries.lock().unwrap();
+        Ok(guard
+            .get(account_id)
+            .and_then(|b| AccountDek::from_bytes(b).ok()))
+    }
+
+    fn store_dek(
+        &self,
+        account_id: &str,
+        dek: &AccountDek,
+    ) -> Result<(), papercraft_sync::KeyStoreError> {
+        let mut guard = self.entries.lock().unwrap();
+        guard.insert(account_id.to_string(), *dek.as_bytes());
+        Ok(())
+    }
+
+    fn delete_dek(&self, account_id: &str) -> Result<(), papercraft_sync::KeyStoreError> {
+        let mut guard = self.entries.lock().unwrap();
+        guard.remove(account_id);
+        Ok(())
+    }
+}
+
+#[test]
+fn local_to_cloud_conversion_with_active_state_and_persistent_keystore_encrypts_cleanly() {
+    let root = temp_dir("conv_active_ks");
+    let keystore: Arc<dyn papercraft_sync::SecureKeyStore> =
+        Arc::new(PersistentTestKeyStore::default());
+
+    let mut sess = Session::open_desktop_library(root.0.clone());
+    sess.configure_key_store(Arc::clone(&keystore));
+    sess.complete_first_access_nickname("Alice").unwrap();
+    let local_id = sess
+        .active_local_profile()
+        .unwrap()
+        .local_profile_id
+        .clone();
+
+    let title = "ConvertedActiveNote99";
+    let body = "PlaintextBeforeEncrypt77";
+    sess.execute("notebook.create", &json!({ "title": title }))
+        .unwrap();
+    sess.execute(
+        "text.insert",
+        &json!({ "text": body, "x": 15.0, "y": 25.0 }),
+    )
+    .unwrap();
+    sess.save_library().unwrap();
+    sess.save_prefs().unwrap();
+
+    // Server returns Active immediately for brand-new Standard Encryption accounts.
+    let mut auth = sample_cloud_auth(
+        "u-conv-active",
+        "alice@example.com",
+        E2eeAccountState::Active,
+    );
+    auth.user.encryption_mode = papercraft_sync_protocol::AccountEncryptionMode::ServerManaged;
+    let dek = Arc::new(AccountDek::generate().unwrap());
+    let kctx = AccountKeyContext::new(&auth.user.user_id, 1, Arc::clone(&dek));
+
+    sess.complete_local_account_conversion_with_key(
+        &local_id,
+        auth.clone(),
+        empty_pull(auth.user.clone()),
+        None,
+        true,
+    );
+    assert!(
+        !sess.local_storage_status().prefs_locked,
+        "studio_prefs.json must open cleanly before local encryption runs"
+    );
+    assert!(
+        sess.notebooks.iter().any(|n| n.title == title),
+        "converted notebook must stay loaded before local encryption runs"
+    );
+
+    let job = sess.prepare_e2ee_upgrade_job(kctx).unwrap();
+    let mut noop = |_d: usize, _t: usize, _s: &str| {};
+    let completed = job.execute(&mut noop).unwrap();
+    assert!(completed.encrypted_files >= 2);
+    sess.finish_post_conversion_encryption(completed, true);
+
+    let cloud_dir = sess.active_storage_fs_path().unwrap();
+    assert_dir_has_zero_plaintext(&cloud_dir, &[title.as_bytes(), body.as_bytes()]);
+    drop(sess);
+
+    // Restart with the same persistent OS keystore: must auto-unlock cleanly with zero warnings.
+    let mut reopened = Session::open_desktop_library(root.0.clone());
+    reopened.configure_key_store(Arc::clone(&keystore));
+    assert!(reopened.try_auto_unlock_active_cloud_account());
+    assert!(!reopened.is_cloud_e2ee_locked());
+    assert!(!reopened.local_storage_status().prefs_locked);
+    assert!(reopened.notebooks.iter().any(|n| n.title == title));
+}
+
+#[test]
+fn startup_auto_unlock_heals_leftover_unencrypted_files_while_isolating_wrong_account() {
+    let root = temp_dir("heal_interrupted_conv");
+    let keystore: Arc<dyn papercraft_sync::SecureKeyStore> =
+        Arc::new(PersistentTestKeyStore::default());
+
+    let mut auth = sample_cloud_auth("u-heal-conv", "heal@example.com", E2eeAccountState::Active);
+    auth.user.encryption_mode = papercraft_sync_protocol::AccountEncryptionMode::ServerManaged;
+    let dek = Arc::new(AccountDek::generate().unwrap());
+    let kctx = AccountKeyContext::new(&auth.user.user_id, 1, Arc::clone(&dek));
+
+    // Create a converted account session and persist DEK into keystore, then simulate an
+    // interrupted conversion by replacing on-disk files with plaintext studio_prefs + .pcraft.
+    let mut sess = Session::open_desktop_library(root.0.clone());
+    sess.configure_key_store(Arc::clone(&keystore));
+    sess.enter_online_server_session_with_key(
+        auth.clone(),
+        empty_pull(auth.user.clone()),
+        Some(kctx),
+        true,
+    );
+    let acct_dir = sess.active_storage_fs_path().unwrap();
+    drop(sess);
+
+    let title = "HealedInterruptedNote42";
+    let mut doc = papercraft_doc::Document {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: title.to_string(),
+        ..Default::default()
+    };
+    doc.sync_active_to_pages();
+    let plain_pcraft = papercraft_format::save_document_bytes(&doc).unwrap();
+    fs::write(acct_dir.join("nb_interrupted_0001.pcraft"), &plain_pcraft).unwrap();
+    fs::write(
+        acct_dir.join("studio_prefs.json"),
+        serde_json::to_vec_pretty(&papercraft_doc::UserStudioConfig::default()).unwrap(),
+    )
+    .unwrap();
+
+    // Also plant a foreign-account PCE1 file to verify healing never touches foreign ciphertext.
+    let foreign_dek = Arc::new(AccountDek::generate().unwrap());
+    let foreign_ctx = AccountKeyContext::new("u-foreign-other", 1, foreign_dek);
+    let foreign_blob = foreign_ctx
+        .seal(
+            papercraft_sync::ArtifactKind::LocalNotebook,
+            "nb_foreign.pcraft",
+            b"foreign",
+        )
+        .unwrap();
+    fs::write(acct_dir.join("nb_foreign.pcraft"), &foreign_blob).unwrap();
+
+    let mut reopened = Session::open_desktop_library(root.0.clone());
+    reopened.configure_key_store(Arc::clone(&keystore));
+    assert!(reopened.try_auto_unlock_active_cloud_account());
+    assert!(!reopened.is_cloud_e2ee_locked());
+    assert!(
+        !reopened.local_storage_status().prefs_locked,
+        "healed studio_prefs.json must load cleanly without read-only lock"
+    );
+    assert!(
+        reopened.notebooks.iter().any(|n| n.title == title),
+        "healed notebook must load cleanly after startup recovery"
+    );
+    let st = reopened.local_storage_status();
+    let isolated = st
+        .wrong_account_notebook_files
+        .iter()
+        .any(|f| f == "nb_foreign.pcraft")
+        || st
+            .encrypted_foreign_files
+            .iter()
+            .any(|f| f == "nb_foreign.pcraft")
+        || st
+            .corrupt_notebook_files
+            .iter()
+            .any(|f| f == "nb_foreign.pcraft");
+    assert!(
+        isolated,
+        "foreign-account PCE1 file must remain isolated: {st:?}"
+    );
+    assert!(
+        reopened.prepare_sync_batch().unwrap().tombstones.is_empty(),
+        "isolated foreign file must not emit false tombstones"
+    );
+    assert!(
+        papercraft_sync::is_pce1_envelope(
+            &fs::read(acct_dir.join("nb_interrupted_0001.pcraft")).unwrap()
+        ),
+        "healed notebook must now be encrypted as PCE1 on disk"
+    );
+    assert!(
+        papercraft_sync::is_pce1_envelope(&fs::read(acct_dir.join("studio_prefs.json")).unwrap()),
+        "healed studio_prefs.json must now be encrypted as PCE1 on disk"
+    );
+    // Foreign file bytes must remain completely untouched.
+    assert_eq!(
+        fs::read(acct_dir.join("nb_foreign.pcraft")).unwrap(),
+        foreign_blob
+    );
+}

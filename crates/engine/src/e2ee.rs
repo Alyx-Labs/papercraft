@@ -325,6 +325,14 @@ impl Session {
         let repo: Arc<dyn LocalNotebookRepository> = if repo_has_encrypted_data(raw_repo.as_ref())
             || acct.user.e2ee_state == E2eeAccountState::Active
         {
+            if !self.sync.root_storage_locked
+                && let Err(err) = papercraft_sync::encrypt_unencrypted_legacy_files_in_place(
+                    raw_repo.as_ref(),
+                    &ctx,
+                )
+            {
+                log::warn!("Could not encrypt leftover unencrypted account files on unlock: {err}");
+            }
             Arc::new(EncryptedNotebookRepository::new(raw_repo, ctx))
         } else {
             raw_repo
@@ -388,11 +396,13 @@ impl Session {
         self.library.promote_view_dirty_to_dirty();
         self.sync_flush_dirty_flags_to_manifest();
         self.sync_reconcile_folders();
-        self.save_library().map_err(StorageError::Io)?;
-        if !self.library.storage_status.prefs_locked {
-            self.save_prefs().map_err(StorageError::Io)?;
+        if !self.sync.cloud_e2ee_locked {
+            self.save_library().map_err(StorageError::Io)?;
+            if !self.library.storage_status.prefs_locked {
+                self.save_prefs().map_err(StorageError::Io)?;
+            }
+            self.persist_manifest_checked().map_err(StorageError::Io)?;
         }
-        self.persist_manifest_checked().map_err(StorageError::Io)?;
 
         let owner = OwnerId::CloudUser(acct.user.user_id.clone());
         let server_url = acct.server_url;
@@ -402,7 +412,7 @@ impl Session {
             Some(&server_url),
         );
         let raw_repo =
-            self.build_repository_for_location(&owner, Some(&server_url), &current_loc)?;
+            self.build_raw_repository_for_location(&owner, Some(&server_url), &current_loc)?;
         self.library.write_frozen = true;
 
         Ok(PreparedE2eeUpgrade {
@@ -487,6 +497,45 @@ impl Session {
         }
         self.sync.manifest.prefs_dirty = true;
         self.sync.prefs_dirty_pending = false;
+        let _ = self.persist_manifest_checked();
+        self.bump_revision();
+    }
+
+    /// Finalizes local encryption right after converting a local profile into an encrypted
+    /// synced account: persists the DEK in the OS key store, mounts the encrypted repository,
+    /// marks the account `Active`, and avoids forcing redundant re-uploads of already-synced items.
+    pub fn finish_post_conversion_encryption(
+        &mut self,
+        completed: CompletedE2eeUpgrade,
+        persist_to_keystore: bool,
+    ) {
+        let mode = self.active_encryption_mode();
+        let target_mode = if mode.is_encrypted() {
+            mode
+        } else {
+            AccountEncryptionMode::EndToEnd
+        };
+        if persist_to_keystore && let Some(ref acct) = self.sync.active_server_session {
+            self.store_dek_for_account(
+                acct.server_id.as_deref(),
+                &acct.server_url,
+                &acct.user.user_id,
+                completed.key_ctx.dek(),
+            );
+        }
+        self.sync.active_key_ctx = Some(completed.key_ctx);
+        self.sync.cloud_e2ee_locked = false;
+        if let Some(ref mut acct) = self.sync.active_server_session {
+            acct.user.encryption_mode = target_mode;
+            acct.user.e2ee_state = E2eeAccountState::Active;
+            self.sync.global.upsert_cached_server_session(acct.clone());
+            self.sync.global.remember_server_account(acct);
+            self.sync_persist_global_state();
+        }
+        self.library.repo = Some(completed.encrypted_repo);
+        self.library.write_frozen = false;
+        self.sync_reconcile_slots();
+        self.sync_reconcile_folders();
         let _ = self.persist_manifest_checked();
         self.bump_revision();
     }

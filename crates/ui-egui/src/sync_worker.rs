@@ -1830,20 +1830,27 @@ fn apply_convert_local_ok_event(
     if let Some(bundle) = key_bundle {
         app.session.set_active_e2ee_key_bundle(Some(bundle));
     }
-    if let Some(ref kctx) = unlocked_key_ctx {
-        app.session.store_dek_for_account(
-            auth.server_id.as_deref(),
-            &auth.server_url,
-            &auth.user.user_id,
-            kctx.dek(),
-        );
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let defer_local_encryption =
+        unlocked_key_ctx.is_some() && app.session.desktop_root_dir().is_some();
+    #[cfg(target_arch = "wasm32")]
+    let defer_local_encryption = false;
+
     prepare_workspace_switch(app);
     app.view.account.apply_convert_local_ok(&server_url, &label);
     app.view.account.sync_identity_from_session(Some(&auth));
     app.view.account.disconnect_notice = None;
-    app.session
-        .complete_local_account_conversion(&source_profile_id, auth, initial_pull);
+    app.session.complete_local_account_conversion_with_key(
+        &source_profile_id,
+        auth,
+        initial_pull,
+        if defer_local_encryption {
+            None
+        } else {
+            unlocked_key_ctx.clone()
+        },
+        defer_local_encryption,
+    );
     app.sync_worker.next_retry_delay_ms = 8_000.0;
     app.sync_worker.startup_sync_queued = true;
     app.sync_worker.last_attempt_ui_ms = ctx.input(|i| i.time * 1000.0);
@@ -1853,15 +1860,11 @@ fn apply_convert_local_ok_event(
     }
     if let Some(kctx) = unlocked_key_ctx {
         #[cfg(not(target_arch = "wasm32"))]
-        if app.session.desktop_root_dir().is_some() {
+        if defer_local_encryption {
             crate::transfer_overlay::start_e2ee_upgrade_overlay(app, kctx, true, ctx);
-        } else {
-            let _ = app.session.unlock_active_cloud_account(kctx, true);
         }
         #[cfg(target_arch = "wasm32")]
-        {
-            let _ = app.session.unlock_active_cloud_account(kctx, true);
-        }
+        let _ = kctx;
     }
 }
 

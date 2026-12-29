@@ -1264,11 +1264,11 @@ fn apply_finished_e2ee_upgrade(
     match res {
         Ok(completed) => {
             let count = completed.encrypted_files;
-            app.session.finish_e2ee_upgrade(completed, true);
             app.sync_worker.paused_for_migration = false;
             app.blocking_transfer = None;
             if is_post_conversion {
-                app.session.mark_active_cloud_e2ee_active();
+                app.session
+                    .finish_post_conversion_encryption(completed, true);
                 app.view.storage_status_feedback = Some((
                     false,
                     format!("Account converted and encrypted ({count} files protected)."),
@@ -1289,6 +1289,7 @@ fn apply_finished_e2ee_upgrade(
                     );
                 }
             } else {
+                app.session.finish_e2ee_upgrade(completed, true);
                 app.view.storage_status_feedback = Some((
                     false,
                     format!("Local files encrypted ({count} files). Syncing encrypted data…"),

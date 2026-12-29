@@ -41,7 +41,7 @@ pub use e2ee_sync::{
 };
 pub use encrypted_repository::{
     E2EE_MIGRATION_BACKUP_SUFFIX, EncryptedNotebookRepository, InPlaceEncryptOutcome,
-    encrypt_repository_in_place,
+    encrypt_repository_in_place, encrypt_unencrypted_legacy_files_in_place,
 };
 pub use engine::{
     SyncCycleDriver, outcome_from_full_pull, run_e2ee_sync_cycle_with_recovery_and_info,
