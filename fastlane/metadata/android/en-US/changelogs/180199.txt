@@ -1,0 +1,8 @@
+Features:
+- Synced account encryption (Standard Encryption and opt-in E2EE) with .enc storage and device keystores.
+- Per-account local storage folders with safe migration and rollback.
+- Unified Account & Sync modal, Themes picker, and smoother Infinite Flow scrolling.
+
+Bug Fixes:
+- Defaulted mobile toolbar to Top instead of Left on compact phones.
+- Fixed Android modal/keyboard flicker, SAF entry mapping, encryption conversion recovery, and Linux Secret Service build.
