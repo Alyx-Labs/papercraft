@@ -2269,7 +2269,7 @@ fn draw_styled_icon_button_with_opts(
                 response.id.with("prs"),
                 enabled && response.is_pointer_button_down_on(),
             ),
-            select_t: crate::motion::hover_factor(
+            select_t: crate::motion::select_factor(
                 ui.ctx(),
                 response.id.with("sel"),
                 enabled && selected,
@@ -3071,7 +3071,6 @@ struct SwitchPaintCtx<'a> {
     pressed_flags: &'a [bool],
     metrics: &'a SwitchMetrics,
     layout: SwitchLayout,
-    immediate_active: bool,
 }
 
 fn interact_switch_segments(
@@ -3113,7 +3112,6 @@ fn animate_active_pill(
     target_r: Rect,
     animate_y: bool,
     snap_to_target: bool,
-    immediate_target: bool,
 ) -> Rect {
     let rel_x0 = target_r.left() - track_rect.left();
     let rel_x1 = target_r.right() - track_rect.left();
@@ -3130,13 +3128,13 @@ fn animate_active_pill(
         }
     }
     let step_pill = |id: egui::Id, target: f32| {
-        let value = crate::motion::eased_value(ctx, id, target, crate::motion::MICRO_DURATION_S);
-        if !immediate_target || (value - target).abs() <= f32::EPSILON {
-            return value;
-        }
-        let predicted_half_frame = ctx.input(|i| i.predicted_dt.max(0.0) * 0.5);
-        let advance = (predicted_half_frame / crate::motion::MICRO_DURATION_S).clamp(0.0, 1.0);
-        crate::motion::lerp_f32(value, target, advance)
+        crate::motion::eased_value_with_easing(
+            ctx,
+            id,
+            target,
+            crate::motion::SWITCH_DURATION_S,
+            crate::motion::ease_standard,
+        )
     };
     let anim_x0 = track_rect.left() + step_pill(x0_id, rel_x0);
     let anim_x1 = track_rect.left() + step_pill(x1_id, rel_x1);
@@ -3236,7 +3234,7 @@ fn paint_switch_track_and_segments(
     let snap_from_none = valid_active.is_some() && !prev_has_active;
     ui.ctx()
         .data_mut(|d| d.insert_temp(prev_has_active_id, valid_active.is_some()));
-    let pill_alpha = crate::motion::hover_factor(ui.ctx(), has_active_id, valid_active.is_some());
+    let pill_alpha = crate::motion::select_factor(ui.ctx(), has_active_id, valid_active.is_some());
     if let Some(active_idx) = valid_active {
         ui.ctx()
             .data_mut(|d| d.insert_temp(last_pill_idx_id, active_idx));
@@ -3258,7 +3256,6 @@ fn paint_switch_track_and_segments(
             paint.seg_rects[active_idx],
             animate_y,
             snap_from_none,
-            paint.immediate_active,
         );
         let fill = pal.active_fill.gamma_multiply(pill_alpha);
         if pal.on_header {
@@ -3291,7 +3288,7 @@ fn paint_switch_track_and_segments(
         let is_active = paint.active == Some(idx);
         let enabled_t =
             crate::motion::enabled_factor(ui.ctx(), paint.track_id.with(("en", idx)), opt.enabled);
-        let select_t = crate::motion::hover_factor(
+        let select_t = crate::motion::select_factor(
             ui.ctx(),
             paint.track_id.with(("sel", idx)),
             opt.enabled && is_active,
@@ -3467,7 +3464,6 @@ pub fn segmented_switch_with_dividers(
             pressed_flags: &pressed_flags,
             metrics: &metrics,
             layout,
-            immediate_active: clicked.is_some(),
         },
         false,
         t,
@@ -3549,7 +3545,6 @@ pub fn segmented_switch_grid(
             pressed_flags: &pressed_flags,
             metrics: &metrics,
             layout,
-            immediate_active: clicked.is_some(),
         },
         true,
         t,
@@ -3638,7 +3633,7 @@ pub fn toggle_switch(
 
     if ui.is_rect_visible(rect) {
         let base_id = ui.make_persistent_id(id_salt);
-        let anim_t = crate::motion::hover_factor(ui.ctx(), base_id, *on);
+        let anim_t = crate::motion::select_factor(ui.ctx(), base_id, *on);
         let hover_t = crate::motion::hover_factor(
             ui.ctx(),
             base_id.with("hov"),
@@ -3740,6 +3735,177 @@ pub fn toggle_switch(
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
+    }
+}
+
+/// Renders a full-width, word-wrapping checkbox row with smooth standard-easing state transitions.
+pub fn animated_checkbox_row(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    checked: &mut bool,
+    label: &str,
+    font_size: f32,
+    enabled: bool,
+    t: &Tokens,
+) -> Response {
+    let interactive = enabled && ui.is_enabled();
+    let box_size = 18.0_f32;
+    let gap = 9.0_f32;
+    let avail_w = ui.available_width().max(box_size + gap + 32.0);
+    let label_w = (avail_w - box_size - gap).max(32.0);
+
+    let mut job = egui::text::LayoutJob::single_section(
+        label.to_string(),
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(font_size),
+            color: t.text,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = label_w;
+    let galley = ui.painter().layout_job(job);
+    let line_h = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(font_size)));
+    let is_multiline = galley.size().y > line_h * 1.35;
+    let row_h = galley.size().y.max(box_size) + 4.0;
+
+    let sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (row_rect, mut resp) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), sense);
+    let base_id = ui.make_persistent_id(id_salt);
+    if interactive && resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+        ui.ctx().request_repaint();
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, interactive, *checked, label)
+    });
+
+    if ui.is_rect_visible(row_rect) {
+        let sel_t = crate::motion::select_factor(ui.ctx(), base_id.with("sel"), *checked);
+        let hov_t = crate::motion::hover_factor(
+            ui.ctx(),
+            base_id.with("hov"),
+            interactive && resp.hovered(),
+        );
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            base_id.with("prs"),
+            interactive && resp.is_pointer_button_down_on(),
+        );
+        let enabled_t = crate::motion::enabled_factor(ui.ctx(), base_id.with("en"), interactive);
+
+        let box_top = if is_multiline {
+            row_rect.top() + 2.0
+        } else {
+            row_rect.center().y - box_size * 0.5
+        };
+        let box_rect = Rect::from_min_size(pos2(row_rect.left(), box_top), Vec2::splat(box_size))
+            .shrink(0.75 * press_t);
+
+        let rest_fill = crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hov_t * 0.45);
+        let on_fill = crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, hov_t * 0.5);
+        let fill = crate::motion::lerp_color(rest_fill, on_fill, sel_t)
+            .gamma_multiply(crate::motion::lerp_f32(0.55, 1.0, enabled_t));
+        let rest_border = crate::motion::lerp_color(t.control_border(), t.accent, hov_t * 0.55);
+        let border = crate::motion::lerp_color(rest_border, t.primary_btn_bg, sel_t)
+            .gamma_multiply(crate::motion::lerp_f32(0.55, 1.0, enabled_t));
+
+        let p = ui.painter();
+        if hov_t > 0.02 {
+            let halo = t.accent.gamma_multiply(0.10 * hov_t);
+            crate::squircle::paint_squircle_filled(p, box_rect.expand(3.0), 8.0, halo);
+        }
+        crate::squircle::paint_squircle(p, box_rect, 5.0, fill, Stroke::new(1.25, border));
+        if sel_t > 0.02 {
+            let scale = crate::motion::lerp_f32(0.55, 1.0, sel_t);
+            let check_rect = Rect::from_center_size(box_rect.center(), Vec2::splat(12.5 * scale));
+            let check_fg = t
+                .primary_btn_fg
+                .gamma_multiply(sel_t * crate::motion::lerp_f32(0.55, 1.0, enabled_t));
+            paint_icon(p, check_rect, Icon::Check, check_fg);
+        }
+        if interactive && resp.has_focus() {
+            crate::squircle::paint_squircle_stroke(
+                p,
+                box_rect.expand(2.0),
+                6.5,
+                Stroke::new(2.0, t.focus_ring_color()),
+            );
+        }
+
+        let text_fg =
+            crate::motion::lerp_color(t.text_muted.gamma_multiply(0.70), t.text, enabled_t);
+        let text_y = if is_multiline {
+            row_rect.top() + 2.0
+        } else {
+            row_rect.center().y - galley.size().y * 0.5
+        };
+        p.galley_with_override_text_color(
+            pos2(row_rect.left() + box_size + gap, text_y),
+            galley,
+            text_fg,
+        );
+    }
+
+    if interactive {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Interaction state for [`paint_animated_radio`].
+#[derive(Clone, Copy, Debug)]
+pub struct RadioVisualState {
+    pub selected: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub enabled: bool,
+}
+
+/// Paints a smooth animated radio button dot indicator using standard easing.
+pub fn paint_animated_radio(
+    ui: &egui::Ui,
+    center: Pos2,
+    id: egui::Id,
+    state: RadioVisualState,
+    t: &Tokens,
+) {
+    let sel_t = crate::motion::select_factor(ui.ctx(), id.with("radio_sel"), state.selected);
+    let hov_t = crate::motion::hover_factor(
+        ui.ctx(),
+        id.with("radio_hov"),
+        state.enabled && state.hovered,
+    );
+    let press_t = crate::motion::press_factor(
+        ui.ctx(),
+        id.with("radio_prs"),
+        state.enabled && state.pressed,
+    );
+    let enabled_t = crate::motion::enabled_factor(ui.ctx(), id.with("radio_en"), state.enabled);
+    let alpha = crate::motion::lerp_f32(0.55, 1.0, enabled_t);
+    let radius = 8.0 - 0.6 * press_t;
+    let p = ui.painter();
+
+    if hov_t > 0.02 {
+        p.circle_filled(center, radius + 3.0, t.accent.gamma_multiply(0.10 * hov_t));
+    }
+    let rest_border = crate::motion::lerp_color(t.control_border(), t.accent, hov_t * 0.55);
+    let border = crate::motion::lerp_color(rest_border, t.accent, sel_t).gamma_multiply(alpha);
+    let fill = t.field_bg.gamma_multiply(alpha);
+    p.circle_filled(center, radius, fill);
+    p.circle_stroke(
+        center,
+        radius,
+        Stroke::new(crate::motion::lerp_f32(1.25, 1.75, sel_t), border),
+    );
+    if sel_t > 0.02 {
+        let dot_r = 4.2 * sel_t;
+        p.circle_filled(center, dot_r, t.accent.gamma_multiply(sel_t * alpha));
     }
 }
 
@@ -5821,12 +5987,45 @@ mod tests {
             "clicking segmented_switch must schedule immediate animation repaint"
         );
 
-        // The click frame itself must already have moved the painted pill rightwards toward segment 1.
-        let x0_after = find_pill_left(&release_shapes, t.segmented_pill_bg())
+        // On the click frame, the transition begins cleanly with standard ease-in (no snap),
+        // moves smoothly partway toward segment 1 over the next frames, and settles at segment 1.
+        let x0_click = find_pill_left(&release_shapes, t.segmented_pill_bg())
             .expect("active pill shape on click frame");
         assert!(
-            x0_after > x0_before + 1.0,
-            "pill animation must advance toward clicked segment on click frame (before={x0_before}, after={x0_after})"
+            (x0_click - x0_before).abs() <= 1.0,
+            "standard ease-in must not jump abruptly on click frame (before={x0_before}, click={x0_click})"
+        );
+        let mut x0_mid = x0_click;
+        for step in 1..=3 {
+            let (mid_shapes, _, _) = run_frame(
+                0.27 + f64::from(step) * 0.03,
+                Vec::new(),
+                &mut active_idx,
+                &mut seg1_rect,
+            );
+            x0_mid = find_pill_left(&mid_shapes, t.segmented_pill_bg())
+                .expect("active pill shape mid-transition");
+        }
+        assert!(
+            x0_mid > x0_before + 1.0 && x0_mid < seg1_rect.left() - 1.0,
+            "pill animation must glide smoothly partway toward segment 1 (before={x0_before}, mid={x0_mid}, target={})",
+            seg1_rect.left()
+        );
+        let mut x0_settled = x0_mid;
+        for step in 4..=10 {
+            let (settled_shapes, _, _) = run_frame(
+                0.27 + f64::from(step) * 0.03,
+                Vec::new(),
+                &mut active_idx,
+                &mut seg1_rect,
+            );
+            x0_settled = find_pill_left(&settled_shapes, t.segmented_pill_bg())
+                .expect("active pill shape settled");
+        }
+        assert!(
+            (x0_settled - seg1_rect.left()).abs() <= 4.0,
+            "pill animation must settle on segment 1 (settled={x0_settled}, target={})",
+            seg1_rect.left()
         );
     }
 

@@ -262,21 +262,16 @@ pub(crate) fn show_font_picker_trigger(
         Sense::click(),
     );
     let hovered = resp.hovered();
-    let hover_t = crate::motion::hover_factor(ui.ctx(), id_salt.with("h"), hovered || active);
+    let hover_t = crate::motion::hover_factor(ui.ctx(), id_salt.with("h"), hovered && !active);
+    let select_t = crate::motion::select_factor(ui.ctx(), id_salt.with("s"), active);
     let field_hover =
         crate::motion::lerp_color(t.field_bg, t.text, if t.is_dark { 0.08 } else { 0.05 });
     let border_hover = crate::motion::lerp_color(t.border, t.text_muted, 0.35);
-    let bg = if active {
-        t.accent_soft
-    } else {
-        crate::motion::lerp_color(t.field_bg, field_hover, hover_t)
-    };
-    let border = if active {
-        t.accent
-    } else {
-        crate::motion::lerp_color(t.border, border_hover, hover_t)
-    };
-    let fg = if active { t.accent } else { t.text };
+    let rest_bg = crate::motion::lerp_color(t.field_bg, field_hover, hover_t);
+    let bg = crate::motion::lerp_color(rest_bg, t.accent_soft, select_t);
+    let rest_border = crate::motion::lerp_color(t.border, border_hover, hover_t);
+    let border = crate::motion::lerp_color(rest_border, t.accent, select_t);
+    let fg = crate::motion::lerp_color(t.text, t.accent, select_t);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(8), bg);
     p.rect_stroke(

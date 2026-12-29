@@ -612,7 +612,13 @@ pub(crate) fn sync_new_notebook_from_preset(
 
 /// Closes whichever modal dialog is currently active.
 pub(crate) fn close(app: &mut PaperCraftApp) {
+    let prev = app.view.active_modal;
     app.view.active_modal = None;
+    if prev == Some(ActiveModal::EncryptionModeChoice) {
+        app.view.encryption_mode_choice.clear();
+    } else if prev == Some(ActiveModal::E2eeRecoveryKey) {
+        app.view.e2ee_recovery.clear();
+    }
     app.view.pending_delete_notebook = None;
     app.view.pending_page_reorder = None;
     app.cancel_pending_pdf_insert();
@@ -1061,6 +1067,78 @@ pub(crate) fn is_account_picker_dismissible(app: &PaperCraftApp) -> bool {
         && !app.view.account.password_reset.busy
 }
 
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+fn is_app_update_downloading(app: &PaperCraftApp) -> bool {
+    matches!(
+        app.updater.status(),
+        papercraft_updater::UpdateStatus::Downloading { .. }
+    )
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn is_app_update_downloading(_app: &PaperCraftApp) -> bool {
+    false
+}
+
+/// Returns `true` when the modal's header `X` close button may dismiss it.
+pub(crate) fn is_modal_closable(app: &PaperCraftApp, active: ActiveModal) -> bool {
+    active != ActiveModal::FirstAccessNickname
+        && active != ActiveModal::E2eeUnlock
+        && !(active == ActiveModal::SelectLocalAccount && !is_account_picker_dismissible(app))
+        && !(active == ActiveModal::ConvertLocalAccount && app.view.account.convert_busy)
+        && !(active == ActiveModal::EncryptionModeChoice && app.view.encryption_mode_choice.busy)
+        && !(active == ActiveModal::E2eeRecoveryKey && app.view.e2ee_recovery.busy)
+        && !(active == ActiveModal::AppUpdate && is_app_update_downloading(app))
+        && !(active == ActiveModal::Export && (app.is_pdf_export_active() || app.is_print_active()))
+}
+
+/// Returns `true` only for lightweight dialogs where clicking the dimmed backdrop should
+/// safely dismiss the modal. Critical security, confirmation, migration, conflict, and
+/// credential dialogs require an explicit action button.
+pub(crate) fn allow_backdrop_dismiss(app: &PaperCraftApp, active: ActiveModal) -> bool {
+    if !is_modal_closable(app, active) {
+        return false;
+    }
+    match active {
+        ActiveModal::ConfirmDeleteNotebook
+        | ActiveModal::ConfirmReorderPage
+        | ActiveModal::InsertPdfPosition
+        | ActiveModal::DeleteFolder
+        | ActiveModal::ConvertLocalAccount
+        | ActiveModal::StorageFolderConflict
+        | ActiveModal::EncryptionModeChoice
+        | ActiveModal::E2eeRecoveryKey
+        | ActiveModal::E2eeUnlock
+        | ActiveModal::FirstAccessNickname
+        | ActiveModal::WelcomeBanner
+        | ActiveModal::FirstNotebookDataNotice => false,
+        ActiveModal::InfiniteTheme => !app.session.should_show_infinite_theme_notice(),
+        ActiveModal::SelectLocalAccount => app.view.account.pending_unsynced_switch.is_none(),
+        ActiveModal::AccountSync | ActiveModal::AddAccount => {
+            !app.view.account.auth_busy
+                && !app.view.account.password_reset.busy
+                && app.view.account.pending_delete_profile_id.is_none()
+                && app.view.account.pending_forget_server_key.is_none()
+                && app.view.account.pending_unsynced_switch.is_none()
+        }
+        ActiveModal::AppUpdate => !is_app_update_downloading(app),
+        ActiveModal::Export
+        | ActiveModal::NewNotebook
+        | ActiveModal::NotebookSettings
+        | ActiveModal::TransferPages
+        | ActiveModal::NewFolder
+        | ActiveModal::RenameFolder
+        | ActiveModal::RenameNotebook
+        | ActiveModal::FolderColor
+        | ActiveModal::TagColor
+        | ActiveModal::KeyboardShortcuts
+        | ActiveModal::InfinitePresetEditor
+        | ActiveModal::SaveSticker
+        | ActiveModal::AboutLicenses
+        | ActiveModal::CustomizeToolbar => true,
+    }
+}
+
 fn dialog_subtitle_override(app: &PaperCraftApp, active: ActiveModal) -> Option<String> {
     if active != ActiveModal::Export {
         return None;
@@ -1216,11 +1294,7 @@ fn show_dialog(
         ((1.0 - motion.eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
     let safe_shift = viewport.center() - full_viewport.center();
-    let allow_close = active != ActiveModal::FirstAccessNickname
-        && !(active == ActiveModal::SelectLocalAccount && !is_account_picker_dismissible(app))
-        && !(active == ActiveModal::ConvertLocalAccount && app.view.account.convert_busy)
-        && !(active == ActiveModal::Export
-            && (app.is_pdf_export_active() || app.is_print_active()));
+    let allow_close = is_modal_closable(app, active);
 
     let surface_size_id = ui.make_persistent_id((
         "papercraft_modal_surface_size",
@@ -1355,7 +1429,11 @@ fn show_dialog(
     let pointer_in_modal = backdrop_resp
         .interact_pointer_pos()
         .is_some_and(|pos| modal_rect.contains(pos));
-    if allow_close && motion.interactive && backdrop_resp.clicked() && !pointer_in_modal {
+    if allow_backdrop_dismiss(app, active)
+        && motion.interactive
+        && backdrop_resp.clicked()
+        && !pointer_in_modal
+    {
         should_close = true;
     }
 
@@ -3993,5 +4071,98 @@ mod tests {
                 "expected Medium font on button label {lbl:?}, got {medium_labels:?}"
             );
         }
+    }
+
+    #[test]
+    fn critical_modals_block_backdrop_dismiss_while_lightweight_modals_allow_it() {
+        let mut app = PaperCraftApp::default();
+        for critical in [
+            ActiveModal::ConfirmDeleteNotebook,
+            ActiveModal::ConfirmReorderPage,
+            ActiveModal::InsertPdfPosition,
+            ActiveModal::DeleteFolder,
+            ActiveModal::ConvertLocalAccount,
+            ActiveModal::StorageFolderConflict,
+            ActiveModal::EncryptionModeChoice,
+            ActiveModal::E2eeRecoveryKey,
+            ActiveModal::E2eeUnlock,
+            ActiveModal::FirstAccessNickname,
+            ActiveModal::WelcomeBanner,
+            ActiveModal::FirstNotebookDataNotice,
+        ] {
+            assert!(
+                !allow_backdrop_dismiss(&app, critical),
+                "{critical:?} must ignore outside clicks"
+            );
+        }
+        for lightweight in [
+            ActiveModal::KeyboardShortcuts,
+            ActiveModal::AboutLicenses,
+            ActiveModal::FolderColor,
+            ActiveModal::TagColor,
+            ActiveModal::Export,
+        ] {
+            assert!(
+                allow_backdrop_dismiss(&app, lightweight),
+                "{lightweight:?} should allow outside clicks when idle"
+            );
+        }
+
+        // Verify live backdrop click leaves ConfirmDeleteNotebook open and closes KeyboardShortcuts.
+        let ctx = egui::Context::default();
+        let vp = egui::vec2(1280.0, 800.0);
+        let run =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, events: Vec<egui::Event>, t: f64| {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vp)),
+                        time: Some(t),
+                        predicted_dt: 0.05,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        show(app, ui);
+                    },
+                );
+                out.drop_without_applying_deltas();
+            };
+        let outside_click = vec![
+            egui::Event::PointerMoved(egui::pos2(8.0, 8.0)),
+            egui::Event::PointerButton {
+                pos: egui::pos2(8.0, 8.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: egui::pos2(8.0, 8.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+
+        app.view.pending_delete_notebook = Some(std::sync::Arc::clone(&app.session.doc));
+        open(&mut app, ActiveModal::ConfirmDeleteNotebook);
+        let mut t = 0.0;
+        for _ in 0..8 {
+            t += 0.05;
+            run(&ctx, &mut app, Vec::new(), t);
+        }
+        run(&ctx, &mut app, outside_click.clone(), t + 0.05);
+        assert_eq!(
+            app.view.active_modal,
+            Some(ActiveModal::ConfirmDeleteNotebook)
+        );
+
+        open(&mut app, ActiveModal::KeyboardShortcuts);
+        for _ in 0..10 {
+            t += 0.05;
+            run(&ctx, &mut app, Vec::new(), t);
+        }
+        run(&ctx, &mut app, outside_click, t + 0.05);
+        assert_eq!(app.view.active_modal, None);
     }
 }

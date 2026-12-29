@@ -5424,9 +5424,13 @@ impl PaperCraftApp {
             modal::ActiveModal::FirstAccessNickname
                 | modal::ActiveModal::WelcomeBanner
                 | modal::ActiveModal::FirstNotebookDataNotice
+                | modal::ActiveModal::E2eeRecoveryKey
+                | modal::ActiveModal::E2eeUnlock
         ) || (modal == modal::ActiveModal::InfiniteTheme
             && self.session.should_show_infinite_theme_notice())
-            || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy);
+            || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy)
+            || (modal == modal::ActiveModal::EncryptionModeChoice
+                && self.view.encryption_mode_choice.busy);
         if non_dismissible {
             return false;
         }
@@ -5473,9 +5477,13 @@ impl PaperCraftApp {
             modal::ActiveModal::FirstAccessNickname
                 | modal::ActiveModal::WelcomeBanner
                 | modal::ActiveModal::FirstNotebookDataNotice
+                | modal::ActiveModal::E2eeRecoveryKey
+                | modal::ActiveModal::E2eeUnlock
         ) || (modal == modal::ActiveModal::InfiniteTheme
             && self.session.should_show_infinite_theme_notice())
-            || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy);
+            || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy)
+            || (modal == modal::ActiveModal::EncryptionModeChoice
+                && self.view.encryption_mode_choice.busy);
         !non_dismissible
     }
 

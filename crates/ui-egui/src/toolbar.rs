@@ -690,7 +690,6 @@ struct PathSliderRenderArgs<'a> {
     display_val: f32,
     is_dragging: bool,
     hovered: bool,
-    immediate_target: bool,
 }
 
 fn paint_path_size_slider(
@@ -701,21 +700,18 @@ fn paint_path_size_slider(
     let spec = args.spec;
     let span = (spec.max - spec.min).max(f32::EPSILON);
     let target_frac = ((args.display_val - spec.min) / span).clamp(0.0, 1.0);
-    let anim_frac = ui.ctx().animate_value_with_time(
-        args.drag_id.with("frac"),
-        target_frac,
-        if args.is_dragging {
-            0.0
-        } else {
-            crate::motion::MICRO_DURATION_S
-        },
-    );
-    let anim_frac = if args.immediate_target && (anim_frac - target_frac).abs() > f32::EPSILON {
-        let predicted_half_frame = ui.ctx().input(|i| i.predicted_dt.max(0.0) * 0.5);
-        let advance = (predicted_half_frame / crate::motion::MICRO_DURATION_S).clamp(0.0, 1.0);
-        crate::motion::lerp_f32(anim_frac, target_frac, advance)
+    let frac_id = args.drag_id.with("frac");
+    let anim_frac = if args.is_dragging {
+        crate::motion::reset_eased_value(ui.ctx(), frac_id, target_frac);
+        target_frac
     } else {
-        anim_frac
+        crate::motion::eased_value_with_easing(
+            ui.ctx(),
+            frac_id,
+            target_frac,
+            crate::motion::BUTTON_DURATION_S,
+            crate::motion::ease_standard,
+        )
     }
     .clamp(0.0, 1.0);
     let hover_t = crate::motion::hover_factor(
@@ -754,7 +750,6 @@ fn draw_path_size_slider(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
     spec: &PathSizeSpec,
-    immediate_target: bool,
     t: &Tokens,
 ) -> Option<(f32, bool, bool)> {
     let (rect, resp) = ui.allocate_exact_size(
@@ -799,7 +794,6 @@ fn draw_path_size_slider(
             display_val,
             is_dragging,
             hovered: resp.hovered(),
-            immediate_target: immediate_target || emission.is_some(),
         },
         t,
     );
@@ -872,13 +866,12 @@ fn push_path_size_controls<'a>(
 
     let apply = on_apply;
     let live = live_current;
-    let changed = live_changed;
+    let _ = live_changed;
     flow.push_cohesive(PATH_SIZE_SLIDER_WIDTH, move |app, ui, t| {
         let mut live_spec = spec;
         live_spec.current = live.get();
-        let immediate_target = changed.replace(false);
         if let Some((next_size, record_history, persist_size)) =
-            draw_path_size_slider(ui, id_salt, &live_spec, immediate_target, t)
+            draw_path_size_slider(ui, id_salt, &live_spec, t)
         {
             live.set(next_size);
             apply(app, next_size, record_history, persist_size);
@@ -4537,16 +4530,20 @@ fn draw_two_channel_switch(
         let rel_y0 = target_r.top() - track_rect.top();
         let rel_y1 = target_r.bottom() - track_rect.top();
         let anim_y0 = track_rect.top()
-            + ui.ctx().animate_value_with_time(
+            + crate::motion::eased_value_with_easing(
+                ui.ctx(),
                 track_id.with("pill_y0"),
                 rel_y0,
-                crate::motion::MICRO_DURATION_S,
+                crate::motion::SWITCH_DURATION_S,
+                crate::motion::ease_standard,
             );
         let anim_y1 = track_rect.top()
-            + ui.ctx().animate_value_with_time(
+            + crate::motion::eased_value_with_easing(
+                ui.ctx(),
                 track_id.with("pill_y1"),
                 rel_y1,
-                crate::motion::MICRO_DURATION_S,
+                crate::motion::SWITCH_DURATION_S,
+                crate::motion::ease_standard,
             );
         let pill_rect = egui::Rect::from_min_max(
             egui::pos2(target_r.left(), anim_y0),
@@ -4563,7 +4560,7 @@ fn draw_two_channel_switch(
         for (idx, seg) in segments.iter().enumerate() {
             let is_active = display_idx == idx;
             let select_t =
-                crate::motion::hover_factor(ui.ctx(), track_id.with(("sel", idx)), is_active);
+                crate::motion::select_factor(ui.ctx(), track_id.with(("sel", idx)), is_active);
             let hover_t = crate::motion::hover_factor(
                 ui.ctx(),
                 track_id.with(("hov", idx)),
@@ -13271,18 +13268,20 @@ fn draw_smoothing_strength_slider(
     }
     let display_val = emission.map_or(clean_cur, |(v, _)| v);
     let is_dragging = resp.dragged_by(egui::PointerButton::Primary);
-    let anim_frac = ui
-        .ctx()
-        .animate_value_with_time(
-            drag_id.with("frac"),
+    let frac_id = drag_id.with("frac");
+    let anim_frac = if is_dragging {
+        crate::motion::reset_eased_value(ui.ctx(), frac_id, display_val);
+        display_val
+    } else {
+        crate::motion::eased_value_with_easing(
+            ui.ctx(),
+            frac_id,
             display_val,
-            if is_dragging {
-                0.0
-            } else {
-                crate::motion::MICRO_DURATION_S
-            },
+            crate::motion::BUTTON_DURATION_S,
+            crate::motion::ease_standard,
         )
-        .clamp(0.0, 1.0);
+    }
+    .clamp(0.0, 1.0);
     let hover_t = crate::motion::hover_factor(
         ui.ctx(),
         drag_id.with("hov"),

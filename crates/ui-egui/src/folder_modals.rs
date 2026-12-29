@@ -269,7 +269,7 @@ fn draw_customize_mode_switch(ui: &mut egui::Ui, tab: &mut FolderCustomizeTab, t
                             resp.hovered(),
                         );
                         let select_t =
-                            crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), active);
+                            crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), active);
                         if ui.is_rect_visible(rect) {
                             let p = ui.painter();
                             let rest_fill = crate::motion::lerp_color(

@@ -4,8 +4,10 @@ use egui::Color32;
 use papercraft_doc::UiTheme;
 
 pub const MICRO_DURATION_S: f32 = 0.14;
+pub const BUTTON_DURATION_S: f32 = 0.20;
+pub const SWITCH_DURATION_S: f32 = 0.22;
 pub const STANDARD_DURATION_S: f32 = 0.20;
-pub const PRESS_DURATION_S: f32 = 0.08;
+pub const PRESS_DURATION_S: f32 = 0.12;
 pub const TOOLTIP_DELAY_S: f32 = 0.40;
 pub const TOOLTIP_GRACE_S: f32 = 0.16;
 pub const MAX_FRAME_DT_S: f32 = 0.10;
@@ -224,19 +226,59 @@ pub fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Standard UI button & option-switch easing (`cubic-bezier(0.4, 0.0, 0.2, 1.0)`).
+#[inline]
+pub fn ease_standard(t: f32) -> f32 {
+    let t = clamp01(t);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut u = t;
+    for _ in 0..6 {
+        let x = ((1.6 * u - 1.8) * u + 1.2) * u;
+        let err = x - t;
+        if err < 0.0 {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        if err.abs() <= 1e-6 {
+            break;
+        }
+        let dx = (4.8 * u - 3.6) * u + 1.2;
+        let next = u - err / dx.max(0.5);
+        u = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    smoothstep(u)
+}
+
 #[inline]
 pub fn hover_factor(ctx: &egui::Context, id: egui::Id, active: bool) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, active, MICRO_DURATION_S, ease_out_cubic)
+    ctx.animate_bool_with_time_and_easing(id, active, BUTTON_DURATION_S, ease_standard)
+}
+
+#[inline]
+pub fn select_factor(ctx: &egui::Context, id: egui::Id, selected: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, selected, SWITCH_DURATION_S, ease_standard)
 }
 
 #[inline]
 pub fn press_factor(ctx: &egui::Context, id: egui::Id, pressed: bool) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, pressed, PRESS_DURATION_S, ease_out_cubic)
+    ctx.animate_bool_with_time_and_easing(id, pressed, PRESS_DURATION_S, ease_standard)
 }
 
 #[inline]
 pub fn enabled_factor(ctx: &egui::Context, id: egui::Id, enabled: bool) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, enabled, MICRO_DURATION_S, ease_out_cubic)
+    ctx.animate_bool_with_time_and_easing(id, enabled, BUTTON_DURATION_S, ease_standard)
 }
 
 #[inline]
@@ -260,6 +302,16 @@ struct EasedScalarState {
 }
 
 pub fn eased_value(ctx: &egui::Context, id: egui::Id, target: f32, duration_s: f32) -> f32 {
+    eased_value_with_easing(ctx, id, target, duration_s, ease_out_cubic)
+}
+
+pub fn eased_value_with_easing(
+    ctx: &egui::Context,
+    id: egui::Id,
+    target: f32,
+    duration_s: f32,
+    easing: fn(f32) -> f32,
+) -> f32 {
     if !target.is_finite() {
         return 0.0;
     }
@@ -295,7 +347,7 @@ pub fn eased_value(ctx: &egui::Context, id: egui::Id, target: f32, duration_s: f
                 st.current = if st.progress >= 1.0 {
                     st.target
                 } else {
-                    lerp_f32(st.start, st.target, ease_out_cubic(st.progress))
+                    lerp_f32(st.start, st.target, clamp01(easing(st.progress)))
                 };
                 st.last_pass_nr = pass;
             }

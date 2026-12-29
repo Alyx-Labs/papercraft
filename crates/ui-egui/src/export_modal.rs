@@ -1129,6 +1129,8 @@ pub(crate) fn draw_scope_pill(
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
     if ui.is_rect_visible(rect) {
+        let select_t =
+            crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), enabled && selected);
         let hover_t = crate::motion::hover_factor(
             ui.ctx(),
             resp.id.with("hov"),
@@ -1140,39 +1142,45 @@ pub(crate) fn draw_scope_pill(
             enabled && resp.is_pointer_button_down_on(),
         );
         let draw_rect = rect.shrink(0.35 * press_t);
-        if selected {
+        if hover_t > 0.02 || press_t > 0.02 {
+            let intensity = ((hover_t + press_t * 0.45).clamp(0.0, 1.0)) * (1.0 - select_t);
+            if intensity > 0.01 {
+                let hov_fill = if t.is_dark {
+                    egui::Color32::from_white_alpha((14.0 * intensity).round() as u8)
+                } else {
+                    egui::Color32::from_black_alpha((10.0 * intensity).round() as u8)
+                };
+                crate::squircle::paint_squircle_filled(ui.painter(), draw_rect, 8.0, hov_fill);
+            }
+        }
+        if select_t > 0.01 {
             let rim = if t.is_dark {
-                egui::Color32::from_white_alpha(18)
+                egui::Color32::from_white_alpha((18.0 * select_t).round() as u8)
             } else {
-                t.surface_rim().gamma_multiply(0.55)
+                t.surface_rim().gamma_multiply(0.55 * select_t)
             };
             crate::squircle::paint_squircle_surface(
                 ui.painter(),
                 draw_rect,
                 crate::squircle::SquircleSurface {
-                    fill: t.segmented_pill_bg(),
+                    fill: t.segmented_pill_bg().gamma_multiply(select_t),
                     stroke: Stroke::new(0.75, rim),
                     corner_radius: 8,
-                    shadow: Some(t.segmented_pill_shadow(1.0 - press_t * 0.7)),
+                    shadow: Some(t.segmented_pill_shadow(select_t * (1.0 - press_t * 0.7))),
                 },
             );
-        } else if hover_t > 0.02 || press_t > 0.02 {
-            let intensity = (hover_t + press_t * 0.45).clamp(0.0, 1.0);
-            let hov_fill = if t.is_dark {
-                egui::Color32::from_white_alpha((14.0 * intensity).round() as u8)
-            } else {
-                egui::Color32::from_black_alpha((10.0 * intensity).round() as u8)
-            };
-            crate::squircle::paint_squircle_filled(ui.painter(), draw_rect, 8.0, hov_fill);
         }
         let fg = if !enabled {
             t.text_muted.gamma_multiply(0.55)
-        } else if selected {
-            t.accent
         } else {
-            crate::motion::lerp_color(t.text_muted, t.text, hover_t)
+            let rest_fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t);
+            crate::motion::lerp_color(rest_fg, t.accent, select_t)
         };
-        let active_galley = if selected { med_galley } else { reg_galley };
+        let active_galley = if select_t >= 0.5 {
+            med_galley
+        } else {
+            reg_galley
+        };
         let text_pos = egui::emath::GuiRounding::round_ui(egui::pos2(
             draw_rect.center().x - active_galley.size().x * 0.5,
             draw_rect.center().y - active_galley.size().y * 0.5,
@@ -1687,9 +1695,9 @@ fn paint_format_card_base(
     resp: &egui::Response,
     selected: bool,
     t: &Tokens,
-) {
+) -> f32 {
     let hover_t = hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-    let selected_t = hover_factor(ui.ctx(), resp.id.with("sel"), selected);
+    let selected_t = crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), selected);
     let press_t = crate::motion::press_factor(
         ui.ctx(),
         resp.id.with("prs"),
@@ -1709,15 +1717,16 @@ fn paint_format_card_base(
         Stroke::new(1.0 + selected_t * 0.5, border),
         StrokeKind::Inside,
     );
+    selected_t
 }
 
 fn extension_badge_metrics(
     ui: &egui::Ui,
     spec: ExportFormatSpec,
-    selected: bool,
+    selected_t: f32,
     t: &Tokens,
 ) -> (std::sync::Arc<egui::Galley>, Vec2, egui::Color32) {
-    let color = if selected { t.accent } else { t.text_muted };
+    let color = lerp_color(t.text_muted, t.accent, selected_t);
     let galley = ui.painter().layout_no_wrap(
         spec.extension_tag.to_string(),
         crate::theme::ui_regular_font(11.0),
@@ -1735,13 +1744,13 @@ fn paint_extension_badge(
     rect: egui::Rect,
     galley: std::sync::Arc<egui::Galley>,
     color: egui::Color32,
-    selected: bool,
+    selected_t: f32,
     t: &Tokens,
 ) {
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(5),
-        if selected { t.accent_soft } else { t.field_bg },
+        lerp_color(t.field_bg, t.accent_soft, selected_t),
     );
     ui.painter().galley(
         pos2(
@@ -1764,20 +1773,20 @@ fn draw_document_format_card(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spec.label));
     if ui.is_rect_visible(rect) {
-        paint_format_card_base(ui, rect, &resp, selected, t);
-        let accent = if selected { t.accent } else { t.text_muted };
+        let selected_t = paint_format_card_base(ui, rect, &resp, selected, t);
+        let accent = lerp_color(t.text_muted, t.accent, selected_t);
         let icon_rect = egui::Rect::from_min_size(
             pos2(rect.left() + 14.0, rect.top() + 14.0),
             Vec2::splat(23.0),
         );
         paint_icon(ui.painter(), icon_rect, spec.icon, accent);
 
-        let (ext_galley, badge_size, ext_color) = extension_badge_metrics(ui, spec, selected, t);
+        let (ext_galley, badge_size, ext_color) = extension_badge_metrics(ui, spec, selected_t, t);
         let badge_rect = egui::Rect::from_min_size(
             pos2(rect.right() - 12.0 - badge_size.x, rect.top() + 13.0),
             badge_size,
         );
-        paint_extension_badge(ui, badge_rect, ext_galley, ext_color, selected, t);
+        paint_extension_badge(ui, badge_rect, ext_galley, ext_color, selected_t, t);
 
         let text_width = (rect.width() - 28.0).max(48.0);
         let title =
@@ -1811,15 +1820,15 @@ fn draw_archive_format_card(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 72.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spec.label));
     if ui.is_rect_visible(rect) {
-        paint_format_card_base(ui, rect, &resp, selected, t);
-        let accent = if selected { t.accent } else { t.text_muted };
+        let selected_t = paint_format_card_base(ui, rect, &resp, selected, t);
+        let accent = lerp_color(t.text_muted, t.accent, selected_t);
         let icon_rect = egui::Rect::from_center_size(
             pos2(rect.left() + 26.0, rect.center().y),
             Vec2::splat(23.0),
         );
         paint_icon(ui.painter(), icon_rect, spec.icon, accent);
 
-        let (ext_galley, badge_size, ext_color) = extension_badge_metrics(ui, spec, selected, t);
+        let (ext_galley, badge_size, ext_color) = extension_badge_metrics(ui, spec, selected_t, t);
         let badge_rect = egui::Rect::from_min_size(
             pos2(
                 rect.right() - 12.0 - badge_size.x,
@@ -1831,7 +1840,7 @@ fn draw_archive_format_card(
         let badge_text_width = badge_rect.left() - text_x - 10.0;
         let show_badge = badge_text_width >= 40.0;
         if show_badge {
-            paint_extension_badge(ui, badge_rect, ext_galley, ext_color, selected, t);
+            paint_extension_badge(ui, badge_rect, ext_galley, ext_color, selected_t, t);
         }
         let text_width = if show_badge {
             badge_text_width

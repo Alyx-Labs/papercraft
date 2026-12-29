@@ -1868,12 +1868,15 @@ fn draw_combo_option_with_meta(
     let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if selected {
-            p.rect_filled(rect, CornerRadius::same(5), t.accent_soft);
-        } else if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(5), t.border.gamma_multiply(0.45));
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), selected);
+        let hov_fill =
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hov_t);
+        let row_fill = crate::motion::lerp_color(hov_fill, t.accent_soft, sel_t);
+        if row_fill.a() > 0 {
+            p.rect_filled(rect, CornerRadius::same(5), row_fill);
         }
-        let fg = if selected { t.accent } else { t.text };
+        let fg = crate::motion::lerp_color(t.text, t.accent, sel_t);
         let title_galley = p.layout_no_wrap(title.to_string(), FontId::proportional(12.0), fg);
         p.galley(
             pos2(
@@ -1883,28 +1886,31 @@ fn draw_combo_option_with_meta(
             title_galley,
             fg,
         );
-        let meta_color = if selected {
-            t.accent.gamma_multiply(0.85)
-        } else {
-            t.text_muted
-        };
+        let meta_color =
+            crate::motion::lerp_color(t.text_muted, t.accent.gamma_multiply(0.85), sel_t);
         let meta_galley = p.layout_no_wrap(
             meta.to_string(),
             crate::theme::ui_regular_font(10.5),
             meta_color,
         );
-        let meta_x = rect.right() - (if selected { 26.0 } else { 10.0 }) - meta_galley.size().x;
+        let meta_x =
+            rect.right() - crate::motion::lerp_f32(10.0, 26.0, sel_t) - meta_galley.size().x;
         p.galley(
             pos2(meta_x, rect.center().y - meta_galley.size().y * 0.5),
             meta_galley,
             meta_color,
         );
-        if selected {
+        if sel_t > 0.02 {
             let check = Rect::from_center_size(
                 pos2(rect.right() - 13.0, rect.center().y),
                 vec2(12.0, 12.0),
             );
-            paint_icon(p, check, Icon::Check, t.accent_icon_fg());
+            paint_icon(
+                p,
+                check,
+                Icon::Check,
+                t.accent_icon_fg().gamma_multiply(sel_t),
+            );
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1920,10 +1926,13 @@ fn draw_paper_color_combo_row(
     let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if selected {
-            p.rect_filled(rect, CornerRadius::same(5), t.accent_soft);
-        } else if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(5), t.border.gamma_multiply(0.45));
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), selected);
+        let hov_fill =
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hov_t);
+        let row_fill = crate::motion::lerp_color(hov_fill, t.accent_soft, sel_t);
+        if row_fill.a() > 0 {
+            p.rect_filled(rect, CornerRadius::same(5), row_fill);
         }
         let swatch_rect =
             Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 14.0));
@@ -1931,9 +1940,9 @@ fn draw_paper_color_combo_row(
             p,
             swatch_rect,
             color,
-            if selected { t.accent } else { t.border },
+            crate::motion::lerp_color(t.border, t.accent, sel_t),
         );
-        let fg = if selected { t.accent } else { t.text };
+        let fg = crate::motion::lerp_color(t.text, t.accent, sel_t);
         let galley = p.layout_no_wrap(color.label().to_string(), FontId::proportional(12.0), fg);
         p.galley(
             pos2(
@@ -1943,12 +1952,17 @@ fn draw_paper_color_combo_row(
             galley,
             fg,
         );
-        if selected {
+        if sel_t > 0.02 {
             let check = Rect::from_center_size(
                 pos2(rect.right() - 13.0, rect.center().y),
                 vec2(12.0, 12.0),
             );
-            paint_icon(p, check, Icon::Check, t.accent_icon_fg());
+            paint_icon(
+                p,
+                check,
+                Icon::Check,
+                t.accent_icon_fg().gamma_multiply(sel_t),
+            );
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2004,10 +2018,12 @@ fn draw_orientation_toggle(
 
         let target_x = seg_rects[active_idx].left() - track_rect.left();
         let anim_x = track_rect.left()
-            + ui.ctx().animate_value_with_time(
+            + crate::motion::eased_value_with_easing(
+                ui.ctx(),
                 track_id.with("pill_x"),
                 target_x,
-                crate::motion::MICRO_DURATION_S,
+                crate::motion::SWITCH_DURATION_S,
+                crate::motion::ease_standard,
             );
         let pill_rect = Rect::from_min_size(pos2(anim_x, seg_rects[0].top()), vec2(seg_w, seg_h));
         p.rect(
@@ -2020,11 +2036,18 @@ fn draw_orientation_toggle(
 
         for idx in 0..2 {
             let is_active = idx == active_idx;
-            if !is_active && hovered[idx] {
+            let hov_t = crate::motion::hover_factor(
+                ui.ctx(),
+                track_id.with(("hov", idx)),
+                !is_active && hovered[idx],
+            );
+            let sel_t =
+                crate::motion::select_factor(ui.ctx(), track_id.with(("sel", idx)), is_active);
+            if hov_t > 0.02 {
                 p.rect_filled(
                     seg_rects[idx],
                     CornerRadius::same(5),
-                    t.border.gamma_multiply(0.35),
+                    t.border.gamma_multiply(0.35 * hov_t),
                 );
             }
             let glyph_size = if idx == 0 {
@@ -2033,7 +2056,7 @@ fn draw_orientation_toggle(
                 vec2(13.0, 9.0)
             };
             let glyph_rect = Rect::from_center_size(seg_rects[idx].center(), glyph_size);
-            let fg = if is_active { t.accent } else { t.text_muted };
+            let fg = crate::motion::lerp_color(t.text_muted, t.accent, sel_t);
             p.rect_stroke(
                 glyph_rect,
                 CornerRadius::same(2),

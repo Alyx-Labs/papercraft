@@ -6,7 +6,7 @@ use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
 
-use crate::theme::{MICRO_DURATION_S, Tokens, hover_factor, lerp_color, lerp_f32};
+use crate::theme::{Tokens, hover_factor, lerp_color, lerp_f32};
 
 /// Semantic icon variants backed by vendored Lucide 1.72.0 outline SVGs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -727,18 +727,20 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
         let rel_x0 = target_r.left() - args.track_rect.left();
         let rel_x1 = target_r.right() - args.track_rect.left();
         let anim_x0 = args.track_rect.left()
-            + crate::theme::eased_value(
+            + crate::theme::eased_value_with_easing(
                 ui.ctx(),
                 args.track_id.with("pill_x0"),
                 rel_x0,
-                MICRO_DURATION_S,
+                crate::theme::SWITCH_DURATION_S,
+                crate::theme::ease_standard,
             );
         let anim_x1 = args.track_rect.left()
-            + crate::theme::eased_value(
+            + crate::theme::eased_value_with_easing(
                 ui.ctx(),
                 args.track_id.with("pill_x1"),
                 rel_x1,
-                MICRO_DURATION_S,
+                crate::theme::SWITCH_DURATION_S,
+                crate::theme::ease_standard,
             );
         let pill_rect = Rect::from_min_max(
             pos2(anim_x0, target_r.top()),
@@ -755,7 +757,8 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
 
     for (idx, opt) in args.options.iter().enumerate() {
         let is_active = idx == args.active;
-        let select_t = hover_factor(ui.ctx(), args.track_id.with(("sel", idx)), is_active);
+        let select_t =
+            crate::theme::select_factor(ui.ctx(), args.track_id.with(("sel", idx)), is_active);
         let hover_t = hover_factor(
             ui.ctx(),
             args.track_id.with(("hov", idx)),
@@ -830,7 +833,7 @@ pub fn toggle_switch(
 
     if ui.is_rect_visible(rect) {
         let base_id = ui.make_persistent_id(id_salt);
-        let anim_t = hover_factor(ui.ctx(), base_id, *on);
+        let anim_t = crate::theme::select_factor(ui.ctx(), base_id, *on);
         let hov_t = hover_factor(ui.ctx(), base_id.with("hov"), interactive && resp.hovered());
         let press_t = crate::theme::press_factor(
             ui.ctx(),

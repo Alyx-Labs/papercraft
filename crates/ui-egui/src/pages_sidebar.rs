@@ -4388,10 +4388,16 @@ fn draw_quick_template_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if resp.hovered() {
-            paint_squircle_filled(p, rect, 8.5, t.border.gamma_multiply(0.38));
-        } else if selected {
-            paint_squircle_filled(p, rect, 8.5, t.accent_soft.gamma_multiply(0.55));
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), selected);
+        let base_fill = crate::motion::lerp_color(
+            egui::Color32::TRANSPARENT,
+            t.accent_soft.gamma_multiply(0.55),
+            sel_t,
+        );
+        let fill = crate::motion::lerp_color(base_fill, t.border.gamma_multiply(0.38), hov_t);
+        if fill.a() > 0 {
+            paint_squircle_filled(p, rect, 8.5, fill);
         }
         let swatch_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 14.0, rect.center().y),
@@ -4402,10 +4408,10 @@ fn draw_quick_template_row(
             swatch_rect,
             tpl,
             paper_colors,
-            if selected { t.accent } else { t.border },
+            crate::motion::lerp_color(t.border, t.accent, sel_t),
         );
-        let right_pad = if selected { 22.0 } else { 8.0 };
-        let fg = if selected { t.accent } else { t.text };
+        let right_pad = crate::motion::lerp_f32(8.0, 22.0, sel_t);
+        let fg = crate::motion::lerp_color(t.text, t.accent, sel_t);
         let mut job = egui::text::LayoutJob::single_section(
             tpl.label().to_string(),
             egui::TextFormat {
@@ -4424,7 +4430,7 @@ fn draw_quick_template_row(
             galley,
             fg,
         );
-        if selected {
+        if sel_t > 0.02 {
             paint_icon(
                 p,
                 egui::Rect::from_center_size(
@@ -4432,7 +4438,7 @@ fn draw_quick_template_row(
                     egui::vec2(12.0, 12.0),
                 ),
                 Icon::Check,
-                t.accent_icon_fg(),
+                t.accent_icon_fg().gamma_multiply(sel_t),
             );
         }
     }
@@ -4450,17 +4456,19 @@ fn draw_quick_custom_template_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if resp.hovered() {
-            paint_squircle_filled(p, rect, 8.5, t.border.gamma_multiply(0.38));
-        } else if selected {
-            paint_squircle_filled(p, rect, 8.5, t.accent_soft.gamma_multiply(0.55));
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::motion::select_factor(ui.ctx(), resp.id.with("sel"), selected);
+        let base_fill = crate::motion::lerp_color(
+            egui::Color32::TRANSPARENT,
+            t.accent_soft.gamma_multiply(0.55),
+            sel_t,
+        );
+        let fill = crate::motion::lerp_color(base_fill, t.border.gamma_multiply(0.38), hov_t);
+        if fill.a() > 0 {
+            paint_squircle_filled(p, rect, 8.5, fill);
         }
-        let fg = if selected { t.accent } else { t.text };
-        let icon_c = if selected {
-            t.accent_icon_fg()
-        } else {
-            t.icon_fg_muted
-        };
+        let fg = crate::motion::lerp_color(t.text, t.accent, sel_t);
+        let icon_c = crate::motion::lerp_color(t.icon_fg_muted, t.accent_icon_fg(), sel_t);
         paint_icon(
             p,
             egui::Rect::from_center_size(
@@ -4470,7 +4478,7 @@ fn draw_quick_custom_template_row(
             Icon::Paper,
             icon_c,
         );
-        let right_pad = if selected { 22.0 } else { 8.0 };
+        let right_pad = crate::motion::lerp_f32(8.0, 22.0, sel_t);
         let mut job = egui::text::LayoutJob::single_section(
             name.to_string(),
             egui::TextFormat {
@@ -4489,7 +4497,7 @@ fn draw_quick_custom_template_row(
             galley,
             fg,
         );
-        if selected {
+        if sel_t > 0.02 {
             paint_icon(
                 p,
                 egui::Rect::from_center_size(
@@ -4497,7 +4505,7 @@ fn draw_quick_custom_template_row(
                     egui::vec2(12.0, 12.0),
                 ),
                 Icon::Check,
-                t.accent_icon_fg(),
+                t.accent_icon_fg().gamma_multiply(sel_t),
             );
         }
     }

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use egui::{CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
+use egui::{Margin, RichText, Sense, Stroke, Vec2};
 use papercraft_sync::{
     AccountDek, AccountKeyContext, RecoveryKey, create_key_bundle, unwrap_dek_with_password,
     unwrap_dek_with_recovery_key,
@@ -14,7 +14,10 @@ use papercraft_sync_protocol::{
 };
 use zeroize::Zeroizing;
 
-use crate::icons::{Icon, SwitchOption, compact_icon_button, paint_icon, segmented_switch};
+use crate::icons::{
+    Icon, RadioVisualState, SwitchOption, animated_checkbox_row, compact_icon_button,
+    paint_animated_radio, paint_icon, segmented_switch,
+};
 use crate::inspector::{card_frame, recessed_well_frame};
 use crate::modal::{
     ActiveModal, danger_action_button, primary_action_button, secondary_action_button,
@@ -425,11 +428,75 @@ fn trigger_download_recovery_key_txt(app: &mut PaperCraftApp, formatted_key: &st
     );
 }
 
+fn draw_callout_banner(
+    ui: &mut egui::Ui,
+    accent_color: egui::Color32,
+    icon: Icon,
+    message: &str,
+    opacity: f32,
+    t: &Tokens,
+) -> egui::Response {
+    let inner_opacity = crate::motion::clamp01(opacity);
+    let resp = crate::squircle::SquircleFrame::new()
+        .fill(accent_color.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, accent_color.gamma_multiply(0.35)))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            let full_w = ui.available_width().max(40.0);
+            ui.set_width(full_w);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let icon_sz = 16.0_f32;
+                let (icon_slot, _) = ui.allocate_exact_size(Vec2::splat(icon_sz), Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    icon_slot,
+                    icon,
+                    accent_color.gamma_multiply(inner_opacity),
+                );
+                let text_w = (full_w - icon_sz - 8.0).max(40.0);
+                let mut job = egui::text::LayoutJob::single_section(
+                    message.to_string(),
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(11.8),
+                        color: t.text.gamma_multiply(inner_opacity),
+                        ..Default::default()
+                    },
+                );
+                job.wrap.max_width = text_w;
+                let galley = ui.painter().layout_job(job);
+                let text_h = galley.size().y.max(icon_sz);
+                let (text_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(text_w, text_h), Sense::hover());
+                let text_y = if text_h > icon_sz + 1.0 {
+                    text_rect.top()
+                } else {
+                    text_rect.center().y - galley.size().y * 0.5
+                };
+                ui.painter().galley_with_override_text_color(
+                    egui::pos2(text_rect.left(), text_y),
+                    galley,
+                    t.text.gamma_multiply(inner_opacity),
+                );
+            });
+        });
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("papercraft_test_e2ee_callout_rect"),
+            resp.response.rect,
+        );
+    });
+    resp.response
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_encryption_mode_card(
     ui: &mut egui::Ui,
     id_salt: &str,
     selected: bool,
+    enabled: bool,
     icon: Icon,
     icon_color: egui::Color32,
     title: &str,
@@ -437,42 +504,84 @@ fn draw_encryption_mode_card(
     description: &str,
     t: &Tokens,
 ) -> bool {
-    let fill = if selected {
-        t.accent.gamma_multiply(0.08)
-    } else {
-        t.field_bg
-    };
-    let stroke = if selected {
-        Stroke::new(1.5, t.accent)
-    } else {
-        Stroke::new(1.0, t.surface_rim())
-    };
-    let mut clicked = false;
+    let card_id = ui.make_persistent_id(id_salt);
+    let prev_hovered = ui.ctx().data(|d| {
+        d.get_temp::<bool>(card_id.with("prev_hov"))
+            .unwrap_or(false)
+    });
+    let prev_pressed = ui.ctx().data(|d| {
+        d.get_temp::<bool>(card_id.with("prev_prs"))
+            .unwrap_or(false)
+    });
+
+    let sel_t = crate::motion::select_factor(ui.ctx(), card_id.with("sel"), selected);
+    let hov_t = crate::motion::hover_factor(ui.ctx(), card_id.with("hov"), enabled && prev_hovered);
+    let press_t =
+        crate::motion::press_factor(ui.ctx(), card_id.with("prs"), enabled && prev_pressed);
+    let enabled_t = crate::motion::enabled_factor(ui.ctx(), card_id.with("en"), enabled);
+
+    let rest_fill = crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hov_t * 0.55);
+    let active_fill = crate::motion::lerp_color(
+        t.accent.gamma_multiply(0.08),
+        t.accent.gamma_multiply(0.11),
+        hov_t * 0.5,
+    );
+    let mut fill = crate::motion::lerp_color(rest_fill, active_fill, sel_t);
+    if press_t > 0.001 {
+        fill = crate::motion::lerp_color(fill, t.text.gamma_multiply(0.07), press_t * 0.35);
+    }
+    let rest_stroke_col =
+        crate::motion::lerp_color(t.surface_rim(), t.accent.gamma_multiply(0.45), hov_t);
+    let stroke_col = crate::motion::lerp_color(rest_stroke_col, t.accent, sel_t);
+    let stroke_w = crate::motion::lerp_f32(1.0, 1.5, sel_t);
+    let eff_icon_color = crate::motion::lerp_color(
+        icon_color.gamma_multiply(0.80),
+        icon_color,
+        sel_t.max(hov_t),
+    );
+
     let frame_resp = crate::squircle::SquircleFrame::new()
         .fill(fill)
-        .stroke(stroke)
+        .stroke(Stroke::new(stroke_w, stroke_col))
         .corner_radius(10)
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            let inner_w = ui.available_width().max(60.0);
+            ui.set_width(inner_w);
             ui.spacing_mut().item_spacing.y = 5.0;
+            let show_inline_badge = inner_w >= 340.0;
             ui.horizontal(|ui| {
-                let mut radio_on = selected;
-                if ui
-                    .push_id(id_salt, |ui| ui.radio_value(&mut radio_on, true, ""))
-                    .inner
-                    .clicked()
-                {
-                    clicked = true;
-                }
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let (radio_slot, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                paint_animated_radio(
+                    ui,
+                    radio_slot.center(),
+                    card_id,
+                    RadioVisualState {
+                        selected,
+                        hovered: prev_hovered,
+                        pressed: prev_pressed,
+                        enabled,
+                    },
+                    t,
+                );
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(ui.painter(), ir, icon, icon_color);
-                ui.label(crate::theme::ui_label_strong(title, 13.0, t.text));
-                if let Some((badge_text, badge_color)) = badge {
+                paint_icon(
+                    ui.painter(),
+                    ir,
+                    icon,
+                    eff_icon_color.gamma_multiply(crate::motion::lerp_f32(0.55, 1.0, enabled_t)),
+                );
+                ui.add(egui::Label::new(crate::theme::ui_label_strong(title, 13.0, t.text)).wrap());
+                if show_inline_badge && let Some((badge_text, badge_color)) = badge {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let badge_alpha = crate::motion::lerp_f32(0.75, 1.0, sel_t.max(hov_t));
                         crate::squircle::SquircleFrame::new()
-                            .fill(badge_color.gamma_multiply(0.14))
-                            .stroke(Stroke::new(1.0, badge_color.gamma_multiply(0.45)))
+                            .fill(badge_color.gamma_multiply(0.14 * badge_alpha))
+                            .stroke(Stroke::new(
+                                1.0,
+                                badge_color.gamma_multiply(0.45 * badge_alpha),
+                            ))
                             .corner_radius(8)
                             .inner_margin(Margin::symmetric(8, 2))
                             .show(ui, |ui| {
@@ -485,16 +594,45 @@ fn draw_encryption_mode_card(
                     });
                 }
             });
+            if !show_inline_badge && let Some((badge_text, badge_color)) = badge {
+                crate::squircle::SquircleFrame::new()
+                    .fill(badge_color.gamma_multiply(0.14))
+                    .stroke(Stroke::new(1.0, badge_color.gamma_multiply(0.45)))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(crate::theme::ui_label_strong(badge_text, 11.0, badge_color));
+                    });
+            }
             ui.add(
                 egui::Label::new(RichText::new(description).size(11.8).color(t.text_muted)).wrap(),
             );
         });
-    let card_resp = ui.interact(
-        frame_resp.response.rect,
-        ui.make_persistent_id(id_salt),
-        Sense::click(),
-    );
-    clicked || card_resp.clicked()
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let card_resp = ui.interact(frame_resp.response.rect, card_id, sense);
+    let now_hovered = enabled && card_resp.hovered();
+    let now_pressed = enabled && card_resp.is_pointer_button_down_on();
+    if now_hovered != prev_hovered {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(card_id.with("prev_hov"), now_hovered));
+        ui.ctx().request_repaint();
+    }
+    if now_pressed != prev_pressed {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(card_id.with("prev_prs"), now_pressed));
+        ui.ctx().request_repaint();
+    }
+    if enabled {
+        card_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    } else {
+        false
+    }
 }
 
 /// Renders the Encryption Mode Choice modal body (Standard Encryption vs Maximum Privacy E2EE).
@@ -523,6 +661,7 @@ pub(crate) fn render_mode_choice_body(
         ui,
         "enc_choice_standard_card",
         is_standard,
+        !busy,
         Icon::Lock,
         t.accent,
         "Standard Encryption",
@@ -541,6 +680,7 @@ pub(crate) fn render_mode_choice_body(
         ui,
         "enc_choice_e2ee_card",
         !is_standard,
+        !busy,
         Icon::ShieldKey,
         t.warning_fg,
         "Maximum Privacy (End-to-End Encrypted)",
@@ -555,35 +695,50 @@ pub(crate) fn render_mode_choice_body(
         app.view.encryption_mode_choice.error = None;
     }
 
-    let (callout_color, callout_msg, checkbox_label) = if is_standard {
+    let mode_t = crate::motion::select_factor(
+        ui.ctx(),
+        ui.make_persistent_id("enc_choice_mode_blend"),
+        is_standard,
+    );
+    let callout_color = crate::motion::lerp_color(t.warning_fg, t.accent, mode_t);
+    let callout_reveal = crate::motion::step_reveal_key(
+        ui.ctx(),
+        ui.make_persistent_id("enc_choice_callout_reveal"),
+        is_standard,
+        crate::motion::SWITCH_DURATION_S,
+    );
+    let (callout_icon, callout_msg, checkbox_label) = if is_standard {
         (
-            t.accent,
+            Icon::Info,
             "Standard Encryption protects notebooks locally and on the server while keeping password recovery available through Paper Craft Sync. You can upgrade to Maximum Privacy (E2EE) at any time in System settings.",
             "I understand my notebooks will be encrypted locally and on the server, with server-managed account recovery enabled",
         )
     } else {
         (
-            t.warning_fg,
+            Icon::AlertCircle,
             "In Maximum Privacy mode, Paper Craft Sync never receives your encryption key. You must save your Recovery Key on the next screen.",
             "I understand that losing both my password and my Recovery Key will permanently lock my encrypted notebooks with no server recovery",
         )
     };
 
-    egui::Frame::NONE
-        .fill(callout_color.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0, callout_color.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(callout_msg).size(11.6).color(t.text)).wrap());
-        });
+    draw_callout_banner(
+        ui,
+        callout_color,
+        callout_icon,
+        callout_msg,
+        callout_reveal,
+        t,
+    );
 
-    ui.add_enabled_ui(!busy, |ui| {
-        ui.checkbox(
-            &mut app.view.encryption_mode_choice.confirmed,
-            RichText::new(checkbox_label).size(12.1),
-        );
-    });
+    animated_checkbox_row(
+        ui,
+        "enc_choice_confirm_cb",
+        &mut app.view.encryption_mode_choice.confirmed,
+        checkbox_label,
+        12.1,
+        !busy,
+        t,
+    );
 
     if let Some(ref err) = app.view.encryption_mode_choice.error {
         ui.add(egui::Label::new(RichText::new(err).size(12.0).color(t.danger_fg)).wrap());
@@ -797,13 +952,10 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
 
     let mut trigger_download = false;
     card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            paint_icon(ui.painter(), icon_rect, Icon::ShieldKey, t.warning_fg);
-            ui.label(crate::theme::ui_label_strong("Recovery Key", 12.5, t.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+        let card_w = ui.available_width().max(80.0);
+        ui.set_width(card_w);
+        let draw_actions =
+            |ui: &mut egui::Ui, app: &mut PaperCraftApp, trigger_download: &mut bool| {
                 let dl_label = if app.view.e2ee_recovery.saved_txt_feedback {
                     "Saved"
                 } else {
@@ -824,7 +976,7 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
                 .on_hover_text("Save your recovery key to a plain-text (.txt) file")
                 .clicked()
                 {
-                    trigger_download = true;
+                    *trigger_download = true;
                 }
 
                 let copy_label = if app.view.e2ee_recovery.copied_feedback {
@@ -849,20 +1001,44 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
                     ui.ctx().copy_text(formatted.clone());
                     app.view.e2ee_recovery.copied_feedback = true;
                 }
+            };
+        if card_w >= 340.0 {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), icon_rect, Icon::ShieldKey, t.warning_fg);
+                ui.label(crate::theme::ui_label_strong("Recovery Key", 12.5, t.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    draw_actions(ui, app, &mut trigger_download);
+                });
             });
-        });
+        } else {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), icon_rect, Icon::ShieldKey, t.warning_fg);
+                ui.label(crate::theme::ui_label_strong("Recovery Key", 12.5, t.text));
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                draw_actions(ui, app, &mut trigger_download);
+            });
+        }
         ui.add_space(6.0);
         recessed_well_frame(t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            let well_w = ui.available_width().max(60.0);
+            ui.set_width(well_w);
+            let key_font_sz = if well_w < 290.0 { 11.8 } else { 14.0 };
             ui.vertical_centered(|ui| {
                 ui.add(
                     egui::Label::new(
                         RichText::new(row_a)
                             .monospace()
-                            .size(14.0)
+                            .size(key_font_sz)
                             .strong()
                             .color(t.text),
                     )
+                    .wrap()
                     .selectable(true),
                 );
                 if !row_b.is_empty() {
@@ -870,10 +1046,11 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
                         egui::Label::new(
                             RichText::new(row_b)
                                 .monospace()
-                                .size(14.0)
+                                .size(key_font_sz)
                                 .strong()
                                 .color(t.text),
                         )
+                        .wrap()
                         .selectable(true),
                     );
                 }
@@ -889,37 +1066,35 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         render_recovery_password_card(app, ui, is_legacy_upgrade, is_standard_upgrade, t);
     }
 
-    egui::Frame::NONE
-        .fill(t.warning_fg.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0, t.warning_fg.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Store this key offline. If you forget your password and lose this key, encrypted notebooks cannot be recovered by the server.",
-                    )
-                    .size(11.6)
-                    .color(t.text),
-                )
-                .wrap(),
-            );
-        });
+    draw_callout_banner(
+        ui,
+        t.warning_fg,
+        Icon::AlertCircle,
+        "Store this key offline. If you forget your password and lose this key, encrypted notebooks cannot be recovered by the server.",
+        1.0,
+        t,
+    );
 
     if is_standard_upgrade {
-        ui.checkbox(
+        animated_checkbox_row(
+            ui,
+            "e2ee_recovery_no_server_cb",
             &mut app.view.e2ee_recovery.confirmed_no_server_recovery,
-            RichText::new(
-                "I understand server-managed recovery will be permanently removed and cannot be undone",
-            )
-            .size(12.0),
+            "I understand server-managed recovery will be permanently removed and cannot be undone",
+            12.0,
+            !app.view.e2ee_recovery.busy,
+            t,
         );
     }
 
-    ui.checkbox(
+    animated_checkbox_row(
+        ui,
+        "e2ee_recovery_saved_cb",
         &mut app.view.e2ee_recovery.confirmed_saved,
-        RichText::new("I saved my recovery key somewhere safe").size(12.3),
+        "I saved my recovery key somewhere safe",
+        12.3,
+        !app.view.e2ee_recovery.busy,
+        t,
     );
 
     if let Some(ref err) = app.view.e2ee_recovery.error {
@@ -1283,23 +1458,14 @@ pub(crate) fn render_unlock_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     );
 
     if app.view.e2ee_unlock.post_password_reset_hint && !app.view.e2ee_unlock.show_rewrap_prompt {
-        egui::Frame::NONE
-            .fill(t.warning_fg.gamma_multiply(0.10))
-            .stroke(Stroke::new(1.0, t.warning_fg.gamma_multiply(0.35)))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Your login password was reset on an End-to-End Encrypted account. Enter your saved Recovery Key to unlock your notebooks and re-wrap your key with your new password.",
-                        )
-                        .size(11.6)
-                        .color(t.text),
-                    )
-                    .wrap(),
-                );
-            });
+        draw_callout_banner(
+            ui,
+            t.warning_fg,
+            Icon::AlertCircle,
+            "Your login password was reset on an End-to-End Encrypted account. Enter your saved Recovery Key to unlock your notebooks and re-wrap your key with your new password.",
+            1.0,
+            t,
+        );
     }
 
     if app.view.e2ee_unlock.show_rewrap_prompt {
@@ -1410,81 +1576,102 @@ fn render_unlock_credentials_section(
         app.view.e2ee_unlock.error = None;
     }
 
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        match app.view.e2ee_unlock.mode {
-            E2eeUnlockMode::Password => {
-                ui.label(crate::theme::ui_label_strong(
-                    "Account password",
-                    12.2,
-                    t.text,
-                ));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let mut pw = app.view.e2ee_unlock.password.as_str().to_string();
-                    let resp = ui.add_sized(
-                        [ui.available_width() - 34.0, 32.0],
-                        egui::TextEdit::singleline(&mut pw)
-                            .password(!app.view.e2ee_unlock.show_password)
-                            .hint_text("Enter account password"),
-                    );
-                    if resp.changed() {
-                        app.view.e2ee_unlock.password = Zeroizing::new(pw);
+    let mode_subflow = match app.view.e2ee_unlock.mode {
+        E2eeUnlockMode::Password => 0,
+        E2eeUnlockMode::RecoveryKey => 1,
+    };
+    crate::modal::apply_subflow_motion(
+        app,
+        ui,
+        ActiveModal::E2eeUnlock,
+        mode_subflow,
+        isize::from(mode_subflow),
+        |app, ui| {
+            card_frame(t).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match app.view.e2ee_unlock.mode {
+                    E2eeUnlockMode::Password => {
+                        ui.label(crate::theme::ui_label_strong(
+                            "Account password",
+                            12.2,
+                            t.text,
+                        ));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let mut pw = app.view.e2ee_unlock.password.as_str().to_string();
+                            let resp = ui.add_sized(
+                                [ui.available_width() - 34.0, 32.0],
+                                egui::TextEdit::singleline(&mut pw)
+                                    .password(!app.view.e2ee_unlock.show_password)
+                                    .hint_text("Enter account password"),
+                            );
+                            if resp.changed() {
+                                app.view.e2ee_unlock.password = Zeroizing::new(pw);
+                            }
+                            if compact_icon_button(
+                                ui,
+                                if app.view.e2ee_unlock.show_password {
+                                    Icon::EyeOff
+                                } else {
+                                    Icon::Eye
+                                },
+                                None,
+                                false,
+                                true,
+                                t,
+                            )
+                            .clicked()
+                            {
+                                app.view.e2ee_unlock.show_password =
+                                    !app.view.e2ee_unlock.show_password;
+                            }
+                        });
                     }
-                    if compact_icon_button(
-                        ui,
-                        if app.view.e2ee_unlock.show_password {
-                            Icon::EyeOff
-                        } else {
-                            Icon::Eye
-                        },
-                        None,
-                        false,
-                        true,
-                        t,
-                    )
-                    .clicked()
-                    {
-                        app.view.e2ee_unlock.show_password = !app.view.e2ee_unlock.show_password;
+                    E2eeUnlockMode::RecoveryKey => {
+                        ui.label(crate::theme::ui_label_strong("Recovery key", 12.2, t.text));
+                        ui.add_space(4.0);
+                        let mut rk = app.view.e2ee_unlock.recovery_key_input.as_str().to_string();
+                        let resp = ui.add_sized(
+                            [ui.available_width(), 44.0],
+                            egui::TextEdit::multiline(&mut rk)
+                                .desired_rows(2)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text("XXXXXXX-XXXXXXX-…"),
+                        );
+                        if resp.changed() {
+                            app.view.e2ee_unlock.recovery_key_input = Zeroizing::new(rk);
+                        }
                     }
-                });
-            }
-            E2eeUnlockMode::RecoveryKey => {
-                ui.label(crate::theme::ui_label_strong("Recovery key", 12.2, t.text));
-                ui.add_space(4.0);
-                let mut rk = app.view.e2ee_unlock.recovery_key_input.as_str().to_string();
-                let resp = ui.add_sized(
-                    [ui.available_width(), 44.0],
-                    egui::TextEdit::multiline(&mut rk)
-                        .desired_rows(2)
-                        .font(egui::TextStyle::Monospace)
-                        .hint_text("XXXXXXX-XXXXXXX-…"),
-                );
-                if resp.changed() {
-                    app.view.e2ee_unlock.recovery_key_input = Zeroizing::new(rk);
                 }
-            }
-        }
-        if !has_bundle {
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Encrypted key bundle will be fetched from Paper Craft Sync.")
-                        .size(11.3)
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
-        }
-    });
+                if !has_bundle {
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Encrypted key bundle will be fetched from Paper Craft Sync.",
+                            )
+                            .size(11.3)
+                            .color(t.text_muted),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
+        },
+    );
 
-    ui.checkbox(
+    let remember_label = format!(
+        "Remember key on this device ({})",
+        app.session.key_store_backend_name()
+    );
+    animated_checkbox_row(
+        ui,
+        "e2ee_unlock_remember_cb",
         &mut app.view.e2ee_unlock.remember_on_device,
-        RichText::new(format!(
-            "Remember key on this device ({})",
-            app.session.key_store_backend_name()
-        ))
-        .size(12.0),
+        &remember_label,
+        12.0,
+        !app.view.e2ee_unlock.busy,
+        t,
     );
 }
 
@@ -2077,5 +2264,207 @@ mod tests {
             !std_drawer.contains("End-to-End (E2EE)"),
             "Standard account drawer must not claim E2EE: {std_drawer}"
         );
+    }
+
+    fn run_modal_frame_at(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        events: Vec<egui::Event>,
+        time_s: f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+            time: Some(time_s),
+            predicted_dt: 0.04,
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            crate::theme::apply_light_visuals(ui.ctx());
+            crate::modal::show(app, ui);
+        });
+        let shapes = out.shapes.clone();
+        out.drop_without_applying_deltas();
+        shapes
+    }
+
+    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn recovery_key_warning_fills_modal_width_without_clipping_and_blocks_outside_click() {
+        let warning_full = "Store this key offline. If you forget your password and lose this key, encrypted notebooks cannot be recovered by the server.";
+        for (vp, inner_pad) in [
+            (Vec2::new(1280.0, 900.0), 19.0_f32),
+            (Vec2::new(380.0, 760.0), 13.0_f32),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            open_recovery_key_modal(
+                &mut app,
+                PendingE2eeAction::ConvertLocalAccount {
+                    server_url: DEFAULT_SERVER_URL.to_string(),
+                    source_profile_id: "local-1".to_string(),
+                    source_nickname: "Local".to_string(),
+                    email: "warn@example.com".to_string(),
+                    password: Zeroizing::new("strong-password-123".to_string()),
+                    device_name: "TestPC".to_string(),
+                    upload_batch: Box::new(papercraft_sync::SyncBatch {
+                        client_cursor: 0,
+                        device_name: "TestPC".to_string(),
+                        local_docs: Vec::new(),
+                        tombstones: Vec::new(),
+                        folder_changes: Vec::new(),
+                        prefs_push: None,
+                        force_overwrite: false,
+                    }),
+                },
+            )
+            .unwrap();
+
+            let mut t = 0.0_f64;
+            let mut shapes = Vec::new();
+            for _ in 0..8 {
+                t += 0.04;
+                shapes = run_modal_frame_at(&ctx, &mut app, vp, Vec::new(), t);
+            }
+
+            let modal_rect = ctx
+                .data(|d| {
+                    d.get_temp::<egui::Rect>(egui::Id::unique((
+                        "papercraft_test_modal_rect",
+                        ActiveModal::E2eeRecoveryKey.id_tag(),
+                    )))
+                })
+                .expect("modal rect");
+            let callout_rect = ctx
+                .data(|d| {
+                    d.get_temp::<egui::Rect>(egui::Id::unique("papercraft_test_e2ee_callout_rect"))
+                })
+                .expect("callout rect");
+
+            let expected_left = modal_rect.left() + inner_pad;
+            let expected_right = modal_rect.right() - inner_pad;
+            assert!(
+                (callout_rect.left() - expected_left).abs() <= 2.5
+                    && (callout_rect.right() - expected_right).abs() <= 2.5,
+                "vp={vp:?}: callout {callout_rect:?} must span modal inner [{expected_left}, {expected_right}]"
+            );
+
+            let text_rect =
+                find_text_rect(&shapes, "Store this key offline").expect("warning text");
+            assert!(
+                text_rect.left() >= callout_rect.left() - 1.0
+                    && text_rect.right() <= callout_rect.right() + 1.0
+                    && text_rect.top() >= callout_rect.top() - 1.0
+                    && text_rect.bottom() <= callout_rect.bottom() + 1.0,
+                "vp={vp:?}: warning text {text_rect:?} clipped outside callout {callout_rect:?}"
+            );
+            let rendered = collect_text(&shapes);
+            assert!(
+                rendered.contains(warning_full),
+                "vp={vp:?}: missing warning text in {rendered}"
+            );
+
+            // Clicking outside on the dimmed backdrop must NOT dismiss Recovery Key modal.
+            let outside = egui::pos2(8.0, 8.0);
+            assert!(!modal_rect.contains(outside));
+            let _ = run_modal_frame_at(&ctx, &mut app, vp, click_events(outside), t + 0.05);
+            assert_eq!(app.view.active_modal, Some(ActiveModal::E2eeRecoveryKey));
+
+            // Escape must NOT dismiss Recovery Key modal either.
+            assert!(!app.try_handle_modal_escape());
+            assert_eq!(app.view.active_modal, Some(ActiveModal::E2eeRecoveryKey));
+
+            // Explicit Cancel button closes cleanly and clears recovery key secret.
+            let cancel_pos = find_text_rect(&shapes, "Cancel").expect("Cancel").center();
+            let _ = run_modal_frame_at(&ctx, &mut app, vp, click_events(cancel_pos), t + 0.10);
+            assert_eq!(app.view.active_modal, None);
+            assert!(app.view.e2ee_recovery.recovery_key.is_none());
+        }
+    }
+
+    #[test]
+    fn encryption_mode_choice_and_unlock_block_outside_clicks_and_fill_callouts() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        let vp = Vec2::new(1280.0, 900.0);
+
+        open_encryption_mode_choice_modal(&mut app, sample_register_choice());
+        let mut t = 0.0_f64;
+        for _ in 0..8 {
+            t += 0.04;
+            let _ = run_modal_frame_at(&ctx, &mut app, vp, Vec::new(), t);
+        }
+        let modal_rect = ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique((
+                    "papercraft_test_modal_rect",
+                    ActiveModal::EncryptionModeChoice.id_tag(),
+                )))
+            })
+            .expect("mode choice rect");
+        let callout_rect = ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique("papercraft_test_e2ee_callout_rect"))
+            })
+            .expect("mode choice callout rect");
+        assert!(
+            (callout_rect.left() - (modal_rect.left() + 19.0)).abs() <= 2.5
+                && (callout_rect.right() - (modal_rect.right() - 19.0)).abs() <= 2.5,
+            "mode choice callout {callout_rect:?} must fill modal width {modal_rect:?}"
+        );
+        t += 0.05;
+        let _ = run_modal_frame_at(&ctx, &mut app, vp, click_events(egui::pos2(8.0, 8.0)), t);
+        assert_eq!(
+            app.view.active_modal,
+            Some(ActiveModal::EncryptionModeChoice)
+        );
+
+        // Unlock modal with post-password-reset hint must fill warning width and ignore outside click + Escape.
+        open_unlock_modal_for_e2ee_password_reset(&mut app);
+        for _ in 0..12 {
+            t += 0.04;
+            let _ = run_modal_frame_at(&ctx, &mut app, vp, Vec::new(), t);
+        }
+        let unlock_rect = ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique((
+                    "papercraft_test_modal_rect",
+                    ActiveModal::E2eeUnlock.id_tag(),
+                )))
+            })
+            .expect("unlock rect");
+        let unlock_callout = ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique("papercraft_test_e2ee_callout_rect"))
+            })
+            .expect("unlock callout rect");
+        assert!(
+            (unlock_callout.left() - (unlock_rect.left() + 19.0)).abs() <= 2.5
+                && (unlock_callout.right() - (unlock_rect.right() - 19.0)).abs() <= 2.5,
+            "unlock callout {unlock_callout:?} must fill modal width {unlock_rect:?}"
+        );
+        t += 0.05;
+        let _ = run_modal_frame_at(&ctx, &mut app, vp, click_events(egui::pos2(8.0, 8.0)), t);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::E2eeUnlock));
+        assert!(!app.try_handle_modal_escape());
+        assert_eq!(app.view.active_modal, Some(ActiveModal::E2eeUnlock));
     }
 }

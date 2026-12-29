@@ -16,6 +16,12 @@ use crate::modal::ActiveModal;
 /// Fast micro-interaction duration (hover states, selection highlights, tabs, page reveal).
 pub const MICRO_DURATION_S: f32 = 0.14;
 
+/// Standard button hover/focus/enabled transition duration (200ms).
+pub const BUTTON_DURATION_S: f32 = 0.20;
+
+/// Standard option switch, toggle, pill, and radio/checkbox selection duration (220ms).
+pub const SWITCH_DURATION_S: f32 = 0.22;
+
 /// Standard UI transition duration (sidebars, modals, global `egui` animation clock).
 pub const STANDARD_DURATION_S: f32 = 0.20;
 
@@ -47,7 +53,7 @@ pub const PAGE_FADE_DURATION_S: f32 = 0.14;
 pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.28;
 
 /// Crisp tactile press/release feedback duration (buttons, tiles, segments, toggles).
-pub const PRESS_DURATION_S: f32 = 0.08;
+pub const PRESS_DURATION_S: f32 = 0.12;
 
 /// Subtle vertical travel (in logical points) as a modal fades in or out.
 pub const MODAL_SETTLE_OFFSET_Y: f32 = 10.0;
@@ -118,6 +124,46 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     let t = clamp01(t);
     let inv = 1.0 - t;
     1.0 - inv * inv * inv
+}
+
+/// Standard UI button & option-switch easing (`cubic-bezier(0.4, 0.0, 0.2, 1.0)`).
+///
+/// Starts gently instead of jumping on frame 1, accelerates cleanly through the middle,
+/// and settles softly with zero overshoot.
+#[inline]
+pub fn ease_standard(t: f32) -> f32 {
+    let t = clamp01(t);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    // x(u) = 1.2u - 1.8u^2 + 1.6u^3 is strictly increasing on [0, 1] (x'(u) >= 0.525).
+    // y(u) = 3u^2 - 2u^3.
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut u = t;
+    for _ in 0..6 {
+        let x = ((1.6 * u - 1.8) * u + 1.2) * u;
+        let err = x - t;
+        if err < 0.0 {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        if err.abs() <= 1e-6 {
+            break;
+        }
+        let dx = (4.8 * u - 3.6) * u + 1.2;
+        let next = u - err / dx.max(0.5);
+        u = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    smoothstep(u)
 }
 
 /// Symmetric smoothstep curve for gentle cross-dissolves.
@@ -292,22 +338,34 @@ pub fn apply_motion_style(style: &mut Style) {
     crate::scrollbar::apply_global_scroll_style(style);
 }
 
-/// Returns a smooth `[0.0, 1.0]` factor for hover, focus, and pill selection states.
+/// Returns a smooth `[0.0, 1.0]` factor for hover and focus states using standard button easing.
 #[inline]
 pub fn hover_factor(ctx: &Context, id: Id, active: bool) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, active, MICRO_DURATION_S, ease_out_cubic)
+    ctx.animate_bool_with_time_and_easing(id, active, BUTTON_DURATION_S, ease_standard)
 }
 
-/// Returns a crisp `[0.0, 1.0]` factor for tactile pointer-down press feedback.
+/// Returns a smooth `[0.0, 1.0]` factor for button state transitions using standard easing.
+#[inline]
+pub fn button_factor(ctx: &Context, id: Id, active: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, active, BUTTON_DURATION_S, ease_standard)
+}
+
+/// Returns a smooth `[0.0, 1.0]` factor for option switches, toggles, checkboxes, and selections.
+#[inline]
+pub fn select_factor(ctx: &Context, id: Id, selected: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, selected, SWITCH_DURATION_S, ease_standard)
+}
+
+/// Returns a grounded `[0.0, 1.0]` factor for tactile pointer-down press feedback.
 #[inline]
 pub fn press_factor(ctx: &Context, id: Id, pressed: bool) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, pressed, PRESS_DURATION_S, ease_out_cubic)
+    ctx.animate_bool_with_time_and_easing(id, pressed, PRESS_DURATION_S, ease_standard)
 }
 
 /// Returns a smooth `[0.0, 1.0]` factor for enabled/disabled visual transitions.
 #[inline]
 pub fn enabled_factor(ctx: &Context, id: Id, enabled: bool) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, enabled, MICRO_DURATION_S, ease_out_cubic)
+    ctx.animate_bool_with_time_and_easing(id, enabled, BUTTON_DURATION_S, ease_standard)
 }
 
 /// Returns the previous frame's hover flag for `id`, records `hovered_now`, and schedules
@@ -354,6 +412,20 @@ struct EasedScalarState {
 ///
 /// Initializes immediately to `target` on first observation so controls never fly in from `0.0`.
 pub fn eased_value(ctx: &Context, id: Id, target: f32, duration_s: f32) -> f32 {
+    eased_value_with_easing(ctx, id, target, duration_s, ease_out_cubic)
+}
+
+/// Smoothly interpolates a scalar value toward `target` over `duration_s` using a caller-supplied
+/// easing curve, deduplicating steps within a single `egui` pass.
+///
+/// Initializes immediately to `target` on first observation so controls never fly in from `0.0`.
+pub fn eased_value_with_easing(
+    ctx: &Context,
+    id: Id,
+    target: f32,
+    duration_s: f32,
+    easing: fn(f32) -> f32,
+) -> f32 {
     if !target.is_finite() {
         return 0.0;
     }
@@ -395,7 +467,7 @@ pub fn eased_value(ctx: &Context, id: Id, target: f32, duration_s: f32) -> f32 {
                 }
             } else if st.progress < 1.0 && st.last_pass_nr != pass {
                 st.progress = step_towards(st.progress, 1.0, dt, duration_s);
-                let eased = ease_out_cubic(st.progress);
+                let eased = clamp01(easing(st.progress));
                 st.current = if st.progress >= 1.0 {
                     st.target
                 } else {
@@ -1962,6 +2034,24 @@ mod tests {
         assert_eq!(ease_out_cubic(0.0), 0.0);
         assert_eq!(ease_out_cubic(1.0), 1.0);
         assert!(ease_out_cubic(0.5) > 0.5);
+
+        assert_eq!(ease_standard(f32::NAN), 0.0);
+        assert_eq!(ease_standard(-1.0), 0.0);
+        assert_eq!(ease_standard(0.0), 0.0);
+        assert_eq!(ease_standard(1.0), 1.0);
+        assert_eq!(ease_standard(2.0), 1.0);
+        // Starts gentler than ease_out_cubic and remains strictly monotonic.
+        assert!(ease_standard(0.25) < ease_out_cubic(0.25));
+        let mut prev = 0.0;
+        for step in 1..=20 {
+            let v = ease_standard(step as f32 / 20.0);
+            assert!(
+                v >= prev && v <= 1.0,
+                "non-monotonic at step {step}: {v} < {prev}"
+            );
+            prev = v;
+        }
+        assert!((prev - 1.0).abs() < 1e-6);
 
         assert_eq!(step_towards(0.2, 0.8, f32::NAN, 0.2), 0.2);
         assert_eq!(step_towards(0.2, 0.8, 0.05, 0.0), 0.8);

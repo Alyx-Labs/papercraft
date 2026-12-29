@@ -265,18 +265,20 @@ fn draw_pointer_size_slider(
     let active_t = hover_t.max(drag_t);
     let display_scale = next_scale.unwrap_or(clean_cur);
     let display_frac = ((display_scale - min_s) / (max_s - min_s)).clamp(0.0, 1.0);
-    let anim_frac = ui
-        .ctx()
-        .animate_value_with_time(
-            slider_id.with("frac"),
+    let frac_id = slider_id.with("frac");
+    let anim_frac = if is_dragging {
+        crate::motion::reset_eased_value(ui.ctx(), frac_id, display_frac);
+        display_frac
+    } else {
+        crate::motion::eased_value_with_easing(
+            ui.ctx(),
+            frac_id,
             display_frac,
-            if is_dragging {
-                0.0
-            } else {
-                crate::motion::MICRO_DURATION_S
-            },
+            crate::motion::BUTTON_DURATION_S,
+            crate::motion::ease_standard,
         )
-        .clamp(0.0, 1.0);
+    }
+    .clamp(0.0, 1.0);
 
     let thumb_cx = travel_min_x + anim_frac * travel_w;
     if ui.is_rect_visible(track_rect) {

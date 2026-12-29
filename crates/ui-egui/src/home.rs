@@ -2242,21 +2242,30 @@ fn draw_library_sort_combo(
                     ui.allocate_exact_size(Vec2::new(menu_inner_w, 34.0), Sense::click());
                 let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if ui.is_rect_visible(row_rect) {
-                    let row_fill = if is_selected {
-                        t.accent_soft
-                    } else if row_resp.hovered() {
-                        t.border.gamma_multiply(0.35)
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    if row_fill != Color32::TRANSPARENT {
+                    let hov_t = crate::motion::hover_factor(
+                        ui.ctx(),
+                        row_resp.id.with("hov"),
+                        row_resp.hovered(),
+                    );
+                    let sel_t = crate::motion::select_factor(
+                        ui.ctx(),
+                        row_resp.id.with("sel"),
+                        is_selected,
+                    );
+                    let hov_fill = crate::motion::lerp_color(
+                        Color32::TRANSPARENT,
+                        t.border.gamma_multiply(0.35),
+                        hov_t,
+                    );
+                    let row_fill = crate::motion::lerp_color(hov_fill, t.accent_soft, sel_t);
+                    if row_fill.a() > 0 {
                         ui.painter().rect_filled(
                             row_rect,
                             CornerRadius::same(menu_row_r),
                             row_fill,
                         );
                     }
-                    let text_color = if is_selected { t.accent } else { t.text };
+                    let text_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
                     let galley = ui.painter().layout_no_wrap(
                         opt.label().to_string(),
                         egui::FontId::proportional(13.0),
@@ -2270,12 +2279,17 @@ fn draw_library_sort_combo(
                         galley,
                         text_color,
                     );
-                    if is_selected {
+                    if sel_t > 0.02 {
                         let check_rect = Rect::from_center_size(
                             pos2(row_rect.right() - 14.0, row_rect.center().y),
                             Vec2::splat(14.0),
                         );
-                        paint_icon(ui.painter(), check_rect, Icon::Check, t.accent_icon_fg());
+                        paint_icon(
+                            ui.painter(),
+                            check_rect,
+                            Icon::Check,
+                            t.accent_icon_fg().gamma_multiply(sel_t),
+                        );
                     }
                 }
                 if row_resp.clicked() {
