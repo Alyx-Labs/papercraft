@@ -5591,7 +5591,7 @@ mod tests {
             fn visit(shape: &egui::Shape, fill: egui::Color32) -> bool {
                 match shape {
                     egui::Shape::Rect(r)
-                        if r.fill == fill && (74.0..=78.0).contains(&r.rect.height()) =>
+                        if r.fill == fill && (94.0..=98.0).contains(&r.rect.height()) =>
                     {
                         true
                     }

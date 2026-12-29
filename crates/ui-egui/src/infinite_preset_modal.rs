@@ -8,8 +8,7 @@
 //! live preview and clean cancel rollback.
 
 use egui::{
-    Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
-    pos2,
+    Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
 use papercraft_color::Color;
 use papercraft_doc::{
@@ -19,9 +18,7 @@ use serde_json::json;
 
 use crate::PaperCraftApp;
 use crate::color_picker::{paint_hue_bar_picker, paint_sv_square_picker};
-use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, paint_icon, paint_icon_with_active, segmented_switch,
-};
+use crate::icons::{Icon, SwitchLayout, SwitchOption, segmented_switch};
 use crate::modal::{primary_action_button, secondary_action_button};
 use crate::theme::{Tokens, to_color32};
 
@@ -713,7 +710,14 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             trimmed
         }
     };
-    draw_mini_studio_preview(ui, preview_title, &preview_tokens);
+    crate::theme_picker_modal::draw_studio_theme_preview(
+        ui,
+        &preview_tokens,
+        ui.available_width().max(180.0),
+        104.0,
+        Some(preview_title),
+        None,
+    );
     ui.add_space(10.0);
 
     // Preset name + Base mode row
@@ -1488,184 +1492,6 @@ fn draw_base_mode_switch(ui: &mut egui::Ui, base_theme: &mut UiTheme, t: &Tokens
         }
         _ => false,
     }
-}
-
-fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tokens) {
-    let width = ui.available_width().max(180.0);
-    let height = 70.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(8), preview.canvas_bg);
-
-    // Mini top tab strip bar (uses tab_strip_bg / tab_strip_fg; active tab merges into header_bg)
-    let header_h = 24.0;
-    let header_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
-    p.rect_filled(
-        header_rect,
-        CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
-        preview.tab_strip_bg,
-    );
-
-    // Tab strip icons tinted with preview.tab_strip_fg
-    let mut hx = header_rect.left() + 10.0;
-    for icon in [Icon::Home, Icon::Folder] {
-        let ir = Rect::from_center_size(pos2(hx + 6.0, header_rect.center().y), Vec2::splat(12.0));
-        paint_icon(p, ir, icon, preview.tab_strip_fg);
-        hx += 18.0;
-    }
-
-    // Active tab pill merges into the toolbar using preview.header_bg / preview.header_fg
-    let tab_galley = p.layout_no_wrap(
-        preset_label.to_string(),
-        FontId::proportional(10.5),
-        preview.header_fg,
-    );
-    let tab_w = (tab_galley.size().x + 18.0).clamp(56.0, (width * 0.45).max(56.0));
-    let tab_rect = Rect::from_min_size(
-        pos2(hx + 6.0, header_rect.top() + 4.0),
-        Vec2::new(tab_w, header_h - 4.0),
-    );
-    p.rect_filled(
-        tab_rect,
-        CornerRadius {
-            nw: 5,
-            ne: 5,
-            sw: 0,
-            se: 0,
-        },
-        preview.header_bg,
-    );
-    p.with_clip_rect(tab_rect.shrink2(Vec2::new(6.0, 0.0)))
-        .galley(
-            pos2(
-                tab_rect.left() + 9.0,
-                tab_rect.center().y - tab_galley.size().y * 0.5,
-            ),
-            tab_galley,
-            preview.header_fg,
-        );
-
-    // Right tab strip settings icon
-    let gear_rect = Rect::from_center_size(
-        pos2(header_rect.right() - 14.0, header_rect.center().y),
-        Vec2::splat(12.0),
-    );
-    paint_icon(p, gear_rect, Icon::Settings, preview.tab_strip_fg);
-
-    // Mini toolbar band bridging directly from the active tab
-    let bar_h = 8.0;
-    let bar_rect = Rect::from_min_max(
-        pos2(rect.left(), header_rect.bottom()),
-        pos2(rect.right(), header_rect.bottom() + bar_h),
-    );
-    p.rect_filled(bar_rect, CornerRadius::ZERO, preview.header_bg);
-
-    // Mini left panel strip
-    let body_top = bar_rect.bottom();
-    let sidebar_w = (width * 0.30).clamp(84.0, 148.0);
-    let side_rect = Rect::from_min_max(
-        pos2(rect.left(), body_top),
-        pos2(rect.left() + sidebar_w, rect.bottom()),
-    );
-    p.rect_filled(
-        side_rect,
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 8,
-            se: 0,
-        },
-        preview.panel_bg,
-    );
-    p.vline(
-        side_rect.right(),
-        body_top..=rect.bottom(),
-        Stroke::new(1.0, preview.border),
-    );
-
-    // Mini tool icons + accent pill in panel
-    let icon_y = side_rect.center().y;
-    let pen_r = Rect::from_center_size(pos2(side_rect.left() + 18.0, icon_y), Vec2::splat(12.5));
-    paint_icon_with_active(p, pen_r, Icon::FountainPen, preview.icon_fg, true);
-    let pal_r = Rect::from_center_size(pos2(side_rect.left() + 38.0, icon_y), Vec2::splat(12.5));
-    paint_icon(p, pal_r, Icon::Palette, preview.icon_fg_muted);
-
-    let cta_rect = Rect::from_min_size(
-        pos2(side_rect.left() + 56.0, icon_y - 9.0),
-        Vec2::new((sidebar_w - 66.0).max(20.0), 18.0),
-    );
-    p.rect_filled(cta_rect, CornerRadius::same(4), preview.primary_btn_bg);
-    if cta_rect.width() >= 48.0 {
-        let new_g = p.layout_no_wrap(
-            "New".to_string(),
-            FontId::proportional(9.5),
-            preview.primary_btn_fg,
-        );
-        let icon_d = 9.0;
-        let gap = 3.0;
-        let start_x = cta_rect.center().x - (icon_d + gap + new_g.size().x) * 0.5;
-        let plus_r = Rect::from_center_size(
-            pos2(start_x + icon_d * 0.5, cta_rect.center().y),
-            Vec2::splat(icon_d),
-        );
-        paint_icon(p, plus_r, Icon::Plus, preview.primary_btn_fg);
-        p.galley(
-            pos2(
-                plus_r.right() + gap,
-                cta_rect.center().y - new_g.size().y * 0.5,
-            ),
-            new_g,
-            preview.primary_btn_fg,
-        );
-    } else {
-        let check_r = Rect::from_center_size(cta_rect.center(), Vec2::splat(10.0));
-        paint_icon(p, check_r, Icon::Check, preview.primary_btn_fg);
-    }
-
-    // Right mini untouched paper card
-    let paper_area = Rect::from_min_max(
-        pos2(side_rect.right() + 10.0, body_top + 8.0),
-        pos2(rect.right() - 10.0, rect.bottom() - 8.0),
-    );
-    if paper_area.width() > 30.0 {
-        p.rect_filled(paper_area, CornerRadius::same(4), Color32::WHITE);
-        p.rect_stroke(
-            paper_area,
-            CornerRadius::same(4),
-            Stroke::new(1.0, Color32::from_rgb(0xDC, 0xE2, 0xEC)),
-            StrokeKind::Inside,
-        );
-        let note_g = p.layout_no_wrap(
-            "Paper & ink unchanged".to_string(),
-            FontId::proportional(10.0),
-            Color32::from_rgb(0x64, 0x74, 0x8B),
-        );
-        if note_g.size().x + 12.0 <= paper_area.width() {
-            p.galley(
-                pos2(
-                    paper_area.center().x - note_g.size().x * 0.5,
-                    paper_area.center().y - note_g.size().y * 0.5,
-                ),
-                note_g,
-                Color32::from_rgb(0x64, 0x74, 0x8B),
-            );
-        }
-    }
-
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, preview.border),
-        StrokeKind::Inside,
-    );
 }
 
 fn section_frame(t: &Tokens) -> Frame {

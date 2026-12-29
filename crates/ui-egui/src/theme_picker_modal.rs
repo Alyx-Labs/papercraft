@@ -1,8 +1,9 @@
 //! Centered modal dialog for browsing studio themes, switching presets, and launching the
 //! custom theme editor, plus shared studio preview artwork used by the Appearance settings card.
 
+use egui::emath::GuiRounding as _;
 use egui::{
-    Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
+    Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
 use papercraft_doc::{
     InfiniteThemeConfig, InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, UiTheme,
@@ -14,16 +15,16 @@ use crate::icons::{
     segmented_switch, sized_borderless_icon_button,
 };
 use crate::modal::{ACTION_BUTTON_HEIGHT, primary_action_button};
-use crate::theme::{Tokens, ui_button_font};
+use crate::theme::{Tokens, ui_button_font, ui_regular_font};
 use crate::{InfinitePresetTab, PaperCraftApp};
 
 const BUILTIN_LIGHT_ID: &str = "builtin_light";
 const BUILTIN_DARK_ID: &str = "builtin_dark";
 
 pub(crate) const ACTIVE_THEME_PREVIEW_HEIGHT: f32 = 116.0;
-const MODAL_CARD_PREVIEW_HEIGHT_WIDE: f32 = 76.0;
-const MODAL_CARD_PREVIEW_HEIGHT_COMPACT: f32 = 64.0;
-const MODAL_GRID_MAX_HEIGHT: f32 = 408.0;
+const MODAL_CARD_PREVIEW_HEIGHT_WIDE: f32 = 96.0;
+const MODAL_CARD_PREVIEW_HEIGHT_COMPACT: f32 = 86.0;
+const MODAL_GRID_MAX_HEIGHT: f32 = 412.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveThemeSummary {
@@ -117,10 +118,68 @@ pub(crate) fn open(app: &mut PaperCraftApp) {
     crate::modal::open(app, crate::modal::ActiveModal::ThemePicker);
 }
 
-/// Miniature studio mockup drawn exclusively from `preview`'s own color tokens.
+#[derive(Clone, Copy)]
+struct PreviewMetrics {
+    compact: bool,
+    radius: u8,
+    header_h: f32,
+    toolbar_h: f32,
+    side_w: f32,
+    icon_d: f32,
+    tab_font: f32,
+}
+
+impl PreviewMetrics {
+    fn from_size(width: f32, height: f32) -> Self {
+        let compact = width < 185.0 || height < 90.0;
+        let spacious = height >= 108.0 && width >= 240.0;
+        Self {
+            compact,
+            radius: if spacious { 10 } else { 8 },
+            header_h: if spacious {
+                25.0
+            } else if compact {
+                20.0
+            } else {
+                22.0
+            },
+            toolbar_h: if spacious {
+                21.0
+            } else if compact {
+                17.0
+            } else {
+                19.0
+            },
+            side_w: if spacious {
+                (width * 0.28).clamp(68.0, 102.0)
+            } else if compact {
+                (width * 0.28).clamp(36.0, 50.0)
+            } else {
+                (width * 0.29).clamp(48.0, 78.0)
+            }
+            .round_ui(),
+            icon_d: if spacious {
+                11.5
+            } else if compact {
+                9.5
+            } else {
+                10.5
+            },
+            tab_font: if spacious {
+                10.5
+            } else if compact {
+                9.0
+            } else {
+                9.5
+            },
+        }
+    }
+}
+
+/// Unified studio mockup drawn exclusively from `preview`'s own color tokens.
 ///
-/// Renders either a spacious active-theme preview (`height >= 96`) for the Appearance card or a
-/// compact card preview (`height < 96`) for the Themes modal grid.
+/// Used across the Appearance active-theme preview card, every preset card in the Themes modal,
+/// and the live preview inside the custom theme editor modal.
 pub(crate) fn draw_studio_theme_preview(
     ui: &mut egui::Ui,
     preview: &Tokens,
@@ -130,17 +189,16 @@ pub(crate) fn draw_studio_theme_preview(
     active_badge: Option<&Tokens>,
 ) {
     let safe_w = if width.is_finite() {
-        width.max(60.0)
+        width.max(96.0)
     } else {
         180.0
     };
     let safe_h = if height.is_finite() {
-        height.max(48.0)
+        height.max(64.0)
     } else {
         MODAL_CARD_PREVIEW_HEIGHT_WIDE
     };
-    let large = safe_h >= 96.0;
-    let radius: u8 = if large { 10 } else { 7 };
+    let m = PreviewMetrics::from_size(safe_w, safe_h);
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(safe_w, safe_h), Sense::hover());
     if !ui.is_rect_visible(rect) || !rect.is_positive() {
@@ -148,15 +206,15 @@ pub(crate) fn draw_studio_theme_preview(
     }
 
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(radius), preview.canvas_bg);
+    p.rect_filled(rect, CornerRadius::same(m.radius), preview.canvas_bg);
 
-    let header_rect = paint_preview_header(p, rect, preview, large, radius, tab_label);
-    let body_top = paint_preview_toolbar(p, rect, header_rect.bottom(), preview, large);
-    let side = paint_preview_sidebar(p, rect, body_top, preview, large, radius);
-    paint_preview_page(p, rect, side.right(), body_top, preview, large);
+    let header_rect = paint_preview_header(p, rect, preview, m, tab_label);
+    let body_top = paint_preview_toolbar(p, rect, header_rect.bottom(), preview, m);
+    let side = paint_preview_sidebar(p, rect, body_top, preview, m);
+    paint_preview_page(p, rect, side.right(), body_top, preview, m);
 
     if let Some(shell_tokens) = active_badge {
-        let badge_center = pos2(rect.right() - 12.0, rect.bottom() - 12.0);
+        let badge_center = pos2(rect.right() - 12.0, rect.bottom() - 12.0).round_ui();
         p.circle_filled(badge_center, 9.0, shell_tokens.accent);
         p.circle_stroke(badge_center, 9.0, Stroke::new(1.5, shell_tokens.field_bg));
         paint_icon(
@@ -169,7 +227,7 @@ pub(crate) fn draw_studio_theme_preview(
 
     p.rect_stroke(
         rect,
-        CornerRadius::same(radius),
+        CornerRadius::same(m.radius),
         Stroke::new(1.0, preview.border),
         StrokeKind::Inside,
     );
@@ -179,98 +237,78 @@ fn paint_preview_header(
     p: &egui::Painter,
     rect: Rect,
     preview: &Tokens,
-    large: bool,
-    radius: u8,
+    m: PreviewMetrics,
     tab_label: Option<&str>,
 ) -> Rect {
-    let header_h = if large { 25.0 } else { 17.0 };
-    let header_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
+    let header_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + m.header_h));
     p.rect_filled(
         header_rect,
         CornerRadius {
-            nw: radius,
-            ne: radius,
+            nw: m.radius,
+            ne: m.radius,
             sw: 0,
             se: 0,
         },
         preview.tab_strip_bg,
     );
-    if large {
-        let mut hx = header_rect.left() + 10.0;
-        for icon in [Icon::Home, Icon::Folder] {
-            let ir =
-                Rect::from_center_size(pos2(hx + 6.0, header_rect.center().y), Vec2::splat(11.5));
-            paint_icon(p, ir, icon, preview.tab_strip_fg);
-            hx += 17.0;
-        }
-        let label_text = tab_label.unwrap_or("Notebook");
-        let tab_galley = p.layout_no_wrap(
-            label_text.to_string(),
-            FontId::proportional(10.5),
-            preview.header_fg,
-        );
-        let tab_w = (tab_galley.size().x + 18.0).clamp(54.0, (rect.width() * 0.50).max(54.0));
-        let tab_rect = Rect::from_min_size(
-            pos2(hx + 6.0, header_rect.top() + 4.0),
-            Vec2::new(tab_w, header_h - 4.0),
-        );
-        p.rect_filled(
-            tab_rect,
-            CornerRadius {
-                nw: 6,
-                ne: 6,
-                sw: 0,
-                se: 0,
-            },
-            preview.header_bg,
-        );
-        p.with_clip_rect(tab_rect.shrink2(Vec2::new(7.0, 0.0)))
-            .galley(
-                pos2(
-                    tab_rect.left() + 9.0,
-                    tab_rect.center().y - tab_galley.size().y * 0.5,
-                ),
-                tab_galley,
-                preview.header_fg,
-            );
-        let gear_rect = Rect::from_center_size(
-            pos2(header_rect.right() - 14.0, header_rect.center().y),
-            Vec2::splat(11.5),
-        );
-        paint_icon(p, gear_rect, Icon::Settings, preview.tab_strip_fg);
+
+    let icon_cy = header_rect.center().y.round_ui();
+    let pad_l = if m.compact { 7.0 } else { 10.0 };
+    let mut hx = header_rect.left() + pad_l;
+    let nav_icons: &[Icon] = if rect.width() >= 158.0 {
+        &[Icon::Home, Icon::Folder]
     } else {
-        let brand = Rect::from_center_size(
-            pos2(header_rect.left() + 8.0, header_rect.center().y),
-            Vec2::splat(6.5),
+        &[Icon::Home]
+    };
+    let step_x = m.icon_d + if m.compact { 4.5 } else { 5.5 };
+    for &icon in nav_icons {
+        let ir = Rect::from_center_size(
+            pos2((hx + m.icon_d * 0.5).round_ui(), icon_cy),
+            Vec2::splat(m.icon_d),
         );
-        p.rect_filled(brand, CornerRadius::same(2), preview.tab_strip_fg);
-        let tab_w = (rect.width() * 0.42).clamp(24.0, 74.0);
-        let tab = Rect::from_min_size(
-            pos2(header_rect.left() + 15.0, header_rect.top() + 3.0),
-            Vec2::new(tab_w, header_h - 3.0),
-        );
-        p.rect_filled(
-            tab,
-            CornerRadius {
-                nw: 4,
-                ne: 4,
-                sw: 0,
-                se: 0,
-            },
-            preview.header_bg,
-        );
-        for i in 0..3 {
-            p.circle(
-                pos2(
-                    header_rect.right() - 7.0 - i as f32 * 6.0,
-                    header_rect.center().y,
-                ),
-                1.4,
-                preview.tab_strip_fg_muted,
-                Stroke::NONE,
-            );
-        }
+        paint_icon(p, ir, icon, preview.tab_strip_fg);
+        hx += step_x;
     }
+
+    let right_gear_x = (header_rect.right() - pad_l - m.icon_d * 0.5).round_ui();
+    let gear_rect = Rect::from_center_size(pos2(right_gear_x, icon_cy), Vec2::splat(m.icon_d));
+    paint_icon(p, gear_rect, Icon::Settings, preview.tab_strip_fg);
+
+    let label_text = tab_label.unwrap_or("Notebook");
+    let tab_galley = p.layout_no_wrap(
+        label_text.to_string(),
+        ui_button_font(m.tab_font),
+        preview.header_fg,
+    );
+    let tab_left = (hx + if m.compact { 3.0 } else { 5.0 }).round_ui();
+    let max_tab_w = (gear_rect.left() - tab_left - 6.0).max(34.0);
+    let tab_pad_x = if m.compact { 6.0 } else { 9.0 };
+    let tab_w = (tab_galley.size().x + tab_pad_x * 2.0)
+        .clamp(40.0_f32.min(max_tab_w), max_tab_w)
+        .round_ui();
+    let tab_top = (header_rect.top() + if m.compact { 2.5 } else { 3.0 }).round_ui();
+    let tab_rect = Rect::from_min_max(pos2(tab_left, tab_top), pos2(tab_left + tab_w, header_rect.bottom()));
+    p.rect_filled(
+        tab_rect,
+        CornerRadius {
+            nw: if m.compact { 4 } else { 6 },
+            ne: if m.compact { 4 } else { 6 },
+            sw: 0,
+            se: 0,
+        },
+        preview.header_bg,
+    );
+    // Align the label horizontally to the active tab pill and optically on the midline so
+    // it never rides high or tilts off the baseline relative to the tab icons.
+    let clip = tab_rect.shrink2(Vec2::new(4.0, 0.0));
+    let text_x = if tab_galley.size().x + 8.0 <= tab_rect.width() {
+        (tab_rect.center().x - tab_galley.size().x * 0.5).round_ui()
+    } else {
+        (clip.left() + 2.0).round_ui()
+    };
+    let text_y = (tab_rect.center().y - tab_galley.size().y * 0.5 + 0.25).round_ui();
+    p.with_clip_rect(clip)
+        .galley(pos2(text_x, text_y), tab_galley, preview.header_fg);
     header_rect
 }
 
@@ -279,49 +317,47 @@ fn paint_preview_toolbar(
     rect: Rect,
     top: f32,
     preview: &Tokens,
-    large: bool,
+    m: PreviewMetrics,
 ) -> f32 {
-    let bar_h = if large { 21.0 } else { 7.0 };
-    let toolbar_bar = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + bar_h));
+    let toolbar_bar = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + m.toolbar_h));
     p.rect_filled(toolbar_bar, CornerRadius::ZERO, preview.header_bg);
-    if !large {
-        return toolbar_bar.bottom();
-    }
-    let tool_cy = toolbar_bar.center().y;
-    let active_pill = Rect::from_center_size(
-        pos2(toolbar_bar.left() + 20.0, tool_cy),
-        Vec2::new(22.0, 15.0),
-    );
+
+    let tool_cy = toolbar_bar.center().y.round_ui();
+    let tool_d = if m.compact { 9.5 } else { 10.5 };
+    let pill_w = if m.compact { 18.0 } else { 22.0 };
+    let pill_h = if m.compact { 13.0 } else { 15.0 };
+    let first_x = (toolbar_bar.left() + if m.compact { 15.0 } else { 20.0 }).round_ui();
+    let active_pill = Rect::from_center_size(pos2(first_x, tool_cy), Vec2::new(pill_w, pill_h));
     p.rect_filled(active_pill, CornerRadius::same(4), preview.header_active_bg);
     paint_icon_with_active(
         p,
-        Rect::from_center_size(active_pill.center(), Vec2::splat(11.0)),
+        Rect::from_center_size(active_pill.center(), Vec2::splat(tool_d)),
         Icon::FountainPen,
         preview.header_active_fg,
         true,
     );
-    for (offset_x, icon) in [(42.0, Icon::Highlighter), (62.0, Icon::Eraser)] {
-        paint_icon(
-            p,
-            Rect::from_center_size(pos2(toolbar_bar.left() + offset_x, tool_cy), Vec2::splat(11.0)),
-            icon,
-            preview.header_fg_muted,
-        );
+    let tool_step = if m.compact { 16.0 } else { 20.0 };
+    let mut last_tool_right = active_pill.right();
+    for (idx, icon) in [Icon::Highlighter, Icon::Eraser].into_iter().enumerate() {
+        let cx = (first_x + 2.0 + tool_step * (idx + 1) as f32).round_ui();
+        let ir = Rect::from_center_size(pos2(cx, tool_cy), Vec2::splat(tool_d));
+        paint_icon(p, ir, icon, preview.header_fg_muted);
+        last_tool_right = ir.right();
     }
+
+    let dot_r = if m.compact { 2.8 } else { 3.5 };
+    let dot_step = if m.compact { 9.5 } else { 12.5 };
     let dot_colors = [
         Color32::from_rgb(0x1E, 0x29, 0x3B),
         preview.accent,
         Color32::from_rgb(0xDC, 0x26, 0x26),
     ];
     for (idx, col) in dot_colors.into_iter().enumerate() {
-        let cx = toolbar_bar.right() - 14.0 - idx as f32 * 13.0;
-        if cx > toolbar_bar.left() + 86.0 {
-            p.circle_filled(pos2(cx, tool_cy), 3.6, col);
-            p.circle_stroke(
-                pos2(cx, tool_cy),
-                3.6,
-                Stroke::new(0.8, preview.header_border),
-            );
+        let cx = (toolbar_bar.right() - if m.compact { 9.0 } else { 13.0 } - idx as f32 * dot_step)
+            .round_ui();
+        if cx - dot_r > last_tool_right + 8.0 {
+            p.circle_filled(pos2(cx, tool_cy), dot_r, col);
+            p.circle_stroke(pos2(cx, tool_cy), dot_r, Stroke::new(0.8, preview.header_border));
         }
     }
     p.hline(
@@ -337,24 +373,18 @@ fn paint_preview_sidebar(
     rect: Rect,
     body_top: f32,
     preview: &Tokens,
-    large: bool,
-    radius: u8,
+    m: PreviewMetrics,
 ) -> Rect {
-    let side_w = if large {
-        (rect.width() * 0.28).clamp(68.0, 102.0)
-    } else {
-        (rect.width() * 0.24).clamp(26.0, 44.0)
-    };
     let side = Rect::from_min_max(
         pos2(rect.left(), body_top),
-        pos2(rect.left() + side_w, rect.bottom()),
+        pos2(rect.left() + m.side_w, rect.bottom()),
     );
     p.rect_filled(
         side,
         CornerRadius {
             nw: 0,
             ne: 0,
-            sw: radius,
+            sw: m.radius,
             se: 0,
         },
         preview.panel_bg,
@@ -364,88 +394,57 @@ fn paint_preview_sidebar(
         body_top..=rect.bottom(),
         Stroke::new(1.0, preview.border),
     );
-    if !large {
-        let tool_cy = body_top + (rect.bottom() - body_top) * 0.34;
-        paint_icon(
-            p,
-            Rect::from_center_size(pos2(side.left() + side_w * 0.5, tool_cy), Vec2::splat(10.0)),
-            Icon::FountainPen,
-            preview.icon_fg,
-        );
-        paint_icon(
-            p,
-            Rect::from_center_size(
-                pos2(side.left() + side_w * 0.5, tool_cy + 13.5),
-                Vec2::splat(10.0),
-            ),
-            Icon::Palette,
-            preview.icon_fg_muted,
-        );
-        let cta = Rect::from_min_size(
-            pos2(side.left() + 5.0, rect.bottom() - 12.0),
-            Vec2::new((side_w - 10.0).max(6.0), 7.5),
-        );
-        p.rect_filled(cta, CornerRadius::same(2), preview.primary_btn_bg);
-        return side;
-    }
 
-    let thumb_pad = 9.0;
-    let thumb_h = ((rect.bottom() - body_top) - 34.0).clamp(18.0, 34.0);
-    let thumb_rect = Rect::from_min_size(
-        pos2(side.left() + thumb_pad, body_top + 8.0),
-        Vec2::new((side_w - thumb_pad * 2.0).max(16.0), thumb_h),
+    let pad = if m.compact { 6.0 } else { 8.0 };
+    let cta_h = if m.compact { 13.5 } else { 16.0 };
+    let cta_bottom_pad = if m.compact { 5.5 } else { 7.0 };
+    let cta = Rect::from_min_size(
+        pos2((side.left() + pad).round_ui(), (rect.bottom() - cta_bottom_pad - cta_h).round_ui()),
+        Vec2::new((m.side_w - pad * 2.0).max(16.0).round_ui(), cta_h),
     );
-    p.rect_filled(thumb_rect, CornerRadius::same(4), Color32::WHITE);
+    let thumb_top = (body_top + if m.compact { 6.0 } else { 7.5 }).round_ui();
+    let thumb_h = (cta.top() - thumb_top - if m.compact { 5.0 } else { 6.5 }).max(14.0);
+    let thumb_rect = Rect::from_min_size(
+        pos2((side.left() + pad).round_ui(), thumb_top),
+        Vec2::new((m.side_w - pad * 2.0).max(16.0).round_ui(), thumb_h),
+    );
+    p.rect_filled(thumb_rect, CornerRadius::same(if m.compact { 3 } else { 4 }), Color32::WHITE);
     p.rect_stroke(
         thumb_rect,
-        CornerRadius::same(4),
-        Stroke::new(1.2, preview.accent),
+        CornerRadius::same(if m.compact { 3 } else { 4 }),
+        Stroke::new(1.1, preview.accent),
         StrokeKind::Inside,
     );
-    let tlx = thumb_rect.left() + 5.0;
-    let tlw = (thumb_rect.width() - 10.0).max(4.0);
+    let tlx = (thumb_rect.left() + 4.5).round_ui();
+    let tlw = (thumb_rect.width() - 9.0).max(4.0);
+    let line_gap = if thumb_h >= 26.0 { 5.5 } else { 4.5 };
     for (i, frac) in [0.68_f32, 0.88, 0.56].into_iter().enumerate() {
-        let ly = thumb_rect.top() + 7.0 + i as f32 * 6.0;
-        if ly + 2.0 <= thumb_rect.bottom() - 4.0 {
+        let ly = (thumb_rect.top() + 5.5 + i as f32 * line_gap).round_ui();
+        if ly + 2.0 <= thumb_rect.bottom() - 3.5 {
             p.rect_filled(
-                Rect::from_min_size(pos2(tlx, ly), Vec2::new(tlw * frac, 1.8)),
+                Rect::from_min_size(pos2(tlx, ly), Vec2::new((tlw * frac).round_ui(), 1.5)),
                 CornerRadius::same(1),
                 Color32::from_rgb(0x94, 0xA3, 0xB8).gamma_multiply(0.55),
             );
         }
     }
 
-    let cta = Rect::from_min_size(
-        pos2(side.left() + 9.0, rect.bottom() - 24.0),
-        Vec2::new((side_w - 18.0).max(20.0), 17.0),
-    );
-    p.rect_filled(cta, CornerRadius::same(4), preview.primary_btn_bg);
+    p.rect_filled(cta, CornerRadius::same(if m.compact { 3 } else { 4 }), preview.primary_btn_bg);
     if cta.width() >= 48.0 {
-        let new_g = p.layout_no_wrap(
-            "New".to_string(),
-            FontId::proportional(9.5),
-            preview.primary_btn_fg,
-        );
+        let font_sz = if m.compact { 8.5 } else { 9.5 };
+        let new_g = p.layout_no_wrap("New".to_string(), ui_button_font(font_sz), preview.primary_btn_fg);
         let icon_d = 9.0;
         let gap = 3.0;
-        let start_x = cta.center().x - (icon_d + gap + new_g.size().x) * 0.5;
-        let plus_r = Rect::from_center_size(
-            pos2(start_x + icon_d * 0.5, cta.center().y),
-            Vec2::splat(icon_d),
-        );
+        let start_x = (cta.center().x - (icon_d + gap + new_g.size().x) * 0.5).round_ui();
+        let cy = cta.center().y.round_ui();
+        let plus_r = Rect::from_center_size(pos2(start_x + icon_d * 0.5, cy), Vec2::splat(icon_d));
         paint_icon(p, plus_r, Icon::Plus, preview.primary_btn_fg);
-        p.galley(
-            pos2(
-                plus_r.right() + gap,
-                cta.center().y - new_g.size().y * 0.5,
-            ),
-            new_g,
-            preview.primary_btn_fg,
-        );
+        let text_y = (cy - new_g.size().y * 0.5 + 0.25).round_ui();
+        p.galley(pos2((plus_r.right() + gap).round_ui(), text_y), new_g, preview.primary_btn_fg);
     } else {
         paint_icon(
             p,
-            Rect::from_center_size(cta.center(), Vec2::splat(9.5)),
+            Rect::from_center_size(cta.center().round_ui(), Vec2::splat(9.0)),
             Icon::Plus,
             preview.primary_btn_fg,
         );
@@ -459,18 +458,18 @@ fn paint_preview_page(
     side_right: f32,
     body_top: f32,
     preview: &Tokens,
-    large: bool,
+    m: PreviewMetrics,
 ) {
-    let page_pad_x = if large { 14.0 } else { 8.0 };
-    let page_pad_y = if large { 10.0 } else { 6.0 };
+    let pad_x = if m.compact { 7.0 } else { 11.0 };
+    let pad_y = if m.compact { 6.0 } else { 8.5 };
     let page = Rect::from_min_max(
-        pos2(side_right + page_pad_x, body_top + page_pad_y),
-        pos2(rect.right() - page_pad_x, rect.bottom() - page_pad_y),
+        pos2((side_right + pad_x).round_ui(), (body_top + pad_y).round_ui()),
+        pos2((rect.right() - pad_x).round_ui(), (rect.bottom() - pad_y).round_ui()),
     );
     if page.width() <= 18.0 || page.height() <= 14.0 {
         return;
     }
-    let page_r = CornerRadius::same(if large { 5 } else { 3 });
+    let page_r = CornerRadius::same(if m.compact { 3 } else { 5 });
     p.rect_filled(page, page_r, Color32::WHITE);
     p.rect_stroke(
         page,
@@ -478,46 +477,45 @@ fn paint_preview_page(
         Stroke::new(1.0, Color32::from_rgb(0xDC, 0xE2, 0xEC)),
         StrokeKind::Inside,
     );
-    let lx = page.left() + if large { 10.0 } else { 6.0 };
-    let lw = (page.width() - if large { 20.0 } else { 12.0 }).max(4.0);
+    let inner_pad = if m.compact { 6.0 } else { 9.0 };
+    let lx = (page.left() + inner_pad).round_ui();
+    let lw = (page.width() - inner_pad * 2.0).max(4.0);
     p.rect_filled(
         Rect::from_min_size(
-            pos2(lx, page.top() + if large { 8.0 } else { 5.0 }),
-            Vec2::new(lw * 0.58, if large { 3.5 } else { 2.5 }),
+            pos2(lx, (page.top() + if m.compact { 6.0 } else { 8.0 }).round_ui()),
+            Vec2::new((lw * 0.58).round_ui(), if m.compact { 2.5 } else { 3.5 }),
         ),
         CornerRadius::same(1),
         preview.accent,
     );
-    let caption_galley = (large && page.width() >= 112.0 && page.height() >= 42.0).then(|| {
-        p.layout_no_wrap(
-            "Paper & ink unchanged".to_string(),
-            FontId::proportional(9.5),
-            Color32::from_rgb(0x64, 0x74, 0x8B),
-        )
-    });
+    let caption_galley = (page.width() >= 112.0 && page.height() >= 44.0)
+        .then(|| {
+            p.layout_no_wrap(
+                "Paper & ink unchanged".to_string(),
+                ui_regular_font(9.0),
+                Color32::from_rgb(0x64, 0x74, 0x8B),
+            )
+        })
+        .filter(|g| g.size().x + inner_pad * 2.0 <= page.width());
     let caption_top = caption_galley
         .as_ref()
-        .map(|g| page.bottom() - g.size().y - 6.0);
+        .map(|g| (page.bottom() - g.size().y - 5.5).round_ui());
     let max_line_y = caption_top.map_or(page.bottom() - 4.0, |top| top - 4.0);
-    let line_start_y = page.top() + if large { 17.0 } else { 12.0 };
-    let line_step = if large { 7.0 } else { 6.0 };
+    let line_start_y = page.top() + if m.compact { 12.5 } else { 17.0 };
+    let line_step = if m.compact { 5.5 } else { 7.0 };
     for (i, frac) in [0.92_f32, 0.76, 0.84].into_iter().enumerate() {
-        let ly = line_start_y + i as f32 * line_step;
+        let ly = (line_start_y + i as f32 * line_step).round_ui();
         if ly + 2.0 > max_line_y {
             break;
         }
         p.rect_filled(
-            Rect::from_min_size(pos2(lx, ly), Vec2::new(lw * frac, 1.6)),
+            Rect::from_min_size(pos2(lx, ly), Vec2::new((lw * frac).round_ui(), 1.6)),
             CornerRadius::same(1),
             Color32::from_rgb(0x64, 0x74, 0x8B).gamma_multiply(0.45),
         );
     }
     if let (Some(caption_g), Some(top)) = (caption_galley, caption_top) {
-        p.galley(
-            pos2(page.left() + 10.0, top),
-            caption_g,
-            Color32::from_rgb(0x64, 0x74, 0x8B),
-        );
+        p.galley(pos2(lx, top), caption_g, Color32::from_rgb(0x64, 0x74, 0x8B));
     }
 }
 
