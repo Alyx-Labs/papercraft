@@ -75,7 +75,7 @@ pub const PROTOCOL_VERSION: u32 = 18;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
-pub const MIN_COMPATIBLE_SERVER_VERSION: &str = "0.17.6";
+pub const MIN_COMPATIBLE_SERVER_VERSION: &str = "0.18.0";
 pub const DEFAULT_SERVER_PORT: u16 = 8787;
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8787";
 

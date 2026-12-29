@@ -385,13 +385,13 @@ mod tests {
     #[test]
     fn defaults_match_initial_protocol_and_min_server_version() {
         assert_eq!(PROTOCOL_VERSION, 18);
-        assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.17.6");
+        assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.18.0");
     }
 
     #[test]
     fn v17_server_is_blocked_by_v18_client() {
         let info = info_with("0.17.5", 17);
-        let status = ServerCompatibilityStatus::evaluate(&info, "0.17.6");
+        let status = ServerCompatibilityStatus::evaluate(&info, "0.18.0");
         assert!(status.is_blocked());
         assert_eq!(
             status,
@@ -481,9 +481,15 @@ mod tests {
     #[test]
     fn server_semver_below_minimum_blocks_and_instructs_server_update_with_backup() {
         let min_tag = format!("v{MIN_COMPATIBLE_SERVER_VERSION}");
-        for old_ver in ["0.1.0", "0.17.5", "0.17.6-rc.1", "v0.10.0+build.3"] {
+        for old_ver in [
+            "0.1.0",
+            "0.17.5",
+            "0.17.6",
+            "0.18.0-rc.1",
+            "v0.10.0+build.3",
+        ] {
             let info = info_with(old_ver, PROTOCOL_VERSION);
-            let status = ServerCompatibilityStatus::evaluate(&info, "0.17.7");
+            let status = ServerCompatibilityStatus::evaluate(&info, "0.18.1");
             assert!(
                 matches!(
                     status,
@@ -506,11 +512,11 @@ mod tests {
     #[test]
     fn server_semver_between_minimum_and_client_warns_without_blocking() {
         let cases = [
-            ("0.17.6", "0.17.7-rc.1"),
-            ("0.17.6", "0.17.7"),
-            ("0.17.7-rc.1", "0.17.7"),
-            ("0.17.7-rc.2", "0.17.7-rc.10"),
-            ("v0.17.6+git1", "0.18.0"),
+            ("0.18.0", "0.18.1-rc.1"),
+            ("0.18.0", "0.18.1"),
+            ("0.18.1-rc.1", "0.18.1"),
+            ("0.18.1-rc.2", "0.18.1-rc.10"),
+            ("v0.18.0+git1", "0.19.0"),
         ];
         for (srv, cli) in cases {
             let info = info_with(srv, PROTOCOL_VERSION);
@@ -538,13 +544,13 @@ mod tests {
     #[test]
     fn server_semver_equal_or_above_client_is_fully_compatible() {
         let cases = [
-            ("0.17.6", "0.17.6"),
-            ("0.17.7-rc.1", "0.17.7-rc.1"),
-            ("0.17.7", "0.17.7-rc.1"),
-            ("0.17.8", "0.17.7"),
-            ("0.18.0", "0.17.7"),
-            ("1.0.0", "0.17.7"),
-            ("v0.17.7+meta", "0.17.7"),
+            ("0.18.0", "0.18.0"),
+            ("0.18.1-rc.1", "0.18.1-rc.1"),
+            ("0.18.1", "0.18.1-rc.1"),
+            ("0.18.2", "0.18.1"),
+            ("0.19.0", "0.18.1"),
+            ("1.0.0", "0.18.1"),
+            ("v0.18.1+meta", "0.18.1"),
         ];
         for (srv, cli) in cases {
             let info = info_with(srv, PROTOCOL_VERSION);
