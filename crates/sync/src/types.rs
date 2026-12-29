@@ -5,8 +5,8 @@ use papercraft_doc::{
     migrate_infinite_appearance_presets,
 };
 use papercraft_sync_protocol::{
-    AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
-    LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
+    AcceptedFolderSync, AcceptedNotebookSync, AccountEncryptionMode, DEFAULT_SERVER_URL,
+    LocalFolderChange, LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
     ServerCompatibilityStatus, UserProfile, normalize_server_url, now_unix_ms, sanitize_server_id,
 };
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,8 @@ pub struct RememberedServerAccount {
     pub last_used_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
+    #[serde(default)]
+    pub encryption_mode: AccountEncryptionMode,
 }
 
 impl RememberedServerAccount {
@@ -98,6 +100,7 @@ impl RememberedServerAccount {
             display_name: auth.user.display_name.trim().to_string(),
             last_used_at_ms: auth.last_auth_ms,
             server_id: auth.server_id.as_deref().and_then(sanitize_server_id),
+            encryption_mode: auth.user.effective_encryption_mode(),
         }
     }
 
@@ -572,6 +575,7 @@ impl GlobalSyncState {
                 display_name,
                 last_used_at_ms: now_unix_ms(),
                 server_id,
+                encryption_mode: auth.user.effective_encryption_mode(),
             },
         );
         self.remembered_server_accounts
@@ -1569,6 +1573,7 @@ pub struct SyncStatusSummary {
     pub pending_changes: usize,
     pub last_sync_at_ms: Option<i64>,
     pub last_error: Option<String>,
+    pub encryption_mode: AccountEncryptionMode,
 }
 
 impl SyncStatusSummary {

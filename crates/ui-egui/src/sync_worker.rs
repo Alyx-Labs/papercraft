@@ -10,18 +10,19 @@ use papercraft_sync::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use papercraft_sync::{
-    SyncCycleDriver, SyncError, SyncHttpClient, create_key_bundle, decrypt_push_response,
-    encrypt_push_request, rewrap_bundle_with_new_password,
-    run_e2ee_sync_cycle_with_recovery_and_info,
+    AuthSessionOutcome, SyncCycleDriver, SyncError, SyncHttpClient, create_key_bundle,
+    decode_dek_b64, decrypt_pull_response, decrypt_push_response, encrypt_push_request,
+    rewrap_bundle_with_new_password, run_e2ee_sync_cycle_with_recovery_and_info,
+    unwrap_dek_with_password,
+};
+use papercraft_sync_protocol::{
+    AccountEncryptionMode, ChangeEmailRequest, ChangePasswordRequest, CompletePasswordResetRequest,
+    E2eeAccountState, E2eeKeyBundle, LocalDiscoveryReport, LoginRequest, RegisterRequest,
+    ServerInfoResponse, SyncPullResponse, UpdateProfileRequest, normalize_email,
+    normalize_username, now_unix_ms, sanitize_display_name, validate_password,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use papercraft_sync_protocol::E2eeKdfParams;
-use papercraft_sync_protocol::{
-    ChangeEmailRequest, ChangePasswordRequest, CompletePasswordResetRequest, E2eeAccountState,
-    E2eeKeyBundle, LocalDiscoveryReport, LoginRequest, RegisterRequest, ServerInfoResponse,
-    SyncPullResponse, UpdateProfileRequest, normalize_email, normalize_username, now_unix_ms,
-    sanitize_display_name, validate_password,
-};
+use papercraft_sync_protocol::{E2eeKdfParams, UpgradeToEndToEndRequest};
 #[cfg(not(target_arch = "wasm32"))]
 use papercraft_sync_protocol::{
     ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED, ServerCompatibilityStatus,
@@ -217,6 +218,17 @@ pub fn browser_permission_error_message(
     }
 }
 
+/// Encryption setup mode selected during synced account registration or local conversion.
+pub enum EncryptionSetupMode {
+    /// Standard Encryption: server generates and wraps the account DEK under its master key.
+    ServerManaged,
+    /// Maximum Privacy (E2EE): client generates DEK and Recovery Key; server stores only wrapped bundle.
+    EndToEnd {
+        dek: Arc<AccountDek>,
+        recovery_key: Arc<RecoveryKey>,
+    },
+}
+
 pub enum SyncWorkerCommand {
     TestConnection {
         server_url: String,
@@ -233,8 +245,7 @@ pub enum SyncWorkerCommand {
         password: String,
         display_name: Option<String>,
         device_name: String,
-        dek: Arc<AccountDek>,
-        recovery_key: Arc<RecoveryKey>,
+        encryption: EncryptionSetupMode,
     },
     Login {
         session_generation: u64,
@@ -260,8 +271,7 @@ pub enum SyncWorkerCommand {
         password: String,
         device_name: String,
         upload_batch: Box<SyncBatch>,
-        dek: Arc<AccountDek>,
-        recovery_key: Arc<RecoveryKey>,
+        encryption: EncryptionSetupMode,
     },
     UpdateProfile {
         session_generation: u64,
@@ -300,6 +310,16 @@ pub enum SyncWorkerCommand {
         dek: Option<Arc<AccountDek>>,
         is_upgrade: bool,
     },
+    EnableManagedEncryption {
+        session_generation: u64,
+        session: ActiveAccountSession,
+    },
+    UpgradeStandardToE2ee {
+        session_generation: u64,
+        session: ActiveAccountSession,
+        current_password: String,
+        bundle: E2eeKeyBundle,
+    },
     FinalizeE2eeUpgrade {
         session_generation: u64,
         session: ActiveAccountSession,
@@ -336,6 +356,7 @@ pub enum SyncWorkerEvent {
         initial_pull: Box<SyncPullResponse>,
         unlocked_key_ctx: Option<AccountKeyContext>,
         key_bundle: Option<E2eeKeyBundle>,
+        post_password_reset: bool,
     },
     AuthErr {
         session_generation: u64,
@@ -388,13 +409,25 @@ pub enum SyncWorkerEvent {
         session_generation: u64,
         user_id: String,
         e2ee_state: E2eeAccountState,
+        encryption_mode: AccountEncryptionMode,
         bundle: Option<E2eeKeyBundle>,
+        managed_dek: Option<Arc<AccountDek>>,
     },
     E2eeBundleUpserted {
         session_generation: u64,
         bundle: E2eeKeyBundle,
         dek: Option<Arc<AccountDek>>,
         is_upgrade: bool,
+    },
+    ManagedEncryptionEnabled {
+        session_generation: u64,
+        e2ee_state: E2eeAccountState,
+        dek: Arc<AccountDek>,
+    },
+    StandardUpgradedToE2ee {
+        session_generation: u64,
+        bundle: E2eeKeyBundle,
+        e2ee_state: E2eeAccountState,
     },
     E2eeBundleErr {
         session_generation: u64,
@@ -512,6 +545,12 @@ impl SyncWorkerEvent {
             | Self::E2eeBundleUpserted {
                 session_generation, ..
             }
+            | Self::ManagedEncryptionEnabled {
+                session_generation, ..
+            }
+            | Self::StandardUpgradedToE2ee {
+                session_generation, ..
+            }
             | Self::E2eeBundleErr {
                 session_generation, ..
             }
@@ -543,6 +582,7 @@ pub fn build_register_request(
         display_name,
         device_name: Some(device_name.to_string()),
         e2ee_key_bundle: None,
+        encryption_mode: None,
     })
 }
 
@@ -1264,8 +1304,8 @@ fn maybe_apply_pending_sync_outcome(
     {
         let key_epoch = app
             .session
-            .active_e2ee_key_bundle()
-            .map_or(1, |b| b.key_epoch);
+            .active_account_key_context()
+            .map_or(1, |k| k.key_epoch);
         let _ = dispatch_command(
             app,
             Some(ctx),
@@ -1479,11 +1519,24 @@ fn record_observed_server_id_from_info(
 }
 
 /// Applies an authenticated cloud session hydrated into the Offline-First cache from `initial_pull`.
+#[cfg(test)]
 pub(crate) fn complete_authenticated_switch(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    auth: ActiveAccountSession,
+    initial_pull: SyncPullResponse,
+) {
+    complete_authenticated_switch_with_key(app, ctx, auth, initial_pull, None);
+}
+
+/// Applies an authenticated cloud session together with an optional already-unlocked
+/// [`AccountKeyContext`] so encrypted accounts immediately apply `initial_pull`.
+pub(crate) fn complete_authenticated_switch_with_key(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     mut auth: ActiveAccountSession,
     initial_pull: SyncPullResponse,
+    unlocked_key_ctx: Option<AccountKeyContext>,
 ) {
     let label = auth.user.primary_label();
     let server_url = auth.server_url.clone();
@@ -1492,7 +1545,8 @@ pub(crate) fn complete_authenticated_switch(
     app.view.account.apply_auth_ok(&server_url, &label);
     app.view.account.sync_identity_from_session(Some(&auth));
     app.view.account.disconnect_notice = None;
-    app.session.enter_online_server_session(auth, initial_pull);
+    app.session
+        .enter_online_server_session_with_key(auth, initial_pull, unlocked_key_ctx, true);
     if let Some(msg) = app.session.take_last_conflict_notice() {
         app.view.account.status_message = Some(msg);
     }
@@ -1601,10 +1655,36 @@ fn apply_e2ee_bundle_fetched(
     ctx: &egui::Context,
     user_id: String,
     e2ee_state: E2eeAccountState,
+    encryption_mode: AccountEncryptionMode,
     bundle: Option<E2eeKeyBundle>,
+    managed_dek: Option<Arc<AccountDek>>,
 ) {
+    if encryption_mode.is_encrypted() {
+        app.session
+            .set_active_cloud_encryption_mode(encryption_mode, e2ee_state);
+    }
     if let Some(ref b) = bundle {
         app.session.set_active_e2ee_key_bundle(Some(b.clone()));
+    }
+    if encryption_mode.is_server_managed()
+        && let Some(dek) = managed_dek
+    {
+        let kctx = AccountKeyContext::new(&user_id, 1, dek);
+        match app.session.unlock_active_cloud_account(kctx, true) {
+            Ok(()) => {
+                app.view.e2ee_unlock.reset();
+                app.sync_worker.startup_sync_queued = true;
+                finish_workspace_switch(app, ctx);
+                if app.view.active_modal == Some(crate::modal::ActiveModal::E2eeUnlock) {
+                    crate::modal::close(app);
+                }
+            }
+            Err(err) => {
+                app.view.e2ee_unlock.busy = false;
+                app.view.e2ee_unlock.error = Some(err);
+            }
+        }
+        return;
     }
     if !app.view.e2ee_unlock.busy {
         return;
@@ -1617,9 +1697,52 @@ fn apply_e2ee_bundle_fetched(
             E2eeAccountState::LegacyPlaintext => {
                 "No encryption key bundle is stored on the server for this account.".to_string()
             }
-            _ => "Encrypted key bundle could not be found on the server.".to_string(),
+            _ => "Encryption key could not be retrieved from the server.".to_string(),
         });
     }
+}
+
+fn apply_managed_encryption_enabled(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    e2ee_state: E2eeAccountState,
+    dek: Arc<AccountDek>,
+) {
+    app.view.encryption_mode_choice.clear();
+    app.session
+        .set_active_cloud_encryption_mode(AccountEncryptionMode::ServerManaged, e2ee_state);
+    crate::modal::close(app);
+    let Some(acct) = app.session.active_account_session().cloned() else {
+        return;
+    };
+    let kctx = AccountKeyContext::new(acct.user.user_id, 1, dek);
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.session.desktop_root_dir().is_some() {
+        crate::transfer_overlay::start_e2ee_upgrade_overlay(app, kctx, false, ctx);
+    } else {
+        let _ = app.session.unlock_active_cloud_account(kctx, true);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app.session.unlock_active_cloud_account(kctx, true);
+        let _ = ctx;
+    }
+}
+
+fn apply_standard_upgraded_to_e2ee(
+    app: &mut PaperCraftApp,
+    bundle: E2eeKeyBundle,
+    e2ee_state: E2eeAccountState,
+) {
+    app.view.e2ee_recovery.clear();
+    app.session.set_active_e2ee_key_bundle(Some(bundle));
+    app.session
+        .set_active_cloud_encryption_mode(AccountEncryptionMode::EndToEnd, e2ee_state);
+    app.view.storage_status_feedback = Some((
+        false,
+        "Upgraded to Maximum Privacy (End-to-End Encrypted). Server-managed recovery has been removed.".to_string(),
+    ));
+    crate::modal::close(app);
 }
 
 fn apply_e2ee_bundle_upserted(
@@ -1633,6 +1756,10 @@ fn apply_e2ee_bundle_upserted(
     app.view.e2ee_recovery.busy = false;
     app.view.e2ee_unlock.busy = false;
     if is_upgrade {
+        app.session.set_active_cloud_encryption_mode(
+            AccountEncryptionMode::EndToEnd,
+            E2eeAccountState::Upgrading,
+        );
         if let Some(dek) = dek
             && let Some(acct) = app.session.active_account_session().cloned()
         {
@@ -1673,22 +1800,17 @@ fn apply_auth_ok_event(
     initial_pull: SyncPullResponse,
     unlocked_key_ctx: Option<AccountKeyContext>,
     key_bundle: Option<E2eeKeyBundle>,
+    post_password_reset: bool,
 ) {
     app.session.set_network_offline_state(false);
+    let is_e2ee = auth.user.effective_encryption_mode().is_end_to_end();
     if let Some(bundle) = key_bundle {
         app.session.set_active_e2ee_key_bundle(Some(bundle));
     }
-    if let Some(ref kctx) = unlocked_key_ctx {
-        app.session.store_dek_for_account(
-            auth.server_id.as_deref(),
-            &auth.server_url,
-            &auth.user.user_id,
-            kctx.dek(),
-        );
-    }
-    complete_authenticated_switch(app, ctx, auth, initial_pull);
-    if let Some(kctx) = unlocked_key_ctx {
-        let _ = app.session.unlock_active_cloud_account(kctx, true);
+    let has_key = unlocked_key_ctx.is_some();
+    complete_authenticated_switch_with_key(app, ctx, auth, initial_pull, unlocked_key_ctx);
+    if post_password_reset && is_e2ee && !has_key {
+        crate::e2ee_modal::open_unlock_modal_for_e2ee_password_reset(app);
     }
 }
 
@@ -1744,12 +1866,67 @@ fn apply_convert_local_ok_event(
 }
 
 fn apply_e2ee_bundle_err(app: &mut PaperCraftApp, is_upgrade: bool, message: String) {
+    app.view.encryption_mode_choice.busy = false;
     app.view.e2ee_recovery.busy = false;
     app.view.e2ee_unlock.busy = false;
-    if is_upgrade || app.view.active_modal != Some(crate::modal::ActiveModal::E2eeUnlock) {
+    if app.view.active_modal == Some(crate::modal::ActiveModal::EncryptionModeChoice) {
+        app.view.encryption_mode_choice.error = Some(message);
+    } else if is_upgrade || app.view.active_modal != Some(crate::modal::ActiveModal::E2eeUnlock) {
         app.view.e2ee_recovery.error = Some(message);
     } else {
         app.view.e2ee_unlock.error = Some(message);
+    }
+}
+
+fn apply_encryption_worker_event(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    evt: SyncWorkerEvent,
+) {
+    match evt {
+        SyncWorkerEvent::E2eeBundleFetched {
+            user_id,
+            e2ee_state,
+            encryption_mode,
+            bundle,
+            managed_dek,
+            ..
+        } => apply_e2ee_bundle_fetched(
+            app,
+            ctx,
+            user_id,
+            e2ee_state,
+            encryption_mode,
+            bundle,
+            managed_dek,
+        ),
+        SyncWorkerEvent::E2eeBundleUpserted {
+            bundle,
+            dek,
+            is_upgrade,
+            ..
+        } => apply_e2ee_bundle_upserted(app, ctx, bundle, dek, is_upgrade),
+        SyncWorkerEvent::ManagedEncryptionEnabled {
+            e2ee_state, dek, ..
+        } => apply_managed_encryption_enabled(app, ctx, e2ee_state, dek),
+        SyncWorkerEvent::StandardUpgradedToE2ee {
+            bundle, e2ee_state, ..
+        } => apply_standard_upgraded_to_e2ee(app, bundle, e2ee_state),
+        SyncWorkerEvent::E2eeBundleErr {
+            is_upgrade,
+            message,
+            ..
+        } => apply_e2ee_bundle_err(app, is_upgrade, message),
+        SyncWorkerEvent::E2eeUpgradeFinalized { .. } => {
+            app.session.mark_active_cloud_e2ee_active();
+            let msg = if app.session.active_encryption_mode().is_server_managed() {
+                "Standard Encryption is active on this device and server."
+            } else {
+                "End-to-end encryption is active on this device and server."
+            };
+            app.view.storage_status_feedback = Some((false, msg.to_string()));
+        }
+        _ => {}
     }
 }
 
@@ -1789,8 +1966,17 @@ pub(crate) fn apply_worker_event(
             initial_pull,
             unlocked_key_ctx,
             key_bundle,
+            post_password_reset,
             ..
-        } => apply_auth_ok_event(app, ctx, auth, *initial_pull, unlocked_key_ctx, key_bundle),
+        } => apply_auth_ok_event(
+            app,
+            ctx,
+            auth,
+            *initial_pull,
+            unlocked_key_ctx,
+            key_bundle,
+            post_password_reset,
+        ),
         SyncWorkerEvent::AuthErr {
             offline, message, ..
         } => {
@@ -1910,29 +2096,13 @@ pub(crate) fn apply_worker_event(
             }
             app.view.account.apply_password_changed();
         }
-        SyncWorkerEvent::E2eeBundleFetched {
-            user_id,
-            e2ee_state,
-            bundle,
-            ..
-        } => apply_e2ee_bundle_fetched(app, ctx, user_id, e2ee_state, bundle),
-        SyncWorkerEvent::E2eeBundleUpserted {
-            bundle,
-            dek,
-            is_upgrade,
-            ..
-        } => apply_e2ee_bundle_upserted(app, ctx, bundle, dek, is_upgrade),
-        SyncWorkerEvent::E2eeBundleErr {
-            is_upgrade,
-            message,
-            ..
-        } => apply_e2ee_bundle_err(app, is_upgrade, message),
-        SyncWorkerEvent::E2eeUpgradeFinalized { .. } => {
-            app.session.mark_active_cloud_e2ee_active();
-            app.view.storage_status_feedback = Some((
-                false,
-                "End-to-end encryption is active on this device and server.".to_string(),
-            ));
+        evt @ (SyncWorkerEvent::E2eeBundleFetched { .. }
+        | SyncWorkerEvent::E2eeBundleUpserted { .. }
+        | SyncWorkerEvent::ManagedEncryptionEnabled { .. }
+        | SyncWorkerEvent::StandardUpgradedToE2ee { .. }
+        | SyncWorkerEvent::E2eeBundleErr { .. }
+        | SyncWorkerEvent::E2eeUpgradeFinalized { .. }) => {
+            apply_encryption_worker_event(app, ctx, evt);
         }
         SyncWorkerEvent::PasswordChangeErr {
             offline,
@@ -2251,6 +2421,68 @@ fn worker_loop(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn register_with_encryption_setup(
+    client: &SyncHttpClient,
+    server_url: &str,
+    mut req: RegisterRequest,
+    device_name: &str,
+    encryption: EncryptionSetupMode,
+) -> Result<
+    (
+        ActiveAccountSession,
+        AccountKeyContext,
+        Option<E2eeKeyBundle>,
+    ),
+    (SyncError, bool),
+> {
+    let pw_for_bundle = req.password.clone();
+    match encryption {
+        EncryptionSetupMode::ServerManaged => {
+            req.encryption_mode = Some(AccountEncryptionMode::ServerManaged);
+            let outcome = client
+                .register_with_keys(server_url, &req, device_name)
+                .map_err(|e| (e, true))?;
+            let Some(dek) = outcome.managed_dek else {
+                return Err((
+                    SyncError::InvalidResponse(
+                        "Server did not return a managed encryption key for Standard Encryption."
+                            .to_string(),
+                    ),
+                    false,
+                ));
+            };
+            let key_ctx = AccountKeyContext::new(&outcome.session.user.user_id, 1, Arc::new(dek));
+            Ok((outcome.session, key_ctx, None))
+        }
+        EncryptionSetupMode::EndToEnd { dek, recovery_key } => {
+            req.encryption_mode = Some(AccountEncryptionMode::EndToEnd);
+            let mut auth = client
+                .register(server_url, &req, device_name)
+                .map_err(|e| (e, true))?;
+            let bundle = create_key_bundle(
+                &auth.user.user_id,
+                1,
+                &dek,
+                &pw_for_bundle,
+                &recovery_key,
+                E2eeKdfParams::default(),
+            )
+            .map_err(|e| (SyncError::Crypto(e.to_string()), false))?;
+            let upsert_req = papercraft_sync_protocol::UpsertE2eeBundleRequest {
+                bundle: bundle.clone(),
+            };
+            let (bundle_resp, _) = client
+                .upsert_e2ee_bundle_with_refresh(&mut auth, &upsert_req)
+                .map_err(|e| (e, false))?;
+            auth.user.e2ee_state = bundle_resp.e2ee_state;
+            auth.user.encryption_mode = AccountEncryptionMode::EndToEnd;
+            let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
+            Ok((auth, key_ctx, Some(bundle)))
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn exec_convert_local_account(
     client: &SyncHttpClient,
     sink: WorkerSink<'_>,
@@ -2265,8 +2497,7 @@ fn exec_convert_local_account(
         password,
         device_name,
         upload_batch,
-        dek,
-        recovery_key,
+        encryption,
     } = cmd
     else {
         return SyncWorkerEvent::ConvertLocalErr {
@@ -2277,7 +2508,6 @@ fn exec_convert_local_account(
         };
     };
 
-    let pw_for_bundle = password.clone();
     let req =
         match build_register_request(&email, None, password, Some(source_nickname), &device_name) {
             Ok(req) => req,
@@ -2308,38 +2538,13 @@ fn exec_convert_local_account(
         },
     );
 
-    let mut auth = match client.register(&server_url, &req, &device_name) {
-        Ok(auth) => auth,
-        Err(err) => return convert_err_event(session_generation, source_profile_id, &err, true),
-    };
-
-    let bundle = match create_key_bundle(
-        &auth.user.user_id,
-        1,
-        &dek,
-        &pw_for_bundle,
-        &recovery_key,
-        E2eeKdfParams::default(),
-    ) {
-        Ok(b) => b,
-        Err(err) => {
-            return SyncWorkerEvent::ConvertLocalErr {
-                session_generation,
-                source_profile_id,
-                offline: false,
-                message: format!("Could not initialize encryption keys: {err}"),
-            };
-        }
-    };
-    let upsert_req = papercraft_sync_protocol::UpsertE2eeBundleRequest {
-        bundle: bundle.clone(),
-    };
-    let (bundle_resp, _) = match client.upsert_e2ee_bundle_with_refresh(&mut auth, &upsert_req) {
-        Ok(res) => res,
-        Err(err) => return convert_err_event(session_generation, source_profile_id, &err, false),
-    };
-    auth.user.e2ee_state = bundle_resp.e2ee_state;
-    let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
+    let (mut auth, key_ctx, bundle) =
+        match register_with_encryption_setup(client, &server_url, req, &device_name, encryption) {
+            Ok(parts) => parts,
+            Err((err, is_auth)) => {
+                return convert_err_event(session_generation, source_profile_id, &err, is_auth);
+            }
+        };
 
     emit_worker_event(
         sink,
@@ -2416,32 +2621,71 @@ fn exec_convert_local_account(
         },
     );
     match client.pull_with_refresh(&mut auth, 0) {
-        Ok((pull_resp, _)) => SyncWorkerEvent::ConvertLocalOk {
-            session_generation,
-            source_profile_id,
-            auth,
-            initial_pull: Box::new(pull_resp),
-            unlocked_key_ctx: Some(key_ctx),
-            key_bundle: Some(bundle),
+        Ok((pull_resp, _)) => match decrypt_pull_response(&key_ctx, pull_resp) {
+            Ok(dec_pull) => SyncWorkerEvent::ConvertLocalOk {
+                session_generation,
+                source_profile_id,
+                auth,
+                initial_pull: Box::new(dec_pull),
+                unlocked_key_ctx: Some(key_ctx),
+                key_bundle: bundle,
+            },
+            Err(err) => SyncWorkerEvent::ConvertLocalErr {
+                session_generation,
+                source_profile_id,
+                offline: false,
+                message: format!("Could not decrypt initial sync pull: {err}"),
+            },
         },
         Err(err) => convert_err_event(session_generation, source_profile_id, &err, false),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn pull_initial_auth_event(
+fn pull_initial_auth_outcome(
     client: &SyncHttpClient,
     session_generation: u64,
-    mut auth: ActiveAccountSession,
+    outcome: AuthSessionOutcome,
+    submitted_password: Option<&str>,
+    post_password_reset: bool,
 ) -> SyncWorkerEvent {
+    let mut auth = outcome.session;
+    let key_bundle = outcome.e2ee_key_bundle;
+    let unlocked_key_ctx = if let Some(dek) = outcome.managed_dek {
+        Some(AccountKeyContext::new(&auth.user.user_id, 1, Arc::new(dek)))
+    } else if let (Some(bundle), Some(pw)) = (key_bundle.as_ref(), submitted_password) {
+        unwrap_dek_with_password(&auth.user.user_id, bundle, pw)
+            .ok()
+            .map(|dek| AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, Arc::new(dek)))
+    } else {
+        None
+    };
+
     match client.pull_with_refresh(&mut auth, 0) {
-        Ok((pull_resp, _)) => SyncWorkerEvent::AuthOk {
-            session_generation,
-            auth,
-            initial_pull: Box::new(pull_resp),
-            unlocked_key_ctx: None,
-            key_bundle: None,
-        },
+        Ok((pull_resp, _)) => {
+            let final_pull = if let Some(ref kctx) = unlocked_key_ctx {
+                match decrypt_pull_response(kctx, pull_resp) {
+                    Ok(dec) => dec,
+                    Err(err) => {
+                        return SyncWorkerEvent::AuthErr {
+                            session_generation,
+                            offline: false,
+                            message: format!("Could not decrypt account notebooks: {err}"),
+                        };
+                    }
+                }
+            } else {
+                pull_resp
+            };
+            SyncWorkerEvent::AuthOk {
+                session_generation,
+                auth,
+                initial_pull: Box::new(final_pull),
+                unlocked_key_ctx,
+                key_bundle,
+                post_password_reset,
+            }
+        }
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
             offline: matches!(err, SyncError::Network(_)),
@@ -2464,8 +2708,7 @@ fn exec_worker_register(
         password,
         display_name,
         device_name,
-        dek,
-        recovery_key,
+        encryption,
     } = cmd
     else {
         return SyncWorkerEvent::AuthErr {
@@ -2474,7 +2717,6 @@ fn exec_worker_register(
             message: "Invalid registration command.".to_string(),
         };
     };
-    let pw_for_bundle = password.clone();
     let req = match build_register_request(
         &email,
         username.as_deref(),
@@ -2498,52 +2740,37 @@ fn exec_worker_register(
             message: friendly_auth_error(&err),
         };
     }
-    match client.register(&server_url, &req, &device_name) {
-        Ok(mut auth) => {
-            let bundle = match create_key_bundle(
-                &auth.user.user_id,
-                1,
-                &dek,
-                &pw_for_bundle,
-                &recovery_key,
-                E2eeKdfParams::default(),
-            ) {
-                Ok(b) => b,
-                Err(err) => {
-                    return SyncWorkerEvent::AuthErr {
-                        session_generation,
-                        offline: false,
-                        message: format!("Could not initialize encryption keys: {err}"),
-                    };
-                }
-            };
-            let upsert_req = papercraft_sync_protocol::UpsertE2eeBundleRequest {
-                bundle: bundle.clone(),
-            };
-            if let Ok((b_resp, _)) = client.upsert_e2ee_bundle_with_refresh(&mut auth, &upsert_req)
-            {
-                auth.user.e2ee_state = b_resp.e2ee_state;
-            }
-            let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
-            match client.pull_with_refresh(&mut auth, 0) {
-                Ok((pull_resp, _)) => SyncWorkerEvent::AuthOk {
+    match register_with_encryption_setup(client, &server_url, req, &device_name, encryption) {
+        Ok((mut auth, key_ctx, bundle)) => match client.pull_with_refresh(&mut auth, 0) {
+            Ok((pull_resp, _)) => match decrypt_pull_response(&key_ctx, pull_resp) {
+                Ok(dec_pull) => SyncWorkerEvent::AuthOk {
                     session_generation,
                     auth,
-                    initial_pull: Box::new(pull_resp),
+                    initial_pull: Box::new(dec_pull),
                     unlocked_key_ctx: Some(key_ctx),
-                    key_bundle: Some(bundle),
+                    key_bundle: bundle,
+                    post_password_reset: false,
                 },
                 Err(err) => SyncWorkerEvent::AuthErr {
                     session_generation,
-                    offline: matches!(err, SyncError::Network(_)),
-                    message: friendly_error(&err),
+                    offline: false,
+                    message: format!("Could not decrypt initial account state: {err}"),
                 },
-            }
-        }
-        Err(err) => SyncWorkerEvent::AuthErr {
+            },
+            Err(err) => SyncWorkerEvent::AuthErr {
+                session_generation,
+                offline: matches!(err, SyncError::Network(_)),
+                message: friendly_error(&err),
+            },
+        },
+        Err((err, is_auth)) => SyncWorkerEvent::AuthErr {
             session_generation,
             offline: matches!(err, SyncError::Network(_)),
-            message: friendly_auth_error(&err),
+            message: if is_auth {
+                friendly_auth_error(&err)
+            } else {
+                friendly_error(&err)
+            },
         },
     }
 }
@@ -2586,8 +2813,14 @@ fn exec_worker_login(
             message: friendly_auth_error(&err),
         };
     }
-    match client.login(&server_url, &req, &device_name) {
-        Ok(auth) => pull_initial_auth_event(client, session_generation, auth),
+    match client.login_with_keys(&server_url, &req, &device_name) {
+        Ok(outcome) => pull_initial_auth_outcome(
+            client,
+            session_generation,
+            outcome,
+            Some(&submitted_password),
+            false,
+        ),
         Err(SyncError::Server { code, message, .. })
             if code == ERR_CODE_PASSWORD_CHANGE_REQUIRED =>
         {
@@ -2659,8 +2892,8 @@ fn exec_worker_complete_password_reset(
             message: friendly_auth_error(&err),
         };
     }
-    match client.complete_password_reset(&server_url, &req, &device_name) {
-        Ok(auth) => pull_initial_auth_event(client, session_generation, auth),
+    match client.complete_password_reset_with_keys(&server_url, &req, &device_name) {
+        Ok(outcome) => pull_initial_auth_outcome(client, session_generation, outcome, None, true),
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
             offline: matches!(err, SyncError::Network(_)),
@@ -2871,12 +3104,29 @@ fn execute_worker_command(
             session_generation,
             mut session,
         } => match client.get_e2ee_bundle_with_refresh(&mut session) {
-            Ok((resp, _)) => Some(SyncWorkerEvent::E2eeBundleFetched {
-                session_generation,
-                user_id: session.user.user_id,
-                e2ee_state: resp.e2ee_state,
-                bundle: resp.bundle,
-            }),
+            Ok((mut resp, _)) => {
+                let managed_dek = match resp.managed_dek_b64.take().map(zeroize::Zeroizing::new) {
+                    Some(b64) => match decode_dek_b64(b64.as_str()) {
+                        Ok(d) => Some(Arc::new(d)),
+                        Err(err) => {
+                            return Some(SyncWorkerEvent::E2eeBundleErr {
+                                session_generation,
+                                is_upgrade: false,
+                                message: format!("Invalid server encryption key: {err}"),
+                            });
+                        }
+                    },
+                    None => None,
+                };
+                Some(SyncWorkerEvent::E2eeBundleFetched {
+                    session_generation,
+                    user_id: session.user.user_id,
+                    e2ee_state: resp.e2ee_state,
+                    encryption_mode: resp.encryption_mode,
+                    bundle: resp.bundle,
+                    managed_dek,
+                })
+            }
             Err(err) => Some(SyncWorkerEvent::E2eeBundleErr {
                 session_generation,
                 is_upgrade: false,
@@ -2903,6 +3153,58 @@ fn execute_worker_command(
                 Err(err) => Some(SyncWorkerEvent::E2eeBundleErr {
                     session_generation,
                     is_upgrade,
+                    message: friendly_error(&err),
+                }),
+            }
+        }
+        SyncWorkerCommand::EnableManagedEncryption {
+            session_generation,
+            mut session,
+        } => match client.enable_managed_encryption_with_refresh(&mut session) {
+            Ok((mut resp, _)) => match resp.managed_dek_b64.take().map(zeroize::Zeroizing::new) {
+                Some(b64) => match decode_dek_b64(b64.as_str()) {
+                    Ok(dek) => Some(SyncWorkerEvent::ManagedEncryptionEnabled {
+                        session_generation,
+                        e2ee_state: resp.e2ee_state,
+                        dek: Arc::new(dek),
+                    }),
+                    Err(err) => Some(SyncWorkerEvent::E2eeBundleErr {
+                        session_generation,
+                        is_upgrade: true,
+                        message: format!("Invalid server encryption key: {err}"),
+                    }),
+                },
+                None => Some(SyncWorkerEvent::E2eeBundleErr {
+                    session_generation,
+                    is_upgrade: true,
+                    message: "Server did not return a managed encryption key.".to_string(),
+                }),
+            },
+            Err(err) => Some(SyncWorkerEvent::E2eeBundleErr {
+                session_generation,
+                is_upgrade: true,
+                message: friendly_error(&err),
+            }),
+        },
+        SyncWorkerCommand::UpgradeStandardToE2ee {
+            session_generation,
+            mut session,
+            current_password,
+            bundle,
+        } => {
+            let req = UpgradeToEndToEndRequest {
+                current_password,
+                bundle: bundle.clone(),
+            };
+            match client.upgrade_to_e2ee_with_refresh(&mut session, &req) {
+                Ok((resp, _)) => Some(SyncWorkerEvent::StandardUpgradedToE2ee {
+                    session_generation,
+                    bundle,
+                    e2ee_state: resp.e2ee_state,
+                }),
+                Err(err) => Some(SyncWorkerEvent::E2eeBundleErr {
+                    session_generation,
+                    is_upgrade: true,
                     message: friendly_error(&err),
                 }),
             }
@@ -3020,6 +3322,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -3043,6 +3346,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(auth, empty_pull);
@@ -3108,6 +3412,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -3124,6 +3429,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
 
@@ -3320,6 +3626,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -3336,6 +3643,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(auth, pull);
@@ -3404,6 +3712,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "old_tok".to_string(),
             refresh_token: "old_ref".to_string(),
@@ -3441,6 +3750,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(auth.clone(), pull);
@@ -3488,6 +3798,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         apply_worker_event(
@@ -3499,6 +3810,7 @@ mod tests {
                 initial_pull: Box::new(renewed_pull),
                 unlocked_key_ctx: None,
                 key_bundle: None,
+                post_password_reset: false,
             },
         );
         assert!(!app.session.is_session_expired());
@@ -3568,6 +3880,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -3584,6 +3897,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(auth, empty_pull);
@@ -3629,6 +3943,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: format!("acc-{user_id}"),
             refresh_token: format!("ref-{user_id}"),
@@ -3681,6 +3996,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth_a, pull_a);
@@ -3713,6 +4029,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         apply_worker_event(
@@ -3724,6 +4041,7 @@ mod tests {
                 initial_pull: Box::new(pull_b),
                 unlocked_key_ctx: None,
                 key_bundle: None,
+                post_password_reset: false,
             },
         );
 
@@ -3758,6 +4076,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth_a, pull_a);
@@ -3791,6 +4110,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         apply_worker_event(
@@ -3802,6 +4122,7 @@ mod tests {
                 initial_pull: Box::new(pull_b),
                 unlocked_key_ctx: None,
                 key_bundle: None,
+                post_password_reset: false,
             },
         );
         assert!(
@@ -3824,6 +4145,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth_a.clone(), pull_a.clone());
@@ -3846,6 +4168,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth_b, pull_b);
@@ -3890,6 +4213,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth, pull);
@@ -4029,6 +4353,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth, pull);
@@ -4144,6 +4469,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
@@ -4247,6 +4573,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth, pull);
@@ -4374,6 +4701,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth, pull);
@@ -4459,6 +4787,7 @@ mod tests {
                 ciphertext_sha256: None,
             }),
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
@@ -4616,6 +4945,7 @@ mod tests {
                 ciphertext_sha256: None,
             }),
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
@@ -4695,6 +5025,7 @@ mod tests {
                     ciphertext_sha256: None,
                 }),
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             },
             &batch,

@@ -2458,6 +2458,7 @@ fn draw_account_storage_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
 
 fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let e2ee = app.session.e2ee_status();
+    let mode = app.session.active_encryption_mode();
     let backend = app.session.key_store_backend_name();
     let persistent = app.session.is_key_store_persistent();
     let busy = app.is_blocking_transfer_active();
@@ -2467,6 +2468,7 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         .map(|s| s.server_url.clone())
         .unwrap_or_default();
 
+    let is_e2ee_mode = mode.is_end_to_end();
     let (badge, badge_color, badge_icon, desc) = match e2ee {
         papercraft_engine::AccountE2eeStatus::NotApplicableLocal => (
             "Local Only",
@@ -2474,28 +2476,41 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             Icon::LockOpen,
             "Local profiles save unencrypted .pcraft v2 files for simple manual transfer.",
         ),
-        papercraft_engine::AccountE2eeStatus::Unlocked => (
-            "Encrypted (E2EE)",
-            t.success_fg,
+        papercraft_engine::AccountE2eeStatus::Unlocked if mode.is_server_managed() => (
+            "Standard Encryption",
+            t.accent,
             Icon::Lock,
-            "Notebooks, trash, preferences, and synced server blobs are encrypted with XChaCha20-Poly1305.",
+            "Encrypted Storage & Sync (Server-Managed Recovery). Notebooks, trash, preferences, and synced server blobs are encrypted with XChaCha20-Poly1305. Paper Craft Sync can help reset your password and recover your notebooks.",
+        ),
+        papercraft_engine::AccountE2eeStatus::Unlocked => (
+            "Maximum Privacy (E2EE)",
+            t.success_fg,
+            Icon::ShieldKey,
+            "End-to-End Encrypted (Zero-Knowledge). Only you hold the encryption keys — losing both your password and your Recovery Key permanently locks your notebooks with no server recovery.",
+        ),
+        papercraft_engine::AccountE2eeStatus::Locked if is_e2ee_mode => (
+            "Locked (E2EE)",
+            t.warning_fg,
+            Icon::ShieldKey,
+            "Enter your account password or recovery key to decrypt this End-to-End Encrypted account on this device.",
         ),
         papercraft_engine::AccountE2eeStatus::Locked => (
             "Locked",
             t.warning_fg,
             Icon::Lock,
-            "Enter your account password or recovery key to decrypt this synced account on this device.",
+            "Connect to Paper Craft Sync to unlock your encrypted notebooks on this device.",
         ),
         papercraft_engine::AccountE2eeStatus::UpgradeRequired => (
             "Unencrypted",
             t.warning_fg,
             Icon::LockOpen,
-            "This synced account has not yet enabled end-to-end encryption.",
+            "This synced account has not yet enabled storage and sync encryption.",
         ),
     };
 
     let mut open_unlock = false;
     let mut open_enable = false;
+    let mut open_upgrade_to_e2ee = false;
     let mut open_rotate = false;
     let mut lock_now = false;
 
@@ -2511,6 +2526,12 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         ui.horizontal(|ui| {
             ui.label(RichText::new("Status").size(12.5).color(t.text_muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if is_e2ee_mode
+                    && e2ee != papercraft_engine::AccountE2eeStatus::NotApplicableLocal
+                {
+                    crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 15.0, t);
+                    ui.add_space(4.0);
+                }
                 crate::squircle::SquircleFrame::new()
                     .fill(badge_color.gamma_multiply(0.14))
                     .stroke(Stroke::new(1.0, badge_color.gamma_multiply(0.45)))
@@ -2529,7 +2550,7 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             let ks_note = if persistent {
                 format!("Device key store: {backend} (never stored inside your notebook folder).")
             } else {
-                format!("Device key store: {backend} (password requested again on launch).")
+                format!("Device key store: {backend} (key requested again on launch).")
             };
             ui.add(egui::Label::new(crate::theme::ui_caption(&ks_note, t.text_muted)).wrap());
             ui.add_space(8.0);
@@ -2557,6 +2578,26 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                             && !busy
                         {
                             open_enable = true;
+                        }
+                    }
+                    papercraft_engine::AccountE2eeStatus::Unlocked
+                        if mode.is_server_managed() =>
+                    {
+                        if compact_icon_button(
+                            ui,
+                            Icon::ShieldKey,
+                            Some("Upgrade to Maximum Privacy (E2EE)…"),
+                            false,
+                            !busy,
+                            t,
+                        )
+                        .on_hover_text(
+                            "Switch to client-only End-to-End Encryption without re-encrypting notebooks",
+                        )
+                        .clicked()
+                            && !busy
+                        {
+                            open_upgrade_to_e2ee = true;
                         }
                     }
                     papercraft_engine::AccountE2eeStatus::Unlocked => {
@@ -2589,9 +2630,14 @@ fn draw_account_e2ee_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     if open_unlock {
         crate::e2ee_modal::open_unlock_modal(app);
     } else if open_enable {
+        crate::e2ee_modal::open_encryption_mode_choice_modal(
+            app,
+            crate::e2ee_modal::PendingEncryptionChoiceAction::UpgradeExistingAccount { server_url },
+        );
+    } else if open_upgrade_to_e2ee {
         if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(
             app,
-            crate::e2ee_modal::PendingE2eeAction::UpgradeExistingAccount { server_url },
+            crate::e2ee_modal::PendingE2eeAction::UpgradeStandardToE2ee { server_url },
         ) {
             app.view.storage_status_feedback = Some((true, err));
         }
@@ -5358,6 +5404,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -5374,6 +5421,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);

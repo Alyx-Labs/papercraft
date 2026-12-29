@@ -55,6 +55,7 @@ fn fake_cloud_account(id: &str, email: &str, username: &str) -> ActiveAccountSes
             created_at_ms: 1_000,
             must_change_password: false,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
         },
         access_token: "acc-secret-token-xyz".to_string(),
         refresh_token: "ref-secret-token-xyz".to_string(),
@@ -544,6 +545,7 @@ fn build_single_doc_pull(
         folders: Vec::new(),
         studio_prefs: None,
         e2ee_state: Default::default(),
+        encryption_mode: Default::default(),
         e2ee_key_bundle: None,
     }
 }

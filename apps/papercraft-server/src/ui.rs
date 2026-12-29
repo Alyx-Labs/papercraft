@@ -958,6 +958,7 @@ mod tests {
             notebook_count: 3,
             created_at_ms: 1_763_424_000_000,
             must_change_password: false,
+            encryption_mode: Default::default(),
         }];
         let out_populated = ctx.run_ui(raw_wide.clone(), |ui| {
             render_window(&mut ctrl, ui, &dark_tokens);
@@ -997,6 +998,7 @@ mod tests {
             email: None,
             display_name: "Maria Clara".to_string(),
             temporary_password: "ABCD-EFGH-JKLM".to_string(),
+            encryption_mode: Default::default(),
         });
         ctrl.users_snapshot[0].must_change_password = true;
         ctrl.request_delete_user("12345678-abcd-efgh-ijkl-999999999999");

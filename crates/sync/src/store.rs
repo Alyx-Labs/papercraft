@@ -433,6 +433,13 @@ pub fn sanitize_remembered_accounts(
             if existing.server_id.is_none() && entry.server_id.is_some() {
                 existing.server_id = entry.server_id;
             }
+            if !existing.encryption_mode.is_end_to_end()
+                && (entry.encryption_mode.is_end_to_end()
+                    || (!existing.encryption_mode.is_encrypted()
+                        && entry.encryption_mode.is_encrypted()))
+            {
+                existing.encryption_mode = entry.encryption_mode;
+            }
             continue;
         }
         cleaned.push(entry);
@@ -471,6 +478,13 @@ pub fn sanitize_cached_sessions(entries: Vec<ActiveAccountSession>) -> Vec<Activ
         {
             if existing.server_id.is_none() && entry.server_id.is_some() {
                 existing.server_id = entry.server_id;
+            }
+            if !existing.user.encryption_mode.is_end_to_end()
+                && (entry.user.encryption_mode.is_end_to_end()
+                    || (!existing.user.encryption_mode.is_encrypted()
+                        && entry.user.encryption_mode.is_encrypted()))
+            {
+                existing.user.encryption_mode = entry.user.encryption_mode;
             }
             continue;
         }

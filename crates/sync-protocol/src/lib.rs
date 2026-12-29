@@ -97,6 +97,7 @@ pub const ERR_CODE_ACCOUNT_IN_TRASH: &str = "account_in_trash";
 pub const ERR_CODE_EMAIL_IN_TRASH: &str = "email_in_trash";
 pub const ERR_CODE_USERNAME_IN_TRASH: &str = "username_in_trash";
 pub const ERR_CODE_E2EE_REQUIRED: &str = "e2ee_required";
+pub const ERR_CODE_MANAGED_RECOVERY_UNAVAILABLE: &str = "e2ee_managed_recovery_unavailable";
 
 pub const E2EE_BUNDLE_VERSION: u32 = 1;
 pub const E2EE_ARGON2_ALGORITHM: &str = "argon2id";
@@ -112,7 +113,7 @@ pub const E2EE_ARGON2_MIN_P_COST: u32 = 1;
 pub const E2EE_ARGON2_MAX_P_COST: u32 = 4;
 pub const MAX_E2EE_BUNDLE_FIELD_LEN: usize = 512;
 
-/// Account-level end-to-end encryption lifecycle state stored on the server.
+/// Account-level encryption lifecycle state stored on the server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum E2eeAccountState {
@@ -120,6 +121,38 @@ pub enum E2eeAccountState {
     LegacyPlaintext,
     Upgrading,
     Active,
+}
+
+/// Account-level key management mode for synced accounts (`CloudUser`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountEncryptionMode {
+    /// Legacy unencrypted synced account (only while `e2ee_state == LegacyPlaintext`).
+    #[default]
+    Unencrypted,
+    /// Standard Encryption: notebooks, trash, prefs, and manifest are encrypted (`PCE1`),
+    /// and the account DEK is wrapped by the server's master key for password recovery.
+    ServerManaged,
+    /// Maximum Privacy (End-to-End Encrypted / Zero-Knowledge): DEK is wrapped exclusively
+    /// client-side with Argon2id + Recovery Key; server never possesses a plaintext or wrapped DEK.
+    EndToEnd,
+}
+
+impl AccountEncryptionMode {
+    #[must_use]
+    pub const fn is_encrypted(self) -> bool {
+        !matches!(self, Self::Unencrypted)
+    }
+
+    #[must_use]
+    pub const fn is_server_managed(self) -> bool {
+        matches!(self, Self::ServerManaged)
+    }
+
+    #[must_use]
+    pub const fn is_end_to_end(self) -> bool {
+        matches!(self, Self::EndToEnd)
+    }
 }
 
 /// Bounded Argon2id KDF parameters persisted inside an [`E2eeKeyBundle`].
@@ -240,16 +273,49 @@ impl E2eeKeyBundle {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct E2eeBundleResponse {
     pub e2ee_state: E2eeAccountState,
+    #[serde(default)]
+    pub encryption_mode: AccountEncryptionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<E2eeKeyBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_dek_b64: Option<String>,
+}
+
+impl std::fmt::Debug for E2eeBundleResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("E2eeBundleResponse")
+            .field("e2ee_state", &self.e2ee_state)
+            .field("encryption_mode", &self.encryption_mode)
+            .field("has_bundle", &self.bundle.is_some())
+            .field(
+                "managed_dek_b64",
+                &self.managed_dek_b64.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpsertE2eeBundleRequest {
     pub bundle: E2eeKeyBundle,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeToEndToEndRequest {
+    pub current_password: String,
+    pub bundle: E2eeKeyBundle,
+}
+
+impl std::fmt::Debug for UpgradeToEndToEndRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpgradeToEndToEndRequest")
+            .field("current_password", &"[REDACTED]")
+            .field("bundle", &self.bundle)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,6 +710,8 @@ pub struct UserProfile {
     pub must_change_password: bool,
     #[serde(default)]
     pub e2ee_state: E2eeAccountState,
+    #[serde(default)]
+    pub encryption_mode: AccountEncryptionMode,
 }
 
 impl UserProfile {
@@ -652,6 +720,20 @@ impl UserProfile {
         match self.email.as_deref() {
             Some(email) if !email.trim().is_empty() => email.to_string(),
             _ => format!("@{}", self.username),
+        }
+    }
+
+    /// Resolves the effective encryption mode, preserving backward compatibility for
+    /// encrypted accounts created before `encryption_mode` was persisted explicitly.
+    #[must_use]
+    pub const fn effective_encryption_mode(&self) -> AccountEncryptionMode {
+        match self.encryption_mode {
+            AccountEncryptionMode::Unencrypted
+                if !matches!(self.e2ee_state, E2eeAccountState::LegacyPlaintext) =>
+            {
+                AccountEncryptionMode::EndToEnd
+            }
+            mode => mode,
         }
     }
 }
@@ -669,6 +751,8 @@ pub struct RegisterRequest {
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub e2ee_key_bundle: Option<E2eeKeyBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption_mode: Option<AccountEncryptionMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -739,7 +823,7 @@ pub struct LogoutRequest {
     pub refresh_token: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthResponse {
     pub access_token: String,
     pub refresh_token: String,
@@ -750,6 +834,26 @@ pub struct AuthResponse {
     pub server_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub e2ee_key_bundle: Option<E2eeKeyBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_dek_b64: Option<String>,
+}
+
+impl std::fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthResponse")
+            .field("access_token", &"[REDACTED]")
+            .field("refresh_token", &"[REDACTED]")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("refresh_expires_at_ms", &self.refresh_expires_at_ms)
+            .field("user", &self.user)
+            .field("server_id", &self.server_id)
+            .field("has_e2ee_key_bundle", &self.e2ee_key_bundle.is_some())
+            .field(
+                "managed_dek_b64",
+                &self.managed_dek_b64.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -829,6 +933,8 @@ pub struct SyncPullResponse {
     pub studio_prefs: Option<RemotePrefsRecord>,
     #[serde(default)]
     pub e2ee_state: E2eeAccountState,
+    #[serde(default)]
+    pub encryption_mode: AccountEncryptionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub e2ee_key_bundle: Option<E2eeKeyBundle>,
 }

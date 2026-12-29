@@ -124,6 +124,7 @@ const fn export_action_name(kind: FileDialogKind) -> &'static str {
         FileDialogKind::Pcraft => ".pcraft",
         FileDialogKind::Package => "Package",
         FileDialogKind::StickerPack => "Sticker Pack",
+        FileDialogKind::Text => "Text",
     }
 }
 
@@ -243,7 +244,10 @@ fn resolve_scope_for_option(
     let annotated_count = annotated.len();
     match option {
         ExportOption::Format(
-            FileDialogKind::Package | FileDialogKind::Pcraft | FileDialogKind::StickerPack,
+            FileDialogKind::Package
+            | FileDialogKind::Pcraft
+            | FileDialogKind::StickerPack
+            | FileDialogKind::Text,
         ) => ResolvedExportScope {
             pages: None,
             annotated_count,
@@ -735,6 +739,10 @@ fn export_bytes_for_pages(
         },
         FileDialogKind::Package => session.export_package_bytes(),
         FileDialogKind::StickerPack => session.export_sticker_pack_bytes(),
+        FileDialogKind::Text => Err(papercraft_engine::EngineError::InvalidParams {
+            command: "text.export".to_string(),
+            reason: "Text export is not a notebook export format.".to_string(),
+        }),
     }
 }
 
@@ -1007,6 +1015,7 @@ const fn command_for_kind(kind: FileDialogKind) -> &'static str {
         FileDialogKind::Pcraft => "notebook.save",
         FileDialogKind::Package => "package.export",
         FileDialogKind::StickerPack => "element.exportPack",
+        FileDialogKind::Text => "text.export",
     }
 }
 
@@ -1025,6 +1034,7 @@ fn format_scope_label(
         }
         ExportOption::Format(FileDialogKind::Pcraft) => return "Full notebook".to_string(),
         ExportOption::Format(FileDialogKind::StickerPack) => return "Sticker pack".to_string(),
+        ExportOption::Format(FileDialogKind::Text) => return "Text file".to_string(),
         ExportOption::Format(kind) => Some(kind),
         ExportOption::Print => None,
     };

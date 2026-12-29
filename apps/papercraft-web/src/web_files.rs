@@ -700,7 +700,7 @@ fn trigger_input_file_picker(
         FileDialogKind::Pcraft | FileDialogKind::Package | FileDialogKind::StickerPack => {
             String::new()
         }
-        FileDialogKind::Pdf | FileDialogKind::Png | FileDialogKind::Svg => {
+        FileDialogKind::Pdf | FileDialogKind::Png | FileDialogKind::Svg | FileDialogKind::Text => {
             let mut parts: Vec<String> = kind
                 .open_extensions()
                 .iter()

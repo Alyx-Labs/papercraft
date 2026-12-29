@@ -61,6 +61,12 @@ struct ServeArgs {
     /// Maximum single notebook payload size in MiB.
     #[arg(long, env = "PAPERCRAFT_MAX_NOTEBOOK_MB", default_value_t = DEFAULT_MAX_NOTEBOOK_MB)]
     max_notebook_mb: usize,
+    /// Optional 256-bit server master key (64 hex chars or 32-byte base64) for server-managed encryption.
+    #[arg(long, env = "PAPERCRAFT_MASTER_KEY", hide_env_values = true)]
+    master_key_hex: Option<String>,
+    /// Optional path to a dedicated server master key file stored outside the database directory.
+    #[arg(long, env = "PAPERCRAFT_MASTER_KEY_FILE")]
+    master_key_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -144,14 +150,22 @@ fn build_server_config(args: ServeArgs) -> ServerConfig {
         args.max_notebook_mb,
     );
     cfg.extra_library_roots = exe_sibling_library_roots();
+    cfg.master_key_hex = args.master_key_hex.map(zeroize::Zeroizing::new);
+    cfg.master_key_file = args.master_key_file;
     cfg
 }
 
 fn run_serve(args: ServeArgs) -> Result<(), String> {
     let config = build_server_config(args);
     let meta = ensure_data_dir_and_meta(&config.data_dir)?;
+    let master_key = papercraft_server_cli::master_key::ServerMasterKey::resolve(
+        &config.data_dir,
+        config.master_key_hex.as_deref().map(String::as_str),
+        config.master_key_file.as_deref(),
+    )?;
+    let master_key_desc = master_key.source().describe();
     let db_path = config.db_path();
-    let db = ServerDb::open(&db_path).map_err(|e| e.to_string())?;
+    let db = ServerDb::open_with_master_key(&db_path, master_key).map_err(|e| e.to_string())?;
     let stats = db.stats().map_err(|e| e.to_string())?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -200,6 +214,7 @@ fn run_serve(args: ServeArgs) -> Result<(), String> {
         println!("  Server ID    : {}", meta.server_id);
         println!("  Data Dir     : {}", config.data_dir.display());
         println!("  Database     : {}", db_path.display());
+        println!("  Master Key   : {master_key_desc}");
         println!("  Listening    : http://{}", config.bind_addr);
         println!(
             "  Registration : {}",
@@ -349,9 +364,15 @@ fn run_reset_password(
                 outcome.account_label()
             );
             println!("  Recovery Code: {}", outcome.temporary_password);
-            println!(
-                "Share this code with the user; they will be prompted to set a new password on next sign-in."
-            );
+            if outcome.encryption_mode.is_end_to_end() {
+                println!(
+                    "  Notice: This account uses End-to-End Encryption (Zero-Knowledge). Resetting the login password does NOT decrypt notebooks; the user must enter their saved Recovery Key after signing in."
+                );
+            } else {
+                println!(
+                    "Share this code with the user; they will be prompted to set a new password on next sign-in."
+                );
+            }
         }
     }
     Ok(())
@@ -798,6 +819,8 @@ mod tests {
             max_notebook_bytes: 128 * 1024 * 1024,
             max_request_bytes: 256 * 1024 * 1024,
             extra_library_roots: Vec::new(),
+            master_key_hex: None,
+            master_key_file: None,
         };
         let discovery = Arc::new(LocalDiscoveryRegistry::for_config(&cfg));
         let state = AppState {
@@ -884,6 +907,7 @@ mod tests {
                     display_name: Some("Maya".to_string()),
                     device_name: Some("WinPC".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 })
                 .unwrap();
             assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1117,6 +1141,7 @@ mod tests {
                     display_name: Some(nick),
                     device_name: Some("PC1".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 },
                 "PC1",
             )
@@ -1559,6 +1584,7 @@ mod tests {
                 display_name: Some("Nina".to_string()),
                 device_name: Some("Desk".to_string()),
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1574,6 +1600,7 @@ mod tests {
                 display_name: Some("Bob".to_string()),
                 device_name: Some("Desk".to_string()),
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(other_resp.status().as_u16(), 201);
@@ -1686,6 +1713,7 @@ mod tests {
                 display_name: Some("Nina".to_string()),
                 device_name: Some("Desk".to_string()),
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1900,6 +1928,7 @@ mod tests {
                 display_name: Some("Nina".to_string()),
                 device_name: Some("Desk".to_string()),
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -1992,6 +2021,7 @@ mod tests {
                 display_name: None,
                 device_name: None,
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(conflict_reg.status().as_u16(), 409);
@@ -2222,6 +2252,7 @@ mod tests {
                     display_name: Some(nick),
                     device_name: Some("D1".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 },
                 "D1",
             )
@@ -2371,6 +2402,7 @@ mod tests {
                     display_name: Some(nick),
                     device_name: Some("D1".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 },
                 "D1",
             )
@@ -2481,6 +2513,7 @@ mod tests {
                     display_name: Some("Watcher".to_string()),
                     device_name: Some("D1".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 },
                 "D1",
             )
@@ -2613,6 +2646,7 @@ mod tests {
                     display_name: Some("Alex".to_string()),
                     device_name: Some("PC1".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 },
                 "PC1",
             )
@@ -2795,6 +2829,7 @@ mod tests {
                 display_name: Some("Sid".to_string()),
                 device_name: Some("Desk".to_string()),
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);
@@ -2840,6 +2875,7 @@ mod tests {
                     display_name: Some("PingPong".to_string()),
                     device_name: Some("Dev1".to_string()),
                     e2ee_key_bundle: None,
+                    encryption_mode: None,
                 },
                 "Dev1",
             )

@@ -1705,6 +1705,7 @@ impl Session {
             pending_changes,
             last_sync_at_ms: self.sync.manifest.last_sync_at_ms,
             last_error: self.sync.last_error.clone(),
+            encryption_mode: self.active_encryption_mode(),
         }
     }
 
@@ -2530,8 +2531,31 @@ impl Session {
     /// notebooks, folders, preferences, and pending queue in dedicated per-account local storage.
     pub fn enter_online_server_session(
         &mut self,
+        auth: ActiveAccountSession,
+        initial_pull: SyncPullResponse,
+    ) {
+        self.enter_online_server_session_inner(auth, initial_pull, None, false);
+    }
+
+    /// Enters an authenticated server account workspace with an optional already-unlocked
+    /// [`papercraft_sync::AccountKeyContext`], mounting the encrypted repository immediately so
+    /// `initial_pull` is applied cleanly on first sign-in or password recovery without locking.
+    pub fn enter_online_server_session_with_key(
+        &mut self,
+        auth: ActiveAccountSession,
+        initial_pull: SyncPullResponse,
+        key_ctx: Option<papercraft_sync::AccountKeyContext>,
+        persist_to_keystore: bool,
+    ) {
+        self.enter_online_server_session_inner(auth, initial_pull, key_ctx, persist_to_keystore);
+    }
+
+    fn enter_online_server_session_inner(
+        &mut self,
         mut auth: ActiveAccountSession,
         initial_pull: SyncPullResponse,
+        provided_key_ctx: Option<papercraft_sync::AccountKeyContext>,
+        persist_to_keystore: bool,
     ) {
         auth.server_url =
             normalize_server_url(&auth.server_url).unwrap_or_else(|_| auth.server_url.clone());
@@ -2552,6 +2576,12 @@ impl Session {
             self.flush_active_workspace_to_storage();
         }
 
+        if initial_pull.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active {
+            auth.user.e2ee_state = papercraft_sync_protocol::E2eeAccountState::Active;
+        }
+        if initial_pull.encryption_mode.is_encrypted() {
+            auth.user.encryption_mode = initial_pull.encryption_mode;
+        }
         self.sync.global.server_url = auth.server_url.clone();
         self.sync.global.server_configured = true;
         self.sync.global.device_name = auth.device_name.clone();
@@ -2563,11 +2593,43 @@ impl Session {
         };
         self.sync_persist_global_state();
 
-        if initial_pull.e2ee_state == papercraft_sync_protocol::E2eeAccountState::Active {
-            auth.user.e2ee_state = papercraft_sync_protocol::E2eeAccountState::Active;
-            self.sync.global.upsert_cached_server_session(auth.clone());
-            self.sync_persist_global_state();
+        if let Some(ctx) = provided_key_ctx
+            && ctx.account_id == auth.user.user_id
+        {
+            if persist_to_keystore {
+                self.store_dek_for_account(
+                    auth.server_id.as_deref(),
+                    &auth.server_url,
+                    &auth.user.user_id,
+                    ctx.dek(),
+                );
+            }
+            self.sync.active_key_ctx = Some(ctx);
+            self.sync.cloud_e2ee_locked = false;
+        } else if self
+            .sync
+            .active_key_ctx
+            .as_ref()
+            .is_none_or(|ctx| ctx.account_id != auth.user.user_id)
+            && let Some(dek) = self.try_load_dek_for_account(
+                auth.server_id.as_deref(),
+                &auth.server_url,
+                &auth.user.user_id,
+            )
+        {
+            let epoch = initial_pull
+                .e2ee_key_bundle
+                .as_ref()
+                .or(self.sync.cloud_e2ee_key_bundle.as_ref())
+                .map_or(1, |b| b.key_epoch);
+            self.sync.active_key_ctx = Some(papercraft_sync::AccountKeyContext::new(
+                auth.user.user_id.clone(),
+                epoch,
+                Arc::new(dek),
+            ));
+            self.sync.cloud_e2ee_locked = false;
         }
+
         let has_matching_key = self
             .sync
             .active_key_ctx
@@ -4431,7 +4493,7 @@ impl Session {
         count
     }
 
-    fn ensure_sync_vec_lens(&mut self, count: usize) {
+    pub(crate) fn ensure_sync_vec_lens(&mut self, count: usize) {
         self.sync.slot_ids.resize_with(count, String::new);
         self.sync.slot_dirty_hash.resize(count, false);
         self.sync.slot_edit_gen.resize(count, 0);
@@ -5843,6 +5905,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc-secret-token".to_string(),
             refresh_token: "ref-secret-token".to_string(),
@@ -5862,6 +5925,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         }
     }
@@ -5991,6 +6055,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
 
@@ -6407,6 +6472,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
@@ -6522,6 +6588,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.complete_local_account_conversion(&bruno_id, acct, pull);
@@ -7221,6 +7288,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
@@ -7313,6 +7381,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
@@ -7381,6 +7450,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         web.enter_online_server_session(web_acct, web_pull);
@@ -7453,6 +7523,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
@@ -7482,6 +7553,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, reauth_pull);
@@ -7548,6 +7620,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
@@ -7602,6 +7675,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct_b, pull_b);
@@ -7906,6 +7980,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
 
@@ -7979,6 +8054,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             },
         );
@@ -8056,6 +8132,7 @@ mod tests {
                     ciphertext_sha256: None,
                 }),
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             },
         );
@@ -8210,6 +8287,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
@@ -8301,6 +8379,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
@@ -8454,6 +8533,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), pull);
@@ -8681,6 +8761,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct.clone(), initial_pull);
@@ -8866,6 +8947,7 @@ mod tests {
                 ciphertext_sha256: None,
             }),
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         }
     }
@@ -9258,6 +9340,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             },
         );

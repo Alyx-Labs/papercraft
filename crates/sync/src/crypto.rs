@@ -86,6 +86,7 @@ pub enum ArtifactKind {
     WebBlob = 11,
     WrappedDekPassword = 12,
     WrappedDekRecovery = 13,
+    WrappedDekServerManaged = 14,
 }
 
 impl ArtifactKind {
@@ -104,6 +105,7 @@ impl ArtifactKind {
             11 => Some(Self::WebBlob),
             12 => Some(Self::WrappedDekPassword),
             13 => Some(Self::WrappedDekRecovery),
+            14 => Some(Self::WrappedDekServerManaged),
             _ => None,
         }
     }
@@ -626,6 +628,72 @@ pub fn rotate_recovery_key_in_bundle(
     updated.recovery_wrapped_dek_b64 = BASE64_STD.encode(wrapped);
     updated.updated_at_ms = now_unix_ms();
     Ok(updated)
+}
+
+/// Wraps an account [`AccountDek`] with a 256-bit server master key for `ServerManaged` accounts,
+/// binding `server_id`, `account_id`, and `key_epoch` in the authenticated header and AAD.
+pub fn seal_server_managed_dek(
+    master_key: &[u8; E2EE_KEY_LEN],
+    server_id: &str,
+    account_id: &str,
+    key_epoch: u32,
+    dek: &AccountDek,
+) -> Result<Vec<u8>, CryptoError> {
+    let epoch = key_epoch.max(1);
+    let account_tag = compute_account_tag(account_id);
+    let entity_id = format!("srv-dek:{server_id}");
+    seal_with_key(
+        master_key,
+        account_id,
+        account_tag,
+        epoch,
+        ArtifactKind::WrappedDekServerManaged,
+        &entity_id,
+        dek.as_bytes(),
+    )
+}
+
+/// Unwraps a server-managed [`AccountDek`] wrapped by [`seal_server_managed_dek`].
+pub fn open_server_managed_dek(
+    master_key: &[u8; E2EE_KEY_LEN],
+    server_id: &str,
+    account_id: &str,
+    expected_key_epoch: u32,
+    wrapped: &[u8],
+) -> Result<AccountDek, CryptoError> {
+    let header = inspect_pce1_header(wrapped)?;
+    if header.key_epoch != expected_key_epoch.max(1) {
+        return Err(CryptoError::InvalidBundle(
+            "server-managed DEK key_epoch does not match metadata".to_string(),
+        ));
+    }
+    let account_tag = compute_account_tag(account_id);
+    let entity_id = format!("srv-dek:{server_id}");
+    let raw = Zeroizing::new(open_with_key(
+        master_key,
+        account_id,
+        account_tag,
+        ArtifactKind::WrappedDekServerManaged,
+        &entity_id,
+        wrapped,
+    )?);
+    AccountDek::from_bytes(&raw)
+}
+
+/// Encodes an [`AccountDek`] to standard Base64 inside a zeroizing string buffer.
+#[must_use]
+pub fn encode_dek_b64(dek: &AccountDek) -> Zeroizing<String> {
+    Zeroizing::new(BASE64_STD.encode(dek.as_bytes()))
+}
+
+/// Decodes a Base64-encoded 32-byte [`AccountDek`], zeroizing intermediate byte buffers on drop.
+pub fn decode_dek_b64(encoded: &str) -> Result<AccountDek, CryptoError> {
+    let raw = Zeroizing::new(
+        BASE64_STD
+            .decode(encoded.trim().as_bytes())
+            .map_err(|_| CryptoError::InvalidBundle("malformed managed_dek_b64".to_string()))?,
+    );
+    AccountDek::from_bytes(&raw)
 }
 
 fn decode_salt(salt_b64: &str) -> Result<[u8; E2EE_SALT_LEN], CryptoError> {

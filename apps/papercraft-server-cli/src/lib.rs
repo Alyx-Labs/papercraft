@@ -12,6 +12,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod master_key;
 pub mod sync_routes;
 
 use std::net::SocketAddr;
@@ -65,8 +66,15 @@ impl ServerRuntime {
         on_stopped: Option<ServerStoppedCallback>,
     ) -> Result<Self, String> {
         let meta = ensure_data_dir_and_meta(&config.data_dir)?;
+        let master_key = crate::master_key::ServerMasterKey::resolve(
+            &config.data_dir,
+            config.master_key_hex.as_deref().map(String::as_str),
+            config.master_key_file.as_deref(),
+        )?;
+        log::info!("Server master key {}", master_key.source().describe());
         let db_path = config.db_path();
-        let db = ServerDb::open(&db_path).map_err(|e| format_db_open_error(&db_path, &e))?;
+        let db = ServerDb::open_with_master_key(&db_path, master_key)
+            .map_err(|e| format_db_open_error(&db_path, &e))?;
         let discovery = Arc::new(LocalDiscoveryRegistry::for_config(&config));
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<SocketAddr, String>>(1);
@@ -539,6 +547,7 @@ mod tests {
                 display_name: Some("Alex".to_string()),
                 device_name: Some("Desktop".to_string()),
                 e2ee_key_bundle: None,
+                encryption_mode: None,
             })
             .unwrap();
         assert_eq!(reg_resp.status().as_u16(), 201);

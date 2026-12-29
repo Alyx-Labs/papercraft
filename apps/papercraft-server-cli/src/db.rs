@@ -10,10 +10,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use papercraft_doc::{Document, UserStudioConfig, sanitize_folder_path, sanitize_notebook_title};
 use papercraft_format::{load_document, load_document_bytes, save_document_bytes};
-use papercraft_sync::PCE1_MAGIC;
+use papercraft_sync::{
+    AccountDek, PCE1_MAGIC, compute_account_tag, encode_dek_b64, open_server_managed_dek,
+    seal_server_managed_dek,
+};
 use papercraft_sync_protocol::{
-    AcceptedFolderSync, AcceptedNotebookSync, AuthResponse, CheckEmailResponse,
-    ConflictNotebookSync, E2eeAccountState, E2eeBundleResponse, E2eeKeyBundle,
+    AcceptedFolderSync, AcceptedNotebookSync, AccountEncryptionMode, AuthResponse,
+    CheckEmailResponse, ConflictNotebookSync, E2eeAccountState, E2eeBundleResponse, E2eeKeyBundle,
     FinalizeE2eeUpgradeResponse, LocalFolderChange, LocalNotebookChange, LocalPrefsPush,
     MAX_PUSH_BATCH_SIZE, ProtocolError, PruneToLocalRequest, PruneToLocalResponse,
     RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord, SyncPullResponse, SyncPushRequest,
@@ -28,8 +31,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::master_key::ServerMasterKey;
+
 const SERVER_META_TABLE: TableDefinition<&str, &str> = TableDefinition::new("server_meta");
 const SERVER_ID_META_KEY: &str = "server_id";
+const MASTER_KEY_FP_META_KEY: &str = "master_key_fingerprint";
 const USERS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("users");
 const USERS_BY_NAME_TABLE: TableDefinition<&str, &str> = TableDefinition::new("users_by_name");
 const USERS_BY_EMAIL_TABLE: TableDefinition<&str, &str> = TableDefinition::new("users_by_email");
@@ -43,6 +49,8 @@ const FOLDERS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("folders
 const USER_PREFS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("user_prefs");
 const USER_CURSORS_TABLE: TableDefinition<&str, u64> = TableDefinition::new("user_cursors");
 const USER_E2EE_KEYS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("user_e2ee_keys");
+const USER_MANAGED_KEYS_TABLE: TableDefinition<&str, &str> =
+    TableDefinition::new("user_managed_keys");
 const PCE1_MIN_BYTES: usize = 60;
 
 pub const ACCOUNT_TRASH_RETENTION_DAYS: i64 = 30;
@@ -87,8 +95,12 @@ pub enum DbError {
         actual_bytes: usize,
         limit_bytes: usize,
     },
-    #[error("end-to-end encryption is active for this account; encrypted payload required")]
+    #[error("encryption is active for this account; encrypted payload required")]
     E2eeRequired,
+    #[error("end-to-end encrypted account does not support server-managed recovery")]
+    ManagedRecoveryUnavailable,
+    #[error("server master key mismatch: {0}")]
+    MasterKeyMismatch(String),
     #[error("database failure: {0}")]
     Storage(String),
 }
@@ -122,9 +134,22 @@ struct UserRow {
     must_change_password: bool,
     #[serde(default)]
     e2ee_state: E2eeAccountState,
+    #[serde(default)]
+    encryption_mode: AccountEncryptionMode,
 }
 
 impl UserRow {
+    fn effective_encryption_mode(&self) -> AccountEncryptionMode {
+        match self.encryption_mode {
+            AccountEncryptionMode::Unencrypted
+                if !matches!(self.e2ee_state, E2eeAccountState::LegacyPlaintext) =>
+            {
+                AccountEncryptionMode::EndToEnd
+            }
+            mode => mode,
+        }
+    }
+
     fn to_profile(&self) -> UserProfile {
         UserProfile {
             user_id: self.user_id.clone(),
@@ -134,8 +159,19 @@ impl UserRow {
             created_at_ms: self.created_at_ms,
             must_change_password: self.must_change_password,
             e2ee_state: self.e2ee_state,
+            encryption_mode: self.effective_encryption_mode(),
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredManagedKeyRow {
+    key_epoch: u32,
+    account_tag_hex: String,
+    wrapped_dek_b64: String,
+    master_key_fp_hex: String,
+    #[serde(default)]
+    updated_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,6 +288,7 @@ pub struct UserSummary {
     pub notebook_count: usize,
     pub created_at_ms: i64,
     pub must_change_password: bool,
+    pub encryption_mode: AccountEncryptionMode,
 }
 
 /// Summary of a user account currently held in the 30-day server Trash.
@@ -315,6 +352,7 @@ pub struct PasswordResetOutcome {
     pub email: Option<String>,
     pub display_name: String,
     pub temporary_password: String,
+    pub encryption_mode: AccountEncryptionMode,
 }
 
 impl PasswordResetOutcome {
@@ -343,10 +381,23 @@ impl DeletedUserSummary {
 pub struct ServerDb {
     db: Arc<Database>,
     server_id: Arc<String>,
+    master_key: Arc<ServerMasterKey>,
 }
 
 impl ServerDb {
     pub fn open(db_path: &Path) -> Result<Self, DbError> {
+        let key_dir = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let master_key = ServerMasterKey::load_or_init_in_dir(key_dir).map_err(DbError::Storage)?;
+        Self::open_with_master_key(db_path, master_key)
+    }
+
+    pub fn open_with_master_key(
+        db_path: &Path,
+        master_key: ServerMasterKey,
+    ) -> Result<Self, DbError> {
         let db = Database::create(db_path).map_err(|e| {
             DbError::Storage(format!("failed to open `{}`: {e}", db_path.display()))
         })?;
@@ -367,6 +418,34 @@ impl ServerDb {
             let _ = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
+            let has_managed_keys = managed_keys
+                .iter()
+                .map_err(map_storage_err)?
+                .next()
+                .is_some();
+            drop(managed_keys);
+            let recorded_fp = meta
+                .get(MASTER_KEY_FP_META_KEY)
+                .map_err(map_storage_err)?
+                .map(|g| g.value().to_string());
+            if let Some(recorded_fp) = recorded_fp {
+                if has_managed_keys && recorded_fp != master_key.fingerprint_hex() {
+                    return Err(DbError::MasterKeyMismatch(format!(
+                        "configured master key fingerprint `{}` does not match existing database fingerprint `{recorded_fp}`; restore the original server_master.key or PAPERCRAFT_MASTER_KEY",
+                        master_key.fingerprint_hex()
+                    )));
+                }
+                if !has_managed_keys && recorded_fp != master_key.fingerprint_hex() {
+                    meta.insert(MASTER_KEY_FP_META_KEY, master_key.fingerprint_hex())
+                        .map_err(map_storage_err)?;
+                }
+            } else {
+                meta.insert(MASTER_KEY_FP_META_KEY, master_key.fingerprint_hex())
+                    .map_err(map_storage_err)?;
+            }
             let existing = meta
                 .get(SERVER_ID_META_KEY)
                 .map_err(map_storage_err)?
@@ -385,6 +464,7 @@ impl ServerDb {
         let server_db = Self {
             db: Arc::new(db),
             server_id: Arc::new(server_id),
+            master_key: Arc::new(master_key),
         };
         let _ = server_db.cleanup_expired_trashed_users_at(now_unix_ms());
         Ok(server_db)
@@ -392,6 +472,10 @@ impl ServerDb {
 
     pub fn server_id(&self) -> &str {
         self.server_id.as_str()
+    }
+
+    pub fn master_key_fingerprint_hex(&self) -> &str {
+        self.master_key.fingerprint_hex()
     }
 
     fn with_server_id(&self, mut auth: AuthResponse) -> AuthResponse {
@@ -429,6 +513,30 @@ impl ServerDb {
         device_name_raw: Option<&str>,
         registration_open: bool,
         ttls: TokenTtls,
+    ) -> Result<AuthResponse, DbError> {
+        self.register_user_with_email_and_mode(
+            email_raw,
+            username_raw,
+            password,
+            display_name_raw,
+            device_name_raw,
+            registration_open,
+            ttls,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_user_with_email_and_mode(
+        &self,
+        email_raw: Option<&str>,
+        username_raw: &str,
+        password: &str,
+        display_name_raw: Option<&str>,
+        device_name_raw: Option<&str>,
+        registration_open: bool,
+        ttls: TokenTtls,
+        requested_encryption_mode: Option<AccountEncryptionMode>,
     ) -> Result<AuthResponse, DbError> {
         if !registration_open {
             return Err(DbError::RegistrationClosed);
@@ -497,6 +605,40 @@ impl ServerDb {
                 &user_id,
                 require_unique_username,
             )?;
+            let init_server_managed =
+                requested_encryption_mode == Some(AccountEncryptionMode::ServerManaged);
+            let (e2ee_state, encryption_mode, initial_managed_pair) = if init_server_managed {
+                let dek = AccountDek::generate()
+                    .map_err(|err| DbError::Storage(format!("DEK generation failed: {err}")))?;
+                let wrapped = seal_server_managed_dek(
+                    self.master_key.as_bytes(),
+                    self.server_id(),
+                    &user_id,
+                    1,
+                    &dek,
+                )
+                .map_err(|err| DbError::Storage(format!("DEK wrap failed: {err}")))?;
+                let managed_row = StoredManagedKeyRow {
+                    key_epoch: 1,
+                    account_tag_hex: bytes_to_hex(&compute_account_tag(&user_id)),
+                    wrapped_dek_b64: BASE64_STD.encode(wrapped),
+                    master_key_fp_hex: self.master_key.fingerprint_hex().to_string(),
+                    updated_at_ms: now,
+                };
+                let b64 = encode_dek_b64(&dek).to_string();
+                (
+                    E2eeAccountState::Active,
+                    AccountEncryptionMode::ServerManaged,
+                    Some((managed_row, b64)),
+                )
+            } else {
+                (
+                    E2eeAccountState::LegacyPlaintext,
+                    AccountEncryptionMode::Unencrypted,
+                    None,
+                )
+            };
+
             let user_row = UserRow {
                 user_id: user_id.clone(),
                 email: email_pair.as_ref().map(|(e, _)| e.clone()),
@@ -508,13 +650,17 @@ impl ServerDb {
                 created_at_ms: now,
                 updated_at_ms: now,
                 must_change_password: false,
-                e2ee_state: E2eeAccountState::LegacyPlaintext,
+                e2ee_state,
+                encryption_mode,
             };
 
             let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let mut access = tx.open_table(ACCESS_TOKENS_TABLE).map_err(map_table_err)?;
             let mut refresh = tx.open_table(REFRESH_TOKENS_TABLE).map_err(map_table_err)?;
+            let mut managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
 
             let encoded_user = to_json(&user_row)?;
             users
@@ -532,14 +678,26 @@ impl ServerDb {
                 .insert(user_id.as_str(), 0u64)
                 .map_err(map_storage_err)?;
 
-            issue_tokens(
+            let managed_dek_b64 = if let Some((managed_row, b64)) = initial_managed_pair {
+                let encoded_managed = to_json(&managed_row)?;
+                managed_keys
+                    .insert(user_id.as_str(), encoded_managed.as_str())
+                    .map_err(map_storage_err)?;
+                Some(b64)
+            } else {
+                None
+            };
+
+            let mut issued = issue_tokens(
                 &user_row,
                 &device_name,
                 now,
                 ttls,
                 &mut access,
                 &mut refresh,
-            )?
+            )?;
+            issued.managed_dek_b64 = managed_dek_b64;
+            issued
         };
         tx.commit().map_err(map_commit_err)?;
         Ok(self.with_server_id(auth))
@@ -706,6 +864,9 @@ impl ServerDb {
             let mut access = tx.open_table(ACCESS_TOKENS_TABLE).map_err(map_table_err)?;
             let mut refresh = tx.open_table(REFRESH_TOKENS_TABLE).map_err(map_table_err)?;
             let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
             prune_expired_tokens(&mut access, &mut refresh, &user_row.user_id, now)?;
             let mut issued = issue_tokens(
                 &user_row,
@@ -715,8 +876,7 @@ impl ServerDb {
                 &mut access,
                 &mut refresh,
             )?;
-            issued.e2ee_key_bundle =
-                load_user_e2ee_bundle_from_table(&e2ee_keys, &user_row.user_id)?;
+            self.attach_auth_key_material(&user_row, &e2ee_keys, &managed_keys, &mut issued)?;
             issued
         };
         tx.commit().map_err(map_commit_err)?;
@@ -829,10 +989,13 @@ impl ServerDb {
                 .map_err(map_storage_err)?;
 
             let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
             revoke_all_user_tokens(&mut access, &mut refresh, &row.user_id)?;
             let mut issued =
                 issue_tokens(&row, &device_name, now, ttls, &mut access, &mut refresh)?;
-            issued.e2ee_key_bundle = load_user_e2ee_bundle_from_table(&e2ee_keys, &row.user_id)?;
+            self.attach_auth_key_material(&row, &e2ee_keys, &managed_keys, &mut issued)?;
             issued
         };
         tx.commit().map_err(map_commit_err)?;
@@ -971,7 +1134,8 @@ impl ServerDb {
             let mut row: UserRow = from_json(user_guard.value())?;
             drop(user_guard);
 
-            if row.e2ee_state != E2eeAccountState::LegacyPlaintext {
+            let effective_mode = row.effective_encryption_mode();
+            if effective_mode == AccountEncryptionMode::EndToEnd {
                 let existing = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?;
                 let Some(next_bundle) = updated_key_bundle else {
                     return Err(DbError::E2eeRequired);
@@ -989,7 +1153,9 @@ impl ServerDb {
                 e2ee_keys
                     .insert(user_id, encoded_bundle.as_str())
                     .map_err(map_storage_err)?;
-            } else if let Some(next_bundle) = updated_key_bundle {
+            } else if effective_mode == AccountEncryptionMode::Unencrypted
+                && let Some(next_bundle) = updated_key_bundle
+            {
                 let encoded_bundle = to_json(&next_bundle)?;
                 e2ee_keys
                     .insert(user_id, encoded_bundle.as_str())
@@ -1017,11 +1183,206 @@ impl ServerDb {
         };
         let row: UserRow = from_json(user_guard.value())?;
         let e2ee_keys = rx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
-        let bundle = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?;
+        let managed_keys = rx
+            .open_table(USER_MANAGED_KEYS_TABLE)
+            .map_err(map_table_err)?;
+        let effective_mode = row.effective_encryption_mode();
+        let bundle = if effective_mode == AccountEncryptionMode::EndToEnd {
+            load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?
+        } else {
+            None
+        };
+        let managed_dek_b64 = if effective_mode == AccountEncryptionMode::ServerManaged {
+            self.load_and_unwrap_managed_dek_b64(&managed_keys, user_id)?
+        } else {
+            None
+        };
         Ok(E2eeBundleResponse {
             e2ee_state: row.e2ee_state,
+            encryption_mode: effective_mode,
             bundle,
+            managed_dek_b64,
         })
+    }
+
+    /// Enables or idempotently resumes `ServerManaged` (Standard Encryption) for a synced account.
+    /// Strictly rejects `EndToEnd` accounts so server-side key recovery can never be enabled on them.
+    pub fn enable_managed_encryption(&self, user_id: &str) -> Result<E2eeBundleResponse, DbError> {
+        let now = now_unix_ms();
+        let tx = self.db.begin_write().map_err(map_tx_err)?;
+        let resp = {
+            let mut meta = tx.open_table(SERVER_META_TABLE).map_err(map_table_err)?;
+            let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let mut managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
+            let notebooks = tx.open_table(NOTEBOOKS_TABLE).map_err(map_table_err)?;
+            let folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
+            let prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+
+            let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+                return Err(DbError::Unauthorized);
+            };
+            let mut user_row: UserRow = from_json(user_guard.value())?;
+            drop(user_guard);
+
+            let effective_mode = user_row.effective_encryption_mode();
+            if effective_mode == AccountEncryptionMode::EndToEnd {
+                return Err(DbError::ManagedRecoveryUnavailable);
+            }
+            if effective_mode == AccountEncryptionMode::ServerManaged
+                && let Some(existing_b64) =
+                    self.load_and_unwrap_managed_dek_b64(&managed_keys, user_id)?
+            {
+                return Ok(E2eeBundleResponse {
+                    e2ee_state: user_row.e2ee_state,
+                    encryption_mode: AccountEncryptionMode::ServerManaged,
+                    bundle: None,
+                    managed_dek_b64: Some(existing_b64),
+                });
+            }
+
+            let dek = AccountDek::generate()
+                .map_err(|err| DbError::Storage(format!("DEK generation failed: {err}")))?;
+            let wrapped = seal_server_managed_dek(
+                self.master_key.as_bytes(),
+                self.server_id(),
+                user_id,
+                1,
+                &dek,
+            )
+            .map_err(|err| DbError::Storage(format!("DEK wrap failed: {err}")))?;
+            let managed_row = StoredManagedKeyRow {
+                key_epoch: 1,
+                account_tag_hex: bytes_to_hex(&compute_account_tag(user_id)),
+                wrapped_dek_b64: BASE64_STD.encode(wrapped),
+                master_key_fp_hex: self.master_key.fingerprint_hex().to_string(),
+                updated_at_ms: now,
+            };
+            let encoded_managed = to_json(&managed_row)?;
+            managed_keys
+                .insert(user_id, encoded_managed.as_str())
+                .map_err(map_storage_err)?;
+            meta.insert(MASTER_KEY_FP_META_KEY, self.master_key.fingerprint_hex())
+                .map_err(map_storage_err)?;
+
+            let has_plaintext = user_has_plaintext_records(user_id, &notebooks, &folders, &prefs)?;
+            user_row.encryption_mode = AccountEncryptionMode::ServerManaged;
+            user_row.e2ee_state = if has_plaintext {
+                E2eeAccountState::Upgrading
+            } else {
+                E2eeAccountState::Active
+            };
+            user_row.updated_at_ms = now;
+            let encoded_user = to_json(&user_row)?;
+            users
+                .insert(user_id, encoded_user.as_str())
+                .map_err(map_storage_err)?;
+
+            E2eeBundleResponse {
+                e2ee_state: user_row.e2ee_state,
+                encryption_mode: AccountEncryptionMode::ServerManaged,
+                bundle: None,
+                managed_dek_b64: Some(encode_dek_b64(&dek).to_string()),
+            }
+        };
+        tx.commit().map_err(map_commit_err)?;
+        Ok(resp)
+    }
+
+    /// Atomically upgrades a `ServerManaged` account to `EndToEnd` (Zero-Knowledge) after
+    /// verifying `current_password`, saving the client-wrapped `bundle`, and deleting the
+    /// server-wrapped DEK from `USER_MANAGED_KEYS_TABLE` without re-encrypting notebooks.
+    pub fn upgrade_managed_to_e2ee(
+        &self,
+        user_id: &str,
+        current_password: &str,
+        mut bundle: E2eeKeyBundle,
+    ) -> Result<E2eeBundleResponse, DbError> {
+        bundle.validate()?;
+        let expected_tag = compute_account_tag(user_id);
+        if bundle.account_tag_hex != bytes_to_hex(&expected_tag) {
+            return Err(DbError::Validation(
+                "E2EE key bundle account tag does not match authenticated user.".to_string(),
+            ));
+        }
+        if current_password.is_empty()
+            || current_password.len() > papercraft_sync_protocol::MAX_PASSWORD_LEN
+        {
+            return Err(DbError::IncorrectCurrentPassword);
+        }
+
+        let current_hash = {
+            let rx = self.db.begin_read().map_err(map_tx_err)?;
+            let users = rx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+                return Err(DbError::Unauthorized);
+            };
+            let row: UserRow = from_json(user_guard.value())?;
+            row.password_hash
+        };
+        verify_password(current_password, &current_hash)
+            .map_err(|_| DbError::IncorrectCurrentPassword)?;
+
+        let now = now_unix_ms();
+        bundle.updated_at_ms = now;
+
+        let tx = self.db.begin_write().map_err(map_tx_err)?;
+        let resp = {
+            let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
+            let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let mut managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
+
+            let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
+                return Err(DbError::Unauthorized);
+            };
+            let mut user_row: UserRow = from_json(user_guard.value())?;
+            drop(user_guard);
+
+            if user_row.effective_encryption_mode() != AccountEncryptionMode::ServerManaged {
+                return Err(DbError::Validation(
+                    "Only accounts using Standard Encryption can upgrade to Maximum Privacy (E2EE)."
+                        .to_string(),
+                ));
+            }
+            let Some(managed_row) = load_managed_key_row(&managed_keys, user_id)? else {
+                return Err(DbError::Storage(
+                    "Missing server-managed key metadata during upgrade.".to_string(),
+                ));
+            };
+            if managed_row.key_epoch != bundle.key_epoch
+                || managed_row.account_tag_hex != bundle.account_tag_hex
+            {
+                return Err(DbError::Validation(
+                    "E2EE key bundle epoch or account tag does not match the account's active DEK."
+                        .to_string(),
+                ));
+            }
+
+            let encoded_bundle = to_json(&bundle)?;
+            e2ee_keys
+                .insert(user_id, encoded_bundle.as_str())
+                .map_err(map_storage_err)?;
+            let _ = managed_keys.remove(user_id).map_err(map_storage_err)?;
+
+            user_row.encryption_mode = AccountEncryptionMode::EndToEnd;
+            user_row.updated_at_ms = now;
+            let encoded_user = to_json(&user_row)?;
+            users
+                .insert(user_id, encoded_user.as_str())
+                .map_err(map_storage_err)?;
+
+            E2eeBundleResponse {
+                e2ee_state: user_row.e2ee_state,
+                encryption_mode: AccountEncryptionMode::EndToEnd,
+                bundle: Some(bundle),
+                managed_dek_b64: None,
+            }
+        };
+        tx.commit().map_err(map_commit_err)?;
+        Ok(resp)
     }
 
     pub fn upsert_e2ee_bundle(
@@ -1030,7 +1391,7 @@ impl ServerDb {
         mut bundle: E2eeKeyBundle,
     ) -> Result<E2eeBundleResponse, DbError> {
         bundle.validate()?;
-        let expected_tag = papercraft_sync::compute_account_tag(user_id);
+        let expected_tag = compute_account_tag(user_id);
         if bundle.account_tag_hex != bytes_to_hex(&expected_tag) {
             return Err(DbError::Validation(
                 "E2EE key bundle account tag does not match authenticated user.".to_string(),
@@ -1052,6 +1413,13 @@ impl ServerDb {
             let mut user_row: UserRow = from_json(user_guard.value())?;
             drop(user_guard);
 
+            if user_row.effective_encryption_mode() == AccountEncryptionMode::ServerManaged {
+                return Err(DbError::Validation(
+                    "Confirm your current password via the upgrade flow to switch from Standard Encryption to Maximum Privacy (E2EE)."
+                        .to_string(),
+                ));
+            }
+
             if let Some(existing) = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?
                 && (existing.account_tag_hex != bundle.account_tag_hex
                     || existing.key_epoch != bundle.key_epoch)
@@ -1070,6 +1438,7 @@ impl ServerDb {
             if user_row.e2ee_state == E2eeAccountState::LegacyPlaintext {
                 let has_plaintext =
                     user_has_plaintext_records(user_id, &notebooks, &folders, &prefs)?;
+                user_row.encryption_mode = AccountEncryptionMode::EndToEnd;
                 user_row.e2ee_state = if has_plaintext {
                     E2eeAccountState::Upgrading
                 } else {
@@ -1084,7 +1453,9 @@ impl ServerDb {
 
             E2eeBundleResponse {
                 e2ee_state: user_row.e2ee_state,
+                encryption_mode: user_row.effective_encryption_mode(),
                 bundle: Some(bundle),
+                managed_dek_b64: None,
             }
         };
         tx.commit().map_err(map_commit_err)?;
@@ -1100,6 +1471,9 @@ impl ServerDb {
         let resp = {
             let mut users = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
             let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
             let mut notebooks = tx.open_table(NOTEBOOKS_TABLE).map_err(map_table_err)?;
             let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
@@ -1111,19 +1485,40 @@ impl ServerDb {
             let mut user_row: UserRow = from_json(user_guard.value())?;
             drop(user_guard);
 
-            let Some(bundle) = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)? else {
-                return Err(DbError::Validation(
-                    "Register an E2EE key bundle before finalizing encryption upgrade.".to_string(),
-                ));
+            let stored_epoch = match user_row.effective_encryption_mode() {
+                AccountEncryptionMode::EndToEnd => {
+                    let Some(bundle) = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?
+                    else {
+                        return Err(DbError::Validation(
+                            "Register an E2EE key bundle before finalizing encryption upgrade."
+                                .to_string(),
+                        ));
+                    };
+                    bundle.key_epoch
+                }
+                AccountEncryptionMode::ServerManaged => {
+                    let Some(managed) = load_managed_key_row(&managed_keys, user_id)? else {
+                        return Err(DbError::Validation(
+                            "Initialize server-managed encryption before finalizing upgrade."
+                                .to_string(),
+                        ));
+                    };
+                    managed.key_epoch
+                }
+                AccountEncryptionMode::Unencrypted => {
+                    return Err(DbError::Validation(
+                        "Enable encryption before finalizing upgrade.".to_string(),
+                    ));
+                }
             };
-            if bundle.key_epoch != key_epoch {
+            if stored_epoch != key_epoch {
                 return Err(DbError::Validation(
-                    "E2EE key_epoch mismatch during upgrade finalization.".to_string(),
+                    "Encryption key_epoch mismatch during upgrade finalization.".to_string(),
                 ));
             }
             if user_has_plaintext_records(user_id, &notebooks, &folders, &prefs)? {
                 return Err(DbError::Validation(
-                    "Cannot finalize E2EE upgrade while unencrypted server records remain."
+                    "Cannot finalize encryption upgrade while unencrypted server records remain."
                         .to_string(),
                 ));
             }
@@ -1148,6 +1543,63 @@ impl ServerDb {
         };
         tx.commit().map_err(map_commit_err)?;
         Ok(resp)
+    }
+
+    fn attach_auth_key_material(
+        &self,
+        user_row: &UserRow,
+        e2ee_keys: &impl ReadableTable<&'static str, &'static str>,
+        managed_keys: &impl ReadableTable<&'static str, &'static str>,
+        issued: &mut AuthResponse,
+    ) -> Result<(), DbError> {
+        match user_row.effective_encryption_mode() {
+            AccountEncryptionMode::EndToEnd => {
+                issued.e2ee_key_bundle =
+                    load_user_e2ee_bundle_from_table(e2ee_keys, &user_row.user_id)?;
+                issued.managed_dek_b64 = None;
+            }
+            AccountEncryptionMode::ServerManaged => {
+                issued.e2ee_key_bundle = None;
+                issued.managed_dek_b64 =
+                    self.load_and_unwrap_managed_dek_b64(managed_keys, &user_row.user_id)?;
+            }
+            AccountEncryptionMode::Unencrypted => {
+                issued.e2ee_key_bundle = None;
+                issued.managed_dek_b64 = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_and_unwrap_managed_dek_b64(
+        &self,
+        managed_keys: &impl ReadableTable<&'static str, &'static str>,
+        user_id: &str,
+    ) -> Result<Option<String>, DbError> {
+        let Some(row) = load_managed_key_row(managed_keys, user_id)? else {
+            return Ok(None);
+        };
+        if row.master_key_fp_hex != self.master_key.fingerprint_hex() {
+            return Err(DbError::MasterKeyMismatch(format!(
+                "managed key for user `{user_id}` was wrapped with master key fingerprint `{}` but server is using `{}`",
+                row.master_key_fp_hex,
+                self.master_key.fingerprint_hex()
+            )));
+        }
+        let wrapped = BASE64_STD
+            .decode(row.wrapped_dek_b64.as_bytes())
+            .map_err(|_| {
+                DbError::Storage("corrupted managed DEK base64 payload in database".to_string())
+            })?;
+        let dek = open_server_managed_dek(
+            self.master_key.as_bytes(),
+            self.server_id(),
+            user_id,
+            row.key_epoch,
+            &wrapped,
+        )
+        .map_err(|err| DbError::Storage(format!("failed to unwrap server-managed DEK: {err}")))?;
+        Ok(Some(encode_dek_b64(&dek).to_string()))
     }
 
     pub fn refresh_session(
@@ -1191,6 +1643,9 @@ impl ServerDb {
                 return Err(DbError::Unauthorized);
             }
             let e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
             prune_expired_tokens(&mut access, &mut refresh, &user_row.user_id, now)?;
             let mut issued = issue_tokens(
                 &user_row,
@@ -1200,8 +1655,7 @@ impl ServerDb {
                 &mut access,
                 &mut refresh,
             )?;
-            issued.e2ee_key_bundle =
-                load_user_e2ee_bundle_from_table(&e2ee_keys, &user_row.user_id)?;
+            self.attach_auth_key_material(&user_row, &e2ee_keys, &managed_keys, &mut issued)?;
             issued
         };
         tx.commit().map_err(map_commit_err)?;
@@ -1350,6 +1804,7 @@ impl ServerDb {
         Ok(SyncPullResponse {
             server_cursor,
             e2ee_state: user_row.e2ee_state,
+            encryption_mode: user_row.effective_encryption_mode(),
             e2ee_key_bundle,
             user: user_row.to_profile(),
             notebooks,
@@ -1669,6 +2124,7 @@ impl ServerDb {
             let (_, v) = entry.map_err(map_storage_err)?;
             let row: UserRow = from_json(v.value())?;
             let notebook_count = counts.get(&row.user_id).copied().unwrap_or(0);
+            let encryption_mode = row.effective_encryption_mode();
             out.push(UserSummary {
                 user_id: row.user_id,
                 email: row.email,
@@ -1677,6 +2133,7 @@ impl ServerDb {
                 notebook_count,
                 created_at_ms: row.created_at_ms,
                 must_change_password: row.must_change_password,
+                encryption_mode,
             });
         }
         out.sort_by_key(|a| a.created_at_ms);
@@ -1802,12 +2259,14 @@ impl ServerDb {
                 .map_err(map_storage_err)?;
             revoke_all_user_tokens(&mut access, &mut refresh, &user_id)?;
 
+            let encryption_mode = user_row.effective_encryption_mode();
             PasswordResetOutcome {
                 user_id: user_row.user_id,
                 username: user_row.username,
                 email: user_row.email,
                 display_name: user_row.display_name,
                 temporary_password,
+                encryption_mode,
             }
         };
         tx.commit().map_err(map_commit_err)?;
@@ -1850,6 +2309,9 @@ impl ServerDb {
             let mut prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let mut managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
 
             let mut expired_ids = Vec::new();
             for item in trashed.iter().map_err(map_storage_err)? {
@@ -1872,6 +2334,7 @@ impl ServerDb {
                     &mut prefs,
                     &mut cursors,
                     &mut e2ee_keys,
+                    &mut managed_keys,
                 )?;
             }
             count
@@ -2080,6 +2543,9 @@ impl ServerDb {
             let mut prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
+            let mut managed_keys = tx
+                .open_table(USER_MANAGED_KEYS_TABLE)
+                .map_err(map_table_err)?;
 
             let user_row: UserRow = if let Some(user_guard) =
                 users.remove(user_id.as_str()).map_err(map_storage_err)?
@@ -2117,6 +2583,7 @@ impl ServerDb {
                 &mut prefs,
                 &mut cursors,
                 &mut e2ee_keys,
+                &mut managed_keys,
             )?;
 
             DeletedUserSummary {
@@ -2763,6 +3230,7 @@ fn purge_user_data_in_tx(
     prefs: &mut redb::Table<&str, &str>,
     cursors: &mut redb::Table<&str, u64>,
     e2ee_keys: &mut redb::Table<&str, &str>,
+    managed_keys: &mut redb::Table<&str, &str>,
 ) -> Result<usize, DbError> {
     let prefix = user_notebook_prefix(user_id);
     revoke_all_user_tokens(access, refresh, user_id)?;
@@ -2810,6 +3278,7 @@ fn purge_user_data_in_tx(
     let _ = prefs.remove(user_id).map_err(map_storage_err)?;
     let _ = cursors.remove(user_id).map_err(map_storage_err)?;
     let _ = e2ee_keys.remove(user_id).map_err(map_storage_err)?;
+    let _ = managed_keys.remove(user_id).map_err(map_storage_err)?;
     Ok(deleted_notebooks)
 }
 
@@ -3131,6 +3600,7 @@ fn issue_tokens(
         user: user.to_profile(),
         server_id: None,
         e2ee_key_bundle: None,
+        managed_dek_b64: None,
     })
 }
 
@@ -3142,6 +3612,17 @@ fn load_user_e2ee_bundle_from_table(
         .get(user_id)
         .map_err(map_storage_err)?
         .map(|g| from_json::<E2eeKeyBundle>(g.value()))
+        .transpose()
+}
+
+fn load_managed_key_row(
+    table: &impl ReadableTable<&'static str, &'static str>,
+    user_id: &str,
+) -> Result<Option<StoredManagedKeyRow>, DbError> {
+    table
+        .get(user_id)
+        .map_err(map_storage_err)?
+        .map(|g| from_json::<StoredManagedKeyRow>(g.value()))
         .transpose()
 }
 

@@ -11,7 +11,7 @@ use papercraft_sync::{
     encrypt_repository_in_place, is_notebook_filename, is_pce1_envelope,
     load_manifest_checked_from_repo,
 };
-use papercraft_sync_protocol::{E2eeAccountState, E2eeKeyBundle};
+use papercraft_sync_protocol::{AccountEncryptionMode, E2eeAccountState, E2eeKeyBundle};
 
 use crate::Session;
 
@@ -143,6 +143,17 @@ impl Session {
             .is_some_and(SecureKeyStore::is_persistent)
     }
 
+    /// Returns the effective encryption mode for the active synced account (or `Unencrypted` for local).
+    #[must_use]
+    pub fn active_encryption_mode(&self) -> AccountEncryptionMode {
+        self.sync
+            .active_server_session
+            .as_ref()
+            .map_or(AccountEncryptionMode::Unencrypted, |acct| {
+                acct.user.effective_encryption_mode()
+            })
+    }
+
     /// Returns the active workspace's E2EE state for UI badges, lock gates, and sync guards.
     #[must_use]
     pub fn e2ee_status(&self) -> AccountE2eeStatus {
@@ -158,7 +169,14 @@ impl Session {
             return AccountE2eeStatus::Unlocked;
         }
         match acct.user.e2ee_state {
-            E2eeAccountState::Active | E2eeAccountState::Upgrading => AccountE2eeStatus::Locked,
+            E2eeAccountState::Active => AccountE2eeStatus::Locked,
+            E2eeAccountState::Upgrading => {
+                if acct.user.effective_encryption_mode().is_server_managed() {
+                    AccountE2eeStatus::UpgradeRequired
+                } else {
+                    AccountE2eeStatus::Locked
+                }
+            }
             E2eeAccountState::LegacyPlaintext => AccountE2eeStatus::UpgradeRequired,
         }
     }
@@ -407,6 +425,22 @@ impl Session {
         completed: CompletedE2eeUpgrade,
         persist_to_keystore: bool,
     ) {
+        let mode = self.active_encryption_mode();
+        let target_mode = if mode.is_encrypted() {
+            mode
+        } else {
+            AccountEncryptionMode::EndToEnd
+        };
+        self.finish_encryption_upgrade_with_mode(completed, target_mode, persist_to_keystore);
+    }
+
+    /// Mounts the newly encrypted repository under an explicit [`AccountEncryptionMode`].
+    pub fn finish_encryption_upgrade_with_mode(
+        &mut self,
+        completed: CompletedE2eeUpgrade,
+        mode: AccountEncryptionMode,
+        persist_to_keystore: bool,
+    ) {
         if persist_to_keystore && let Some(ref acct) = self.sync.active_server_session {
             self.store_dek_for_account(
                 acct.server_id.as_deref(),
@@ -418,12 +452,42 @@ impl Session {
         self.sync.active_key_ctx = Some(completed.key_ctx);
         self.sync.cloud_e2ee_locked = false;
         if let Some(ref mut acct) = self.sync.active_server_session {
+            acct.user.encryption_mode = mode;
             acct.user.e2ee_state = E2eeAccountState::Upgrading;
             self.sync.global.upsert_cached_server_session(acct.clone());
+            self.sync.global.remember_server_account(acct);
             self.sync_persist_global_state();
         }
         self.library.repo = Some(completed.encrypted_repo);
         self.library.write_frozen = false;
+        self.sync_reconcile_slots();
+        self.sync_reconcile_folders();
+        let count = self.notebooks.len();
+        self.ensure_sync_vec_lens(count);
+        for idx in 0..count {
+            if self.sync.slot_placeholder_blank[idx] {
+                continue;
+            }
+            let id = self.sync.slot_ids[idx].clone();
+            if !id.is_empty() {
+                self.sync.manifest.mark_notebook_dirty(&id, "");
+            }
+        }
+        for meta in &mut self.sync.manifest.notebooks {
+            if meta.deleted_at_ms.is_none() {
+                meta.cloud_dirty = true;
+                meta.status = papercraft_sync::EntitySyncStatus::PendingPush;
+            }
+        }
+        for folder in &mut self.sync.manifest.folders {
+            if folder.deleted_at_ms.is_none() {
+                folder.cloud_dirty = true;
+                folder.status = papercraft_sync::EntitySyncStatus::PendingPush;
+            }
+        }
+        self.sync.manifest.prefs_dirty = true;
+        self.sync.prefs_dirty_pending = false;
+        let _ = self.persist_manifest_checked();
         self.bump_revision();
     }
 
@@ -431,7 +495,28 @@ impl Session {
     pub fn mark_active_cloud_e2ee_active(&mut self) {
         if let Some(ref mut acct) = self.sync.active_server_session {
             acct.user.e2ee_state = E2eeAccountState::Active;
+            if !acct.user.encryption_mode.is_encrypted() {
+                acct.user.encryption_mode = AccountEncryptionMode::EndToEnd;
+            }
             self.sync.global.upsert_cached_server_session(acct.clone());
+            self.sync.global.remember_server_account(acct);
+            self.sync_persist_global_state();
+        }
+        self.bump_revision();
+    }
+
+    /// Updates the active cloud session's encryption mode and lifecycle state (for example after
+    /// upgrading an active `ServerManaged` account to `EndToEnd` without re-encrypting notebooks).
+    pub fn set_active_cloud_encryption_mode(
+        &mut self,
+        mode: AccountEncryptionMode,
+        state: E2eeAccountState,
+    ) {
+        if let Some(ref mut acct) = self.sync.active_server_session {
+            acct.user.encryption_mode = mode;
+            acct.user.e2ee_state = state;
+            self.sync.global.upsert_cached_server_session(acct.clone());
+            self.sync.global.remember_server_account(acct);
             self.sync_persist_global_state();
         }
         self.bump_revision();

@@ -494,6 +494,7 @@ impl SyncCycleDriver {
             created_at_ms: 0,
             must_change_password: false,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
         });
         let pull_resp = SyncPullResponse {
             server_cursor: self.last_pulled_cursor,
@@ -502,6 +503,7 @@ impl SyncCycleDriver {
             folders: std::mem::take(&mut self.pre_pull_folders),
             studio_prefs: self.pre_pull_prefs.take(),
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             e2ee_key_bundle: None,
         };
         self.finish(pull_resp, refreshed_session)
@@ -1242,6 +1244,7 @@ mod tests {
                 created_at_ms: 1,
                 must_change_password: false,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             },
             notebooks: vec![
                 remote_record_for(&remote, 2, 2),
@@ -1250,6 +1253,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             e2ee_key_bundle: None,
         };
         driver.apply_pre_pull(pre_pull, &batch);
@@ -1447,6 +1451,7 @@ mod tests {
             created_at_ms: 1,
             must_change_password: false,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
         };
 
         let mut driver = SyncCycleDriver::new(&batch);
@@ -1458,6 +1463,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             &batch,
@@ -1514,6 +1520,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             None,
@@ -1584,6 +1591,7 @@ mod tests {
             created_at_ms: 1,
             must_change_password: false,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
         };
 
         // Case 1: server cursor before push matches pre-pull cursor (5) -> skip final pull!
@@ -1596,6 +1604,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             &batch,
@@ -1640,6 +1649,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             &batch,
@@ -1684,6 +1694,7 @@ mod tests {
                 created_at_ms: 1,
                 must_change_password: false,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1813,6 +1824,7 @@ mod tests {
                 created_at_ms: 1,
                 must_change_password: false,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1867,6 +1879,7 @@ mod tests {
             created_at_ms: 1,
             must_change_password: false,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
         };
 
         let v5_prefs = UserStudioConfig {
@@ -1946,6 +1959,7 @@ mod tests {
                     ciphertext_sha256: None,
                 }),
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             &batch,
@@ -2000,6 +2014,7 @@ mod tests {
                     ciphertext_sha256: None,
                 }),
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             &batch,
@@ -2032,6 +2047,7 @@ mod tests {
                     ciphertext_sha256: None,
                 }),
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             None,
@@ -2085,6 +2101,7 @@ mod tests {
             created_at_ms: 1,
             must_change_password: false,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+            encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
         };
         let v5_prefs = UserStudioConfig::default();
         let v5_hash = canonical_prefs_hash(&v5_prefs);
@@ -2105,6 +2122,7 @@ mod tests {
                     ciphertext_sha256: None,
                 }),
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
+                encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
             },
             &batch,

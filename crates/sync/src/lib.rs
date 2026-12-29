@@ -23,13 +23,14 @@ pub mod repository;
 pub mod store;
 pub mod types;
 
-pub use client::SyncHttpClient;
+pub use client::{AuthSessionOutcome, SyncHttpClient};
 pub use crypto::{
     AccountDek, AccountKeyContext, ArtifactKind, CryptoError, E2EE_KEY_LEN, E2EE_SALT_LEN,
     PCE1_ACCOUNT_TAG_LEN, PCE1_HEADER_LEN, PCE1_MAGIC, Pce1Header, RecoveryKey,
-    compute_account_tag, create_key_bundle, fill_random_bytes, inspect_pce1_header,
-    is_pce1_envelope, keyed_blob_id, rewrap_bundle_with_new_password,
-    rotate_recovery_key_in_bundle, unwrap_dek_with_password, unwrap_dek_with_recovery_key,
+    compute_account_tag, create_key_bundle, decode_dek_b64, encode_dek_b64, fill_random_bytes,
+    inspect_pce1_header, is_pce1_envelope, keyed_blob_id, open_server_managed_dek,
+    rewrap_bundle_with_new_password, rotate_recovery_key_in_bundle, seal_server_managed_dek,
+    unwrap_dek_with_password, unwrap_dek_with_recovery_key,
 };
 pub use directory_manager::{
     AccountDirectoryManager, DestinationStatus, PopulatedFolderSummary,
@@ -654,6 +655,7 @@ mod tests {
                 display_name: user.to_string(),
                 last_used_at_ms: 100,
                 server_id: sid.map(str::to_string),
+                encryption_mode: Default::default(),
             }
         };
 

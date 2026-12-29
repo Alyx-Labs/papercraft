@@ -99,7 +99,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `winres` | `0.1.12` | Max Resch | `MIT` | `papercraft (build)`, `papercraft-server (build)` | [github.com/mxre/winres](https://github.com/mxre/winres) |
 | `x11rb` | `0.13.2` | Uli Schlachter, Eduardo Sánchez Muñoz, notgull | `MIT OR Apache-2.0` | `papercraft-tablet` | [github.com/psychon/x11rb](https://github.com/psychon/x11rb) |
 | `zbus` | `5.19.0` | Zeeshan Ali Khan | `MIT` | `papercraft` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
-| `zeroize` | `1.9.1` | The RustCrypto Project Developers | `Apache-2.0 OR MIT` | `papercraft-engine`, `papercraft-sync`, `papercraft-ui-egui`, `workspace` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
+| `zeroize` | `1.9.1` | The RustCrypto Project Developers | `Apache-2.0 OR MIT` | `papercraft-engine`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-ui-egui`, `papercraft-web`, `workspace` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 
 ---
 

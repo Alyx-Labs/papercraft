@@ -500,10 +500,21 @@ fn draw_active_account_header(
                 ui.add(
                     egui::Label::new(crate::theme::ui_heading(primary, 15.5, t.text)).truncate(),
                 );
-                draw_active_pill(ui, t);
+                ui.horizontal(|ui| {
+                    draw_active_pill(ui, t);
+                    if summary.signed_in && summary.encryption_mode.is_end_to_end() {
+                        crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 15.0, t);
+                    }
+                });
             } else {
                 ui.horizontal(|ui| {
-                    let name_max_w = (ui.available_width() - 78.0).max(48.0);
+                    let e2ee_reserve =
+                        if summary.signed_in && summary.encryption_mode.is_end_to_end() {
+                            22.0
+                        } else {
+                            0.0
+                        };
+                    let name_max_w = (ui.available_width() - 78.0 - e2ee_reserve).max(48.0);
                     ui.scope(|ui| {
                         ui.set_max_width(name_max_w);
                         ui.add(
@@ -513,6 +524,9 @@ fn draw_active_account_header(
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         draw_active_pill(ui, t);
+                        if summary.signed_in && summary.encryption_mode.is_end_to_end() {
+                            crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 15.0, t);
+                        }
                     });
                 });
             }
@@ -543,6 +557,25 @@ fn draw_active_account_summary_well(
                 crate::inspector::draw_info_row(ui, "Server", url, t.text, Some(url), t);
             }
             crate::inspector::draw_info_row(ui, "Notebooks", &nb_label, t.text, None, t);
+            if summary.encryption_mode.is_end_to_end() {
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Privacy",
+                    "End-to-End (E2EE)",
+                    t.warning_fg,
+                    Some(crate::e2ee_modal::E2EE_NON_RECOVERABLE_TOOLTIP),
+                    t,
+                );
+            } else if summary.encryption_mode.is_server_managed() {
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Privacy",
+                    "Standard Encryption",
+                    t.accent,
+                    Some("Encrypted Storage & Sync (Server-Managed Recovery)"),
+                    t,
+                );
+            }
             if cloud_pending > 0 {
                 let pending_text = format!("{cloud_pending} pending");
                 crate::inspector::draw_info_row(
@@ -557,6 +590,25 @@ fn draw_active_account_summary_well(
         } else {
             crate::inspector::draw_info_row(ui, "Account", "Local", t.accent, None, t);
             crate::inspector::draw_info_row(ui, "Notebooks", &nb_label, t.text, None, t);
+            if summary.encryption_mode.is_end_to_end() {
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Privacy",
+                    "End-to-End (E2EE)",
+                    t.warning_fg,
+                    Some(crate::e2ee_modal::E2EE_NON_RECOVERABLE_TOOLTIP),
+                    t,
+                );
+            } else if summary.encryption_mode.is_server_managed() {
+                crate::inspector::draw_info_row(
+                    ui,
+                    "Privacy",
+                    "Standard Encryption",
+                    t.accent,
+                    Some("Encrypted Storage & Sync (Server-Managed Recovery)"),
+                    t,
+                );
+            }
         }
     });
 }
@@ -1034,6 +1086,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1050,6 +1103,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
@@ -1563,6 +1617,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc-b".to_string(),
             refresh_token: "ref-b".to_string(),
@@ -1581,6 +1636,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             },
         );
@@ -1596,6 +1652,7 @@ mod tests {
                 created_at_ms: 2000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc-a".to_string(),
             refresh_token: "ref-a".to_string(),
@@ -1614,6 +1671,7 @@ mod tests {
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             },
         );
@@ -1784,6 +1842,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -1800,6 +1859,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
@@ -1990,6 +2050,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -2006,6 +2067,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
@@ -2214,6 +2276,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -2230,6 +2293,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session
@@ -2496,6 +2560,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: format!("acc-{uid}"),
             refresh_token: format!("ref-{uid}"),
@@ -2512,6 +2577,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
 

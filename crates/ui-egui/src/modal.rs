@@ -44,6 +44,7 @@ pub enum ActiveModal {
     AboutLicenses,
     CustomizeToolbar,
     StorageFolderConflict,
+    EncryptionModeChoice,
     E2eeRecoveryKey,
     E2eeUnlock,
 }
@@ -92,6 +93,7 @@ impl ActiveModal {
             Self::StorageFolderConflict => 29,
             Self::E2eeRecoveryKey => 30,
             Self::E2eeUnlock => 31,
+            Self::EncryptionModeChoice => 32,
         }
     }
 
@@ -293,6 +295,13 @@ impl ActiveModal {
                 width: 480.0,
                 min_body_height: 0.0,
             },
+            Self::EncryptionModeChoice => DialogSpec {
+                icon: Icon::Lock,
+                title: "Choose Account Encryption",
+                subtitle: "Select how your synced notebooks are protected and recovered.",
+                width: 540.0,
+                min_body_height: 0.0,
+            },
             Self::E2eeRecoveryKey => DialogSpec {
                 icon: Icon::Lock,
                 title: "Save Your Recovery Key",
@@ -471,6 +480,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::AboutLicenses
         | ActiveModal::CustomizeToolbar
         | ActiveModal::StorageFolderConflict
+        | ActiveModal::EncryptionModeChoice
         | ActiveModal::E2eeRecoveryKey
         | ActiveModal::E2eeUnlock => {}
         ActiveModal::InfinitePresetEditor => {
@@ -965,6 +975,14 @@ fn show_inner_with_motion(
             motion,
             crate::transfer_overlay::render_conflict_modal_body,
             crate::transfer_overlay::render_conflict_modal_footer,
+        ),
+        ActiveModal::EncryptionModeChoice => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::e2ee_modal::render_mode_choice_body,
+            crate::e2ee_modal::render_mode_choice_footer,
         ),
         ActiveModal::E2eeRecoveryKey => show_dialog(
             app,

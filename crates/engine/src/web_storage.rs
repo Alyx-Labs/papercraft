@@ -3823,6 +3823,7 @@ mod tests {
                 created_at_ms: 100,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "tok".to_string(),
             refresh_token: "ref".to_string(),
@@ -3859,6 +3860,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(acct, pull);
@@ -4249,6 +4251,7 @@ mod tests {
                 created_at_ms: 100,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: access_token.to_string(),
             refresh_token: refresh_token.to_string(),
@@ -4688,6 +4691,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(old_auth, pull);
@@ -5747,6 +5751,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         session.enter_online_server_session(old_acct.clone(), pull_old);

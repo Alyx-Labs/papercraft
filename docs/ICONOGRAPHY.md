@@ -15,7 +15,7 @@ Folder customization offers 39 Lucide presets (`FOLDER_ICON_PRESETS` in `crates/
 2. Add or update the semantic `Icon` variant, `Icon::is_multicolor`, `icon_svg`, and `icon_outline_svg` mappings in `crates/ui-egui/src/icons.rs`; UI code should use that registry instead of loading or drawing an icon itself.
 3. Update this document if an asset needs a local adjustment or if the pinned Lucide release changes. Keep the upstream ISC license with the Lucide SVG assets.
 
-All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (preserving the original geometry, ISC license, and `24×24` viewBox) to match PaperCraft's linework weight. Local chrome icons (`file-pdf.svg`, `page-lock.svg`, `page-lock-open.svg`, and the filled `currentColor` drafting-compass icon `blueprint.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
+All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (preserving the original geometry, ISC license, and `24×24` viewBox) to match PaperCraft's linework weight. Local chrome icons (`file-pdf.svg`, `page-lock.svg`, `page-lock-open.svg`, `shield-key.svg`, and the filled `currentColor` drafting-compass icon `blueprint.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
 
 ## Rendering & Crispness
 

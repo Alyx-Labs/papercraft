@@ -3326,6 +3326,7 @@ dependencies = [
  "tokio",
  "ureq",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3436,6 +3437,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "zeroize",
 ]
 
 [[package]]

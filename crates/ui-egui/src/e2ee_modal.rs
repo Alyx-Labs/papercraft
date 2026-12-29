@@ -1,24 +1,112 @@
-//! End-to-End Encryption (E2EE) modals: Recovery Key confirmation (account creation,
-//! local-to-sync conversion, legacy upgrade, and key rotation) and account Unlock / Recovery.
+//! Account encryption modals: Encryption Mode Selection (Standard vs Maximum Privacy E2EE),
+//! Recovery Key confirmation + `.txt` download, Account Unlock / Recovery, and persistent
+//! non-recoverable E2EE visual indicator helpers.
 
 use std::sync::Arc;
 
-use egui::{CornerRadius, Margin, RichText, Stroke, Vec2};
+use egui::{CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
 use papercraft_sync::{
     AccountDek, AccountKeyContext, RecoveryKey, create_key_bundle, unwrap_dek_with_password,
     unwrap_dek_with_recovery_key,
 };
-use papercraft_sync_protocol::{E2eeKdfParams, E2eeKeyBundle, validate_password};
+use papercraft_sync_protocol::{
+    AccountEncryptionMode, E2eeKdfParams, E2eeKeyBundle, validate_password,
+};
 use zeroize::Zeroizing;
 
-use crate::PaperCraftApp;
 use crate::icons::{Icon, SwitchOption, compact_icon_button, paint_icon, segmented_switch};
 use crate::inspector::{card_frame, recessed_well_frame};
 use crate::modal::{
     ActiveModal, danger_action_button, primary_action_button, secondary_action_button,
 };
-use crate::sync_worker::SyncWorkerCommand;
+use crate::sync_worker::{EncryptionSetupMode, SyncWorkerCommand};
 use crate::theme::Tokens;
+use crate::{FileDialogKind, PaperCraftApp};
+
+/// Consistent plain-English tooltip shown on every persistent non-recoverable E2EE icon.
+pub const E2EE_NON_RECOVERABLE_TOOLTIP: &str = "Maximum Privacy (End-to-End Encrypted): Only you hold the encryption keys. If you lose both your password and your Recovery Key, Paper Craft Sync cannot recover your notebooks.";
+
+/// Paints the subtle persistent non-recoverable E2EE icon (`Icon::ShieldKey`) with hover,
+/// focus, and tap tooltip support across account badges, switchers, and System settings.
+pub(crate) fn draw_e2ee_non_recoverable_indicator(
+    ui: &mut egui::Ui,
+    size: f32,
+    t: &Tokens,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    paint_icon(ui.painter(), rect, Icon::ShieldKey, t.warning_fg);
+    resp.on_hover_text(E2EE_NON_RECOVERABLE_TOOLTIP)
+}
+
+/// Pending synced-account flow waiting on [`ActiveModal::EncryptionModeChoice`].
+#[derive(Clone, Debug)]
+pub enum PendingEncryptionChoiceAction {
+    Register {
+        server_url: String,
+        email: String,
+        username: Option<String>,
+        password: Zeroizing<String>,
+        display_name: Option<String>,
+        device_name: String,
+    },
+    ConvertLocalAccount {
+        server_url: String,
+        source_profile_id: String,
+        source_nickname: String,
+        email: String,
+        password: Zeroizing<String>,
+        device_name: String,
+        upload_batch: Box<papercraft_sync::SyncBatch>,
+    },
+    UpgradeExistingAccount {
+        server_url: String,
+    },
+}
+
+/// UI state for [`ActiveModal::EncryptionModeChoice`].
+#[derive(Clone)]
+pub struct EncryptionModeChoiceState {
+    pub action: Option<PendingEncryptionChoiceAction>,
+    pub selected_mode: AccountEncryptionMode,
+    pub confirmed: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for EncryptionModeChoiceState {
+    fn default() -> Self {
+        Self {
+            action: None,
+            selected_mode: AccountEncryptionMode::ServerManaged,
+            confirmed: false,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for EncryptionModeChoiceState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptionModeChoiceState")
+            .field("has_action", &self.action.is_some())
+            .field("selected_mode", &self.selected_mode)
+            .field("confirmed", &self.confirmed)
+            .field("busy", &self.busy)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+impl EncryptionModeChoiceState {
+    /// Clears sensitive drafts and resets selection back to the default recommended mode.
+    pub fn clear(&mut self) {
+        self.action = None;
+        self.selected_mode = AccountEncryptionMode::ServerManaged;
+        self.confirmed = false;
+        self.busy = false;
+        self.error = None;
+    }
+}
 
 /// Action awaiting confirmation in [`ActiveModal::E2eeRecoveryKey`].
 #[derive(Clone, Debug)]
@@ -43,6 +131,9 @@ pub enum PendingE2eeAction {
     UpgradeExistingAccount {
         server_url: String,
     },
+    UpgradeStandardToE2ee {
+        server_url: String,
+    },
     RotateRecoveryKey {
         server_url: String,
     },
@@ -55,7 +146,9 @@ pub struct E2eeRecoveryModalState {
     pub dek: Option<Arc<AccountDek>>,
     pub recovery_key: Option<Arc<RecoveryKey>>,
     pub confirmed_saved: bool,
+    pub confirmed_no_server_recovery: bool,
     pub copied_feedback: bool,
+    pub saved_txt_feedback: bool,
     pub password_confirm: Zeroizing<String>,
     pub show_password: bool,
     pub busy: bool,
@@ -67,6 +160,10 @@ impl std::fmt::Debug for E2eeRecoveryModalState {
         f.debug_struct("E2eeRecoveryModalState")
             .field("has_action", &self.action.is_some())
             .field("confirmed_saved", &self.confirmed_saved)
+            .field(
+                "confirmed_no_server_recovery",
+                &self.confirmed_no_server_recovery,
+            )
             .field("busy", &self.busy)
             .field("error", &self.error)
             .finish()
@@ -80,7 +177,9 @@ impl E2eeRecoveryModalState {
         self.dek = None;
         self.recovery_key = None;
         self.confirmed_saved = false;
+        self.confirmed_no_server_recovery = false;
         self.copied_feedback = false;
+        self.saved_txt_feedback = false;
         self.password_confirm = Zeroizing::new(String::new());
         self.show_password = false;
         self.busy = false;
@@ -91,6 +190,9 @@ impl E2eeRecoveryModalState {
         match self.action.as_ref() {
             Some(PendingE2eeAction::RotateRecoveryKey { .. }) => {
                 "Your previous recovery key will stop working once saved."
+            }
+            Some(PendingE2eeAction::UpgradeStandardToE2ee { .. }) => {
+                "Switches your account to End-to-End Encryption without re-encrypting notebooks. Server-managed recovery will be permanently removed."
             }
             _ => {
                 "Encrypts notebooks locally and on the server. Paper Craft Sync cannot reset this key."
@@ -117,6 +219,7 @@ pub struct E2eeUnlockModalState {
     pub rewrap_new_password: Zeroizing<String>,
     pub rewrap_confirm_password: Zeroizing<String>,
     pub show_rewrap_prompt: bool,
+    pub post_password_reset_hint: bool,
     pub remember_on_device: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -128,6 +231,7 @@ impl std::fmt::Debug for E2eeUnlockModalState {
         f.debug_struct("E2eeUnlockModalState")
             .field("mode", &self.mode)
             .field("show_rewrap_prompt", &self.show_rewrap_prompt)
+            .field("post_password_reset_hint", &self.post_password_reset_hint)
             .field("remember_on_device", &self.remember_on_device)
             .field("busy", &self.busy)
             .field("error", &self.error)
@@ -145,6 +249,7 @@ impl E2eeUnlockModalState {
         self.rewrap_new_password = Zeroizing::new(String::new());
         self.rewrap_confirm_password = Zeroizing::new(String::new());
         self.show_rewrap_prompt = false;
+        self.post_password_reset_hint = false;
         self.remember_on_device = true;
         self.busy = false;
         self.error = None;
@@ -152,18 +257,31 @@ impl E2eeUnlockModalState {
     }
 }
 
-/// Generates a fresh DEK and Recovery Key and opens [`ActiveModal::E2eeRecoveryKey`].
+/// Opens [`ActiveModal::EncryptionModeChoice`] with Standard Encryption pre-selected by default.
+pub fn open_encryption_mode_choice_modal(
+    app: &mut PaperCraftApp,
+    action: PendingEncryptionChoiceAction,
+) {
+    app.view.encryption_mode_choice.clear();
+    app.view.encryption_mode_choice.action = Some(action);
+    app.view.encryption_mode_choice.selected_mode = AccountEncryptionMode::ServerManaged;
+    crate::modal::open(app, ActiveModal::EncryptionModeChoice);
+}
+
+/// Generates a fresh DEK (or reuses the active DEK on Standard->E2EE / rotation) and opens
+/// [`ActiveModal::E2eeRecoveryKey`].
 pub fn open_recovery_key_modal(
     app: &mut PaperCraftApp,
     action: PendingE2eeAction,
 ) -> Result<(), String> {
     let dek = match &action {
-        PendingE2eeAction::RotateRecoveryKey { .. } => app
+        PendingE2eeAction::RotateRecoveryKey { .. }
+        | PendingE2eeAction::UpgradeStandardToE2ee { .. } => app
             .session
             .active_account_key_context()
             .map(|ctx| Arc::clone(ctx.dek()))
             .ok_or_else(|| {
-                "Unlock this synced account before rotating its recovery key.".to_string()
+                "Unlock this synced account before changing its encryption keys.".to_string()
             })?,
         _ => Arc::new(AccountDek::generate().map_err(|e| e.to_string())?),
     };
@@ -182,6 +300,15 @@ pub fn open_unlock_modal(app: &mut PaperCraftApp) {
     crate::modal::open(app, ActiveModal::E2eeUnlock);
 }
 
+/// Opens [`ActiveModal::E2eeUnlock`] directly on the Recovery Key tab after a login password reset
+/// on an End-to-End Encrypted account.
+pub fn open_unlock_modal_for_e2ee_password_reset(app: &mut PaperCraftApp) {
+    app.view.e2ee_unlock.reset();
+    app.view.e2ee_unlock.mode = E2eeUnlockMode::RecoveryKey;
+    app.view.e2ee_unlock.post_password_reset_hint = true;
+    crate::modal::open(app, ActiveModal::E2eeUnlock);
+}
+
 fn format_recovery_key_two_rows(formatted: &str) -> (String, String) {
     let parts: Vec<&str> = formatted.split('-').collect();
     let mid = parts.len().div_ceil(2);
@@ -190,7 +317,457 @@ fn format_recovery_key_two_rows(formatted: &str) -> (String, String) {
     (top, bottom)
 }
 
-/// Renders the Recovery Key confirmation modal body.
+fn recovery_account_label_and_server(app: &PaperCraftApp) -> (String, String) {
+    match app.view.e2ee_recovery.action.as_ref() {
+        Some(PendingE2eeAction::Register {
+            email, server_url, ..
+        })
+        | Some(PendingE2eeAction::ConvertLocalAccount {
+            email, server_url, ..
+        }) => (email.clone(), server_url.clone()),
+        Some(
+            PendingE2eeAction::UpgradeExistingAccount { server_url }
+            | PendingE2eeAction::UpgradeStandardToE2ee { server_url }
+            | PendingE2eeAction::RotateRecoveryKey { server_url },
+        ) => {
+            let label = app
+                .session
+                .active_account_session()
+                .map(|s| s.user.primary_label())
+                .unwrap_or_else(|| "PaperCraft Account".to_string());
+            (label, server_url.clone())
+        }
+        None => ("PaperCraft Account".to_string(), String::new()),
+    }
+}
+
+fn sanitize_recovery_filename_slug(raw: &str) -> String {
+    let slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "account".to_string()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
+/// Formats the plain-text recovery key backup file exported via the **Download `.txt`** button.
+pub(crate) fn format_recovery_key_txt(
+    account: &str,
+    server_url: &str,
+    formatted_key: &str,
+) -> String {
+    let mut out = String::new();
+    out.push_str("PaperCraft Recovery Key (Maximum Privacy / End-to-End Encrypted)\n");
+    out.push_str("===============================================================\n\n");
+    out.push_str(&format!("Account : {account}\n"));
+    if !server_url.trim().is_empty() {
+        out.push_str(&format!("Server  : {server_url}\n"));
+    }
+    out.push_str(&format!("\nRecovery Key:\n{formatted_key}\n\n"));
+    out.push_str(
+        "Keep this file in a safe offline location and do not share it.\n\
+         If you forget your password and lose this Recovery Key, Paper Craft Sync\n\
+         cannot recover your encrypted notebooks.\n",
+    );
+    out
+}
+
+fn trigger_download_recovery_key_txt(app: &mut PaperCraftApp, formatted_key: &str) {
+    let (account, server_url) = recovery_account_label_and_server(app);
+    let slug = sanitize_recovery_filename_slug(&account);
+    let default_name = format!("papercraft-recovery-key-{slug}.txt");
+    let content = Zeroizing::new(format_recovery_key_txt(
+        &account,
+        &server_url,
+        formatted_key,
+    ));
+
+    if let Some(pick_save) = app.hooks.pick_save_path.as_mut() {
+        if let Some(path) = pick_save(FileDialogKind::Text, &default_name) {
+            match papercraft_sync::write_bytes_atomic_private(&path, content.as_bytes()) {
+                Ok(()) => {
+                    app.view.e2ee_recovery.saved_txt_feedback = true;
+                    app.view.e2ee_recovery.error = None;
+                }
+                Err(err) => {
+                    app.view.e2ee_recovery.error =
+                        Some(format!("Could not save recovery key file: {err}"));
+                }
+            }
+        }
+        return;
+    }
+
+    if let Some(save_bytes) = app.hooks.save_bytes_dialog.as_mut() {
+        save_bytes(
+            FileDialogKind::Text,
+            &default_name,
+            content.as_bytes().to_vec(),
+        );
+        app.view.e2ee_recovery.saved_txt_feedback = true;
+        app.view.e2ee_recovery.error = None;
+        return;
+    }
+
+    app.view.e2ee_recovery.error = Some(
+        "File saving is unavailable in this environment. Use Copy to save your recovery key."
+            .to_string(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_encryption_mode_card(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    selected: bool,
+    icon: Icon,
+    icon_color: egui::Color32,
+    title: &str,
+    badge: Option<(&str, egui::Color32)>,
+    description: &str,
+    t: &Tokens,
+) -> bool {
+    let fill = if selected {
+        t.accent.gamma_multiply(0.08)
+    } else {
+        t.field_bg
+    };
+    let stroke = if selected {
+        Stroke::new(1.5, t.accent)
+    } else {
+        Stroke::new(1.0, t.surface_rim())
+    };
+    let mut clicked = false;
+    let frame_resp = crate::squircle::SquircleFrame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(10)
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.horizontal(|ui| {
+                let mut radio_on = selected;
+                if ui
+                    .push_id(id_salt, |ui| ui.radio_value(&mut radio_on, true, ""))
+                    .inner
+                    .clicked()
+                {
+                    clicked = true;
+                }
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), ir, icon, icon_color);
+                ui.label(crate::theme::ui_label_strong(title, 13.0, t.text));
+                if let Some((badge_text, badge_color)) = badge {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        crate::squircle::SquircleFrame::new()
+                            .fill(badge_color.gamma_multiply(0.14))
+                            .stroke(Stroke::new(1.0, badge_color.gamma_multiply(0.45)))
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(crate::theme::ui_label_strong(
+                                    badge_text,
+                                    11.0,
+                                    badge_color,
+                                ));
+                            });
+                    });
+                }
+            });
+            ui.add(
+                egui::Label::new(RichText::new(description).size(11.8).color(t.text_muted)).wrap(),
+            );
+        });
+    let card_resp = ui.interact(
+        frame_resp.response.rect,
+        ui.make_persistent_id(id_salt),
+        Sense::click(),
+    );
+    clicked || card_resp.clicked()
+}
+
+/// Renders the Encryption Mode Choice modal body (Standard Encryption vs Maximum Privacy E2EE).
+pub(crate) fn render_mode_choice_body(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let selected = app.view.encryption_mode_choice.selected_mode;
+    let is_standard = selected != AccountEncryptionMode::EndToEnd;
+    let busy = app.view.encryption_mode_choice.busy;
+
+    ui.spacing_mut().item_spacing.y = 10.0;
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "Both modes encrypt your notebooks on your device and on Paper Craft Sync. Choose how account recovery should work:",
+            )
+            .size(12.2)
+            .color(t.text_muted),
+        )
+        .wrap(),
+    );
+
+    if draw_encryption_mode_card(
+        ui,
+        "enc_choice_standard_card",
+        is_standard,
+        Icon::Lock,
+        t.accent,
+        "Standard Encryption",
+        Some(("Recommended", t.accent)),
+        "Encrypted on your device and on the server. If you forget your password, the server can help you reset it and recover your notebooks.",
+        t,
+    ) && !busy
+        && !is_standard
+    {
+        app.view.encryption_mode_choice.selected_mode = AccountEncryptionMode::ServerManaged;
+        app.view.encryption_mode_choice.confirmed = false;
+        app.view.encryption_mode_choice.error = None;
+    }
+
+    if draw_encryption_mode_card(
+        ui,
+        "enc_choice_e2ee_card",
+        !is_standard,
+        Icon::ShieldKey,
+        t.warning_fg,
+        "Maximum Privacy (End-to-End Encrypted)",
+        Some(("Zero-Knowledge", t.warning_fg)),
+        "Only you hold the encryption keys. If you lose both your password and your Recovery Key, nobody (including the server) can recover your notebooks.",
+        t,
+    ) && !busy
+        && is_standard
+    {
+        app.view.encryption_mode_choice.selected_mode = AccountEncryptionMode::EndToEnd;
+        app.view.encryption_mode_choice.confirmed = false;
+        app.view.encryption_mode_choice.error = None;
+    }
+
+    let (callout_color, callout_msg, checkbox_label) = if is_standard {
+        (
+            t.accent,
+            "Standard Encryption protects notebooks locally and on the server while keeping password recovery available through Paper Craft Sync. You can upgrade to Maximum Privacy (E2EE) at any time in System settings.",
+            "I understand my notebooks will be encrypted locally and on the server, with server-managed account recovery enabled",
+        )
+    } else {
+        (
+            t.warning_fg,
+            "In Maximum Privacy mode, Paper Craft Sync never receives your encryption key. You must save your Recovery Key on the next screen.",
+            "I understand that losing both my password and my Recovery Key will permanently lock my encrypted notebooks with no server recovery",
+        )
+    };
+
+    egui::Frame::NONE
+        .fill(callout_color.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, callout_color.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(callout_msg).size(11.6).color(t.text)).wrap());
+        });
+
+    ui.add_enabled_ui(!busy, |ui| {
+        ui.checkbox(
+            &mut app.view.encryption_mode_choice.confirmed,
+            RichText::new(checkbox_label).size(12.1),
+        );
+    });
+
+    if let Some(ref err) = app.view.encryption_mode_choice.error {
+        ui.add(egui::Label::new(RichText::new(err).size(12.0).color(t.danger_fg)).wrap());
+    }
+    false
+}
+
+/// Renders the Encryption Mode Choice modal footer buttons.
+pub(crate) fn render_mode_choice_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let busy = app.view.encryption_mode_choice.busy;
+    let is_standard =
+        app.view.encryption_mode_choice.selected_mode != AccountEncryptionMode::EndToEnd;
+    let can_confirm = app.view.encryption_mode_choice.confirmed && !busy;
+    let primary_label = if is_standard {
+        "Continue with Standard Encryption"
+    } else {
+        "Continue to Recovery Key"
+    };
+
+    let mut close_now = false;
+    ui.horizontal(|ui| {
+        if secondary_action_button(ui, "Cancel", !busy, t).clicked() && !busy {
+            app.view.encryption_mode_choice.clear();
+            close_now = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_action_button(ui, primary_label, can_confirm, t).clicked() && can_confirm {
+                submit_mode_choice(app, ui.ctx());
+            }
+        });
+    });
+    close_now
+}
+
+fn submit_mode_choice(app: &mut PaperCraftApp, ctx: &egui::Context) {
+    let Some(action) = app.view.encryption_mode_choice.action.clone() else {
+        return;
+    };
+    let mode = app.view.encryption_mode_choice.selected_mode;
+    app.view.encryption_mode_choice.error = None;
+
+    if mode == AccountEncryptionMode::EndToEnd {
+        let next_action = match action {
+            PendingEncryptionChoiceAction::Register {
+                server_url,
+                email,
+                username,
+                password,
+                display_name,
+                device_name,
+            } => PendingE2eeAction::Register {
+                server_url,
+                email,
+                username,
+                password,
+                display_name,
+                device_name,
+            },
+            PendingEncryptionChoiceAction::ConvertLocalAccount {
+                server_url,
+                source_profile_id,
+                source_nickname,
+                email,
+                password,
+                device_name,
+                upload_batch,
+            } => PendingE2eeAction::ConvertLocalAccount {
+                server_url,
+                source_profile_id,
+                source_nickname,
+                email,
+                password,
+                device_name,
+                upload_batch,
+            },
+            PendingEncryptionChoiceAction::UpgradeExistingAccount { server_url } => {
+                PendingE2eeAction::UpgradeExistingAccount { server_url }
+            }
+        };
+        app.view.encryption_mode_choice.clear();
+        if let Err(err) = open_recovery_key_modal(app, next_action) {
+            app.view.storage_status_feedback = Some((true, err));
+        }
+        return;
+    }
+
+    // Standard Encryption (ServerManaged) — no Recovery Key screen needed.
+    match action {
+        PendingEncryptionChoiceAction::Register {
+            server_url,
+            email,
+            username,
+            password,
+            display_name,
+            device_name,
+        } => {
+            app.view.encryption_mode_choice.busy = true;
+            app.view.account.auth_busy = true;
+            app.view.account.server_url = server_url.clone();
+            let _ = app.session.set_server_url_preference(&server_url);
+            let cmd = SyncWorkerCommand::Register {
+                session_generation: app.sync_worker.current_session_generation(),
+                server_url,
+                email,
+                username,
+                password: password.to_string(),
+                display_name,
+                device_name,
+                encryption: EncryptionSetupMode::ServerManaged,
+            };
+            if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
+                app.view.encryption_mode_choice.busy = false;
+                app.view.account.auth_busy = false;
+                app.view.encryption_mode_choice.error =
+                    Some("Background network worker is unavailable.".to_string());
+            } else {
+                app.view.encryption_mode_choice.clear();
+                crate::modal::close(app);
+            }
+        }
+        PendingEncryptionChoiceAction::ConvertLocalAccount {
+            server_url,
+            source_profile_id,
+            source_nickname,
+            email,
+            password,
+            device_name,
+            upload_batch,
+        } => {
+            app.view.encryption_mode_choice.busy = true;
+            app.view.account.convert_busy = true;
+            app.view.account.convert_progress_stage =
+                "Creating encrypted server account…".to_string();
+            app.view.account.convert_progress_completed = 0;
+            app.view.account.convert_progress_total = upload_batch.local_docs.len().max(1) + 2;
+            app.view.account.convert_error = None;
+            app.view.account.server_url = server_url.clone();
+            let _ = app.session.set_server_url_preference(&server_url);
+            let cmd = SyncWorkerCommand::ConvertLocalAccount {
+                session_generation: app.sync_worker.current_session_generation(),
+                server_url,
+                source_profile_id,
+                source_nickname,
+                email,
+                password: password.to_string(),
+                device_name,
+                upload_batch,
+                encryption: EncryptionSetupMode::ServerManaged,
+            };
+            if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
+                app.view.encryption_mode_choice.busy = false;
+                app.view.account.convert_busy = false;
+                app.view.encryption_mode_choice.error =
+                    Some("Background network worker is unavailable.".to_string());
+            } else {
+                app.view.encryption_mode_choice.clear();
+                crate::modal::open(app, ActiveModal::ConvertLocalAccount);
+            }
+        }
+        PendingEncryptionChoiceAction::UpgradeExistingAccount { .. } => {
+            let Some(session) = app.session.active_account_session().cloned() else {
+                app.view.encryption_mode_choice.error =
+                    Some("Sign in to a synced account first.".to_string());
+                return;
+            };
+            app.view.encryption_mode_choice.busy = true;
+            let cmd = SyncWorkerCommand::EnableManagedEncryption {
+                session_generation: app.sync_worker.current_session_generation(),
+                session,
+            };
+            if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
+                app.view.encryption_mode_choice.busy = false;
+                app.view.encryption_mode_choice.error =
+                    Some("Background network worker is unavailable.".to_string());
+            }
+        }
+    }
+}
+
+/// Renders the Recovery Key confirmation modal body (Copy + Download `.txt` + password confirm).
 pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let Some(ref rk) = app.view.e2ee_recovery.recovery_key else {
         return true;
@@ -201,10 +778,15 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         app.view.e2ee_recovery.action.as_ref(),
         Some(
             PendingE2eeAction::UpgradeExistingAccount { .. }
+                | PendingE2eeAction::UpgradeStandardToE2ee { .. }
                 | PendingE2eeAction::RotateRecoveryKey { .. }
         )
     );
-    let is_upgrade = matches!(
+    let is_standard_upgrade = matches!(
+        app.view.e2ee_recovery.action.as_ref(),
+        Some(PendingE2eeAction::UpgradeStandardToE2ee { .. })
+    );
+    let is_legacy_upgrade = matches!(
         app.view.e2ee_recovery.action.as_ref(),
         Some(PendingE2eeAction::UpgradeExistingAccount { .. })
     );
@@ -213,17 +795,38 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
     ui.spacing_mut().item_spacing.y = 10.0;
     ui.add(egui::Label::new(RichText::new(subtitle).size(12.2).color(t.text_muted)).wrap());
 
+    let mut trigger_download = false;
     card_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let icon_rect = egui::Rect::from_center_size(
-                ui.cursor().min + egui::vec2(8.0, 9.0),
-                Vec2::splat(15.0),
-            );
-            paint_icon(ui.painter(), icon_rect, Icon::Lock, t.accent);
-            ui.add_space(20.0);
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            paint_icon(ui.painter(), icon_rect, Icon::ShieldKey, t.warning_fg);
             ui.label(crate::theme::ui_label_strong("Recovery Key", 12.5, t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let dl_label = if app.view.e2ee_recovery.saved_txt_feedback {
+                    "Saved"
+                } else {
+                    "Download .txt"
+                };
+                if compact_icon_button(
+                    ui,
+                    if app.view.e2ee_recovery.saved_txt_feedback {
+                        Icon::Check
+                    } else {
+                        Icon::Download
+                    },
+                    Some(dl_label),
+                    app.view.e2ee_recovery.saved_txt_feedback,
+                    !app.view.e2ee_recovery.busy,
+                    t,
+                )
+                .on_hover_text("Save your recovery key to a plain-text (.txt) file")
+                .clicked()
+                {
+                    trigger_download = true;
+                }
+
                 let copy_label = if app.view.e2ee_recovery.copied_feedback {
                     "Copied"
                 } else {
@@ -278,53 +881,12 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         });
     });
 
+    if trigger_download {
+        trigger_download_recovery_key_txt(app, &formatted);
+    }
+
     if needs_password {
-        card_frame(t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let label = if is_upgrade {
-                "Account password"
-            } else {
-                "Current account password"
-            };
-            ui.label(crate::theme::ui_label_strong(label, 12.2, t.text));
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Protects your encrypted key bundle with Argon2id.")
-                        .size(11.3)
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let mut draft = app.view.e2ee_recovery.password_confirm.as_str().to_string();
-                let resp = ui.add_sized(
-                    [ui.available_width() - 34.0, 32.0],
-                    egui::TextEdit::singleline(&mut draft)
-                        .password(!app.view.e2ee_recovery.show_password)
-                        .hint_text("Enter account password"),
-                );
-                if resp.changed() {
-                    app.view.e2ee_recovery.password_confirm = Zeroizing::new(draft);
-                }
-                if compact_icon_button(
-                    ui,
-                    if app.view.e2ee_recovery.show_password {
-                        Icon::EyeOff
-                    } else {
-                        Icon::Eye
-                    },
-                    None,
-                    false,
-                    true,
-                    t,
-                )
-                .clicked()
-                {
-                    app.view.e2ee_recovery.show_password = !app.view.e2ee_recovery.show_password;
-                }
-            });
-        });
+        render_recovery_password_card(app, ui, is_legacy_upgrade, is_standard_upgrade, t);
     }
 
     egui::Frame::NONE
@@ -336,7 +898,7 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Store this key offline. If you forget your password and lose this key, encrypted notebooks cannot be recovered.",
+                        "Store this key offline. If you forget your password and lose this key, encrypted notebooks cannot be recovered by the server.",
                     )
                     .size(11.6)
                     .color(t.text),
@@ -344,6 +906,16 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
                 .wrap(),
             );
         });
+
+    if is_standard_upgrade {
+        ui.checkbox(
+            &mut app.view.e2ee_recovery.confirmed_no_server_recovery,
+            RichText::new(
+                "I understand server-managed recovery will be permanently removed and cannot be undone",
+            )
+            .size(12.0),
+        );
+    }
 
     ui.checkbox(
         &mut app.view.e2ee_recovery.confirmed_saved,
@@ -356,6 +928,66 @@ pub(crate) fn render_recovery_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
     false
 }
 
+fn render_recovery_password_card(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    is_legacy_upgrade: bool,
+    is_standard_upgrade: bool,
+    t: &Tokens,
+) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let (label, help) = if is_standard_upgrade {
+            (
+                "Current account password",
+                "Verifies your identity on the server and wraps your existing encryption key with Argon2id.",
+            )
+        } else if is_legacy_upgrade {
+            (
+                "Account password",
+                "Protects your encrypted key bundle with Argon2id.",
+            )
+        } else {
+            (
+                "Current account password",
+                "Protects your updated encrypted key bundle with Argon2id.",
+            )
+        };
+        ui.label(crate::theme::ui_label_strong(label, 12.2, t.text));
+        ui.add(egui::Label::new(RichText::new(help).size(11.3).color(t.text_muted)).wrap());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let mut draft = app.view.e2ee_recovery.password_confirm.as_str().to_string();
+            let resp = ui.add_sized(
+                [ui.available_width() - 34.0, 32.0],
+                egui::TextEdit::singleline(&mut draft)
+                    .password(!app.view.e2ee_recovery.show_password)
+                    .hint_text("Enter current account password"),
+            );
+            if resp.changed() {
+                app.view.e2ee_recovery.password_confirm = Zeroizing::new(draft);
+                app.view.e2ee_recovery.error = None;
+            }
+            if compact_icon_button(
+                ui,
+                if app.view.e2ee_recovery.show_password {
+                    Icon::EyeOff
+                } else {
+                    Icon::Eye
+                },
+                None,
+                false,
+                true,
+                t,
+            )
+            .clicked()
+            {
+                app.view.e2ee_recovery.show_password = !app.view.e2ee_recovery.show_password;
+            }
+        });
+    });
+}
+
 /// Renders the Recovery Key modal footer buttons.
 pub(crate) fn render_recovery_footer(
     app: &mut PaperCraftApp,
@@ -363,11 +995,18 @@ pub(crate) fn render_recovery_footer(
     t: &Tokens,
 ) -> bool {
     let busy = app.view.e2ee_recovery.busy;
-    let can_confirm = app.view.e2ee_recovery.confirmed_saved && !busy;
+    let is_standard_upgrade = matches!(
+        app.view.e2ee_recovery.action.as_ref(),
+        Some(PendingE2eeAction::UpgradeStandardToE2ee { .. })
+    );
+    let can_confirm = app.view.e2ee_recovery.confirmed_saved
+        && (!is_standard_upgrade || app.view.e2ee_recovery.confirmed_no_server_recovery)
+        && !busy;
     let primary_label = match app.view.e2ee_recovery.action.as_ref() {
         Some(PendingE2eeAction::Register { .. }) => "Create Encrypted Account",
         Some(PendingE2eeAction::ConvertLocalAccount { .. }) => "Encrypt & Convert",
         Some(PendingE2eeAction::UpgradeExistingAccount { .. }) => "Enable Encryption",
+        Some(PendingE2eeAction::UpgradeStandardToE2ee { .. }) => "Upgrade to Maximum Privacy",
         Some(PendingE2eeAction::RotateRecoveryKey { .. }) => "Save New Recovery Key",
         None => "Continue",
     };
@@ -424,8 +1063,10 @@ fn submit_recovery_confirmation(app: &mut PaperCraftApp, ctx: &egui::Context) {
                 password: password.to_string(),
                 display_name,
                 device_name,
-                dek,
-                recovery_key: rk,
+                encryption: EncryptionSetupMode::EndToEnd {
+                    dek,
+                    recovery_key: rk,
+                },
             };
             if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
                 app.view.e2ee_recovery.busy = false;
@@ -464,8 +1105,10 @@ fn submit_recovery_confirmation(app: &mut PaperCraftApp, ctx: &egui::Context) {
                 password: password.to_string(),
                 device_name,
                 upload_batch,
-                dek,
-                recovery_key: rk,
+                encryption: EncryptionSetupMode::EndToEnd {
+                    dek,
+                    recovery_key: rk,
+                },
             };
             if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
                 app.view.e2ee_recovery.busy = false;
@@ -478,89 +1121,114 @@ fn submit_recovery_confirmation(app: &mut PaperCraftApp, ctx: &egui::Context) {
             }
         }
         PendingE2eeAction::UpgradeExistingAccount { .. } => {
-            let pw = app.view.e2ee_recovery.password_confirm.clone();
-            if pw.is_empty() {
-                app.view.e2ee_recovery.error =
-                    Some("Enter your account password to continue.".to_string());
-                return;
-            }
-            let Some(session) = app.session.active_account_session().cloned() else {
-                app.view.e2ee_recovery.error =
-                    Some("Sign in to a synced account first.".to_string());
-                return;
-            };
-            let bundle = match create_key_bundle(
-                &session.user.user_id,
-                1,
-                &dek,
-                &pw,
-                &rk,
-                E2eeKdfParams::default(),
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    app.view.e2ee_recovery.error = Some(e.to_string());
-                    return;
-                }
-            };
-            app.view.e2ee_recovery.busy = true;
-            let cmd = SyncWorkerCommand::UpsertE2eeBundle {
-                session_generation: app.sync_worker.current_session_generation(),
-                session,
-                bundle,
-                dek: Some(dek),
-                is_upgrade: true,
-            };
-            if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
-                app.view.e2ee_recovery.busy = false;
-                app.view.e2ee_recovery.error =
-                    Some("Background network worker is unavailable.".to_string());
-            }
+            submit_recovery_bundle_upsert(app, ctx, dek, rk, true);
+        }
+        PendingE2eeAction::UpgradeStandardToE2ee { .. } => {
+            submit_upgrade_standard_to_e2ee(app, ctx, dek, rk);
         }
         PendingE2eeAction::RotateRecoveryKey { .. } => {
-            let pw = app.view.e2ee_recovery.password_confirm.clone();
-            if pw.is_empty() {
-                app.view.e2ee_recovery.error =
-                    Some("Enter your current password to confirm.".to_string());
-                return;
-            }
-            let Some(session) = app.session.active_account_session().cloned() else {
-                app.view.e2ee_recovery.error =
-                    Some("Sign in to a synced account first.".to_string());
-                return;
-            };
-            let epoch = app
-                .session
-                .active_e2ee_key_bundle()
-                .map_or(1, |b| b.key_epoch);
-            let bundle = match create_key_bundle(
-                &session.user.user_id,
-                epoch,
-                &dek,
-                &pw,
-                &rk,
-                E2eeKdfParams::default(),
-            ) {
-                Ok(b) => b,
-                Err(e) => {
-                    app.view.e2ee_recovery.error = Some(e.to_string());
-                    return;
-                }
-            };
-            app.view.e2ee_recovery.busy = true;
-            let cmd = SyncWorkerCommand::UpsertE2eeBundle {
-                session_generation: app.sync_worker.current_session_generation(),
-                session,
-                bundle,
-                dek: None,
-                is_upgrade: false,
-            };
-            if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
-                app.view.e2ee_recovery.busy = false;
-                app.view.e2ee_recovery.error =
-                    Some("Background network worker is unavailable.".to_string());
-            }
+            submit_recovery_bundle_upsert(app, ctx, dek, rk, false);
         }
+    }
+}
+
+fn submit_recovery_bundle_upsert(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    dek: Arc<AccountDek>,
+    rk: Arc<RecoveryKey>,
+    is_upgrade: bool,
+) {
+    let pw = app.view.e2ee_recovery.password_confirm.clone();
+    if pw.is_empty() {
+        app.view.e2ee_recovery.error = Some("Enter your account password to continue.".to_string());
+        return;
+    }
+    let Some(session) = app.session.active_account_session().cloned() else {
+        app.view.e2ee_recovery.error = Some("Sign in to a synced account first.".to_string());
+        return;
+    };
+    let epoch = if is_upgrade {
+        1
+    } else {
+        app.session
+            .active_e2ee_key_bundle()
+            .map_or(1, |b| b.key_epoch)
+    };
+    let bundle = match create_key_bundle(
+        &session.user.user_id,
+        epoch,
+        &dek,
+        &pw,
+        &rk,
+        E2eeKdfParams::default(),
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            app.view.e2ee_recovery.error = Some(e.to_string());
+            return;
+        }
+    };
+    app.view.e2ee_recovery.busy = true;
+    let cmd = SyncWorkerCommand::UpsertE2eeBundle {
+        session_generation: app.sync_worker.current_session_generation(),
+        session,
+        bundle,
+        dek: is_upgrade.then_some(dek),
+        is_upgrade,
+    };
+    if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
+        app.view.e2ee_recovery.busy = false;
+        app.view.e2ee_recovery.error =
+            Some("Background network worker is unavailable.".to_string());
+    }
+}
+
+fn submit_upgrade_standard_to_e2ee(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    dek: Arc<AccountDek>,
+    rk: Arc<RecoveryKey>,
+) {
+    let pw = app.view.e2ee_recovery.password_confirm.clone();
+    if pw.is_empty() {
+        app.view.e2ee_recovery.error =
+            Some("Enter your current account password to confirm the upgrade.".to_string());
+        return;
+    }
+    let Some(session) = app.session.active_account_session().cloned() else {
+        app.view.e2ee_recovery.error = Some("Sign in to a synced account first.".to_string());
+        return;
+    };
+    let epoch = app
+        .session
+        .active_account_key_context()
+        .map_or(1, |k| k.key_epoch);
+    let bundle = match create_key_bundle(
+        &session.user.user_id,
+        epoch,
+        &dek,
+        &pw,
+        &rk,
+        E2eeKdfParams::default(),
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            app.view.e2ee_recovery.error = Some(e.to_string());
+            return;
+        }
+    };
+    app.view.e2ee_recovery.busy = true;
+    let cmd = SyncWorkerCommand::UpgradeStandardToE2ee {
+        session_generation: app.sync_worker.current_session_generation(),
+        session,
+        current_password: pw.to_string(),
+        bundle,
+    };
+    if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
+        app.view.e2ee_recovery.busy = false;
+        app.view.e2ee_recovery.error =
+            Some("Background network worker is unavailable.".to_string());
     }
 }
 
@@ -571,9 +1239,38 @@ pub(crate) fn render_unlock_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         .active_account_session()
         .map(|s| s.user.primary_label())
         .unwrap_or_else(|| "Synced Account".to_string());
+    let is_managed = app.session.active_encryption_mode().is_server_managed();
     let has_bundle = app.session.active_e2ee_key_bundle().is_some();
 
     ui.spacing_mut().item_spacing.y = 10.0;
+
+    if is_managed {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "{acct_label} uses Standard Encryption (Server-Managed Recovery). Connect to Paper Craft Sync to unlock your encrypted notebooks on this device."
+                ))
+                .size(12.2)
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
+        if app.view.e2ee_unlock.busy {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Retrieving encryption key from Paper Craft Sync…")
+                        .size(12.0)
+                        .color(t.accent),
+                )
+                .wrap(),
+            );
+        }
+        if let Some(ref err) = app.view.e2ee_unlock.error {
+            ui.add(egui::Label::new(RichText::new(err).size(12.0).color(t.danger_fg)).wrap());
+        }
+        return false;
+    }
+
     ui.add(
         egui::Label::new(
             RichText::new(format!(
@@ -585,174 +1282,30 @@ pub(crate) fn render_unlock_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         .wrap(),
     );
 
-    if app.view.e2ee_unlock.show_rewrap_prompt {
-        card_frame(t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(crate::theme::ui_label_strong(
-                "Set new encryption password",
-                12.5,
-                t.text,
-            ));
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Re-wrap your account key with your new password.")
-                        .size(11.5)
-                        .color(t.text_muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(6.0);
-            let mut np = app
-                .view
-                .e2ee_unlock
-                .rewrap_new_password
-                .as_str()
-                .to_string();
-            if ui
-                .add_sized(
-                    [ui.available_width(), 32.0],
-                    egui::TextEdit::singleline(&mut np)
-                        .password(true)
-                        .hint_text("New password"),
-                )
-                .changed()
-            {
-                app.view.e2ee_unlock.rewrap_new_password = Zeroizing::new(np);
-            }
-            ui.add_space(4.0);
-            let mut cp = app
-                .view
-                .e2ee_unlock
-                .rewrap_confirm_password
-                .as_str()
-                .to_string();
-            if ui
-                .add_sized(
-                    [ui.available_width(), 32.0],
-                    egui::TextEdit::singleline(&mut cp)
-                        .password(true)
-                        .hint_text("Confirm new password"),
-                )
-                .changed()
-            {
-                app.view.e2ee_unlock.rewrap_confirm_password = Zeroizing::new(cp);
-            }
-        });
-    } else {
-        let opts = [
-            SwitchOption::new(
-                Some(Icon::Lock),
-                Some("Password"),
-                "Unlock using your account password",
-                true,
-            ),
-            SwitchOption::new(
-                Some(Icon::Duplicate),
-                Some("Recovery Key"),
-                "Unlock using your saved recovery key",
-                true,
-            ),
-        ];
-        let active_idx = match app.view.e2ee_unlock.mode {
-            E2eeUnlockMode::Password => 0,
-            E2eeUnlockMode::RecoveryKey => 1,
-        };
-        let (clicked_idx, _) = segmented_switch(
-            ui,
-            "e2ee_unlock_mode_switch",
-            &opts,
-            Some(active_idx),
-            crate::icons::SwitchLayout::EqualWidth,
-            t,
-        );
-        if let Some(idx) = clicked_idx {
-            app.view.e2ee_unlock.mode = if idx == 0 {
-                E2eeUnlockMode::Password
-            } else {
-                E2eeUnlockMode::RecoveryKey
-            };
-            app.view.e2ee_unlock.error = None;
-        }
-
-        card_frame(t).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            match app.view.e2ee_unlock.mode {
-                E2eeUnlockMode::Password => {
-                    ui.label(crate::theme::ui_label_strong(
-                        "Account password",
-                        12.2,
-                        t.text,
-                    ));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let mut pw = app.view.e2ee_unlock.password.as_str().to_string();
-                        let resp = ui.add_sized(
-                            [ui.available_width() - 34.0, 32.0],
-                            egui::TextEdit::singleline(&mut pw)
-                                .password(!app.view.e2ee_unlock.show_password)
-                                .hint_text("Enter account password"),
-                        );
-                        if resp.changed() {
-                            app.view.e2ee_unlock.password = Zeroizing::new(pw);
-                        }
-                        if compact_icon_button(
-                            ui,
-                            if app.view.e2ee_unlock.show_password {
-                                Icon::EyeOff
-                            } else {
-                                Icon::Eye
-                            },
-                            None,
-                            false,
-                            true,
-                            t,
-                        )
-                        .clicked()
-                        {
-                            app.view.e2ee_unlock.show_password =
-                                !app.view.e2ee_unlock.show_password;
-                        }
-                    });
-                }
-                E2eeUnlockMode::RecoveryKey => {
-                    ui.label(crate::theme::ui_label_strong("Recovery key", 12.2, t.text));
-                    ui.add_space(4.0);
-                    let mut rk = app.view.e2ee_unlock.recovery_key_input.as_str().to_string();
-                    let resp = ui.add_sized(
-                        [ui.available_width(), 44.0],
-                        egui::TextEdit::multiline(&mut rk)
-                            .desired_rows(2)
-                            .font(egui::TextStyle::Monospace)
-                            .hint_text("XXXX-XXXX-XXXX-…"),
-                    );
-                    if resp.changed() {
-                        app.view.e2ee_unlock.recovery_key_input = Zeroizing::new(rk);
-                    }
-                }
-            }
-            if !has_bundle {
-                ui.add_space(6.0);
+    if app.view.e2ee_unlock.post_password_reset_hint && !app.view.e2ee_unlock.show_rewrap_prompt {
+        egui::Frame::NONE
+            .fill(t.warning_fg.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, t.warning_fg.gamma_multiply(0.35)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Encrypted key bundle will be fetched from Paper Craft Sync.",
+                            "Your login password was reset on an End-to-End Encrypted account. Enter your saved Recovery Key to unlock your notebooks and re-wrap your key with your new password.",
                         )
-                        .size(11.3)
-                        .color(t.text_muted),
+                        .size(11.6)
+                        .color(t.text),
                     )
                     .wrap(),
                 );
-            }
-        });
+            });
+    }
 
-        ui.checkbox(
-            &mut app.view.e2ee_unlock.remember_on_device,
-            RichText::new(format!(
-                "Remember key on this device ({})",
-                app.session.key_store_backend_name()
-            ))
-            .size(12.0),
-        );
+    if app.view.e2ee_unlock.show_rewrap_prompt {
+        render_unlock_rewrap_card(app, ui, t);
+    } else {
+        render_unlock_credentials_section(app, ui, has_bundle, t);
     }
 
     if let Some(ref err) = app.view.e2ee_unlock.error {
@@ -761,9 +1314,184 @@ pub(crate) fn render_unlock_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     false
 }
 
+fn render_unlock_rewrap_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(crate::theme::ui_label_strong(
+            "Set new encryption password",
+            12.5,
+            t.text,
+        ));
+        ui.add(
+            egui::Label::new(
+                RichText::new("Re-wrap your account key with your new password.")
+                    .size(11.5)
+                    .color(t.text_muted),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        let mut np = app
+            .view
+            .e2ee_unlock
+            .rewrap_new_password
+            .as_str()
+            .to_string();
+        if ui
+            .add_sized(
+                [ui.available_width(), 32.0],
+                egui::TextEdit::singleline(&mut np)
+                    .password(true)
+                    .hint_text("New password"),
+            )
+            .changed()
+        {
+            app.view.e2ee_unlock.rewrap_new_password = Zeroizing::new(np);
+        }
+        ui.add_space(4.0);
+        let mut cp = app
+            .view
+            .e2ee_unlock
+            .rewrap_confirm_password
+            .as_str()
+            .to_string();
+        if ui
+            .add_sized(
+                [ui.available_width(), 32.0],
+                egui::TextEdit::singleline(&mut cp)
+                    .password(true)
+                    .hint_text("Confirm new password"),
+            )
+            .changed()
+        {
+            app.view.e2ee_unlock.rewrap_confirm_password = Zeroizing::new(cp);
+        }
+    });
+}
+
+fn render_unlock_credentials_section(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    has_bundle: bool,
+    t: &Tokens,
+) {
+    let opts = [
+        SwitchOption::new(
+            Some(Icon::Lock),
+            Some("Password"),
+            "Unlock using your account password",
+            true,
+        ),
+        SwitchOption::new(
+            Some(Icon::ShieldKey),
+            Some("Recovery Key"),
+            "Unlock using your saved recovery key",
+            true,
+        ),
+    ];
+    let active_idx = match app.view.e2ee_unlock.mode {
+        E2eeUnlockMode::Password => 0,
+        E2eeUnlockMode::RecoveryKey => 1,
+    };
+    let (clicked_idx, _) = segmented_switch(
+        ui,
+        "e2ee_unlock_mode_switch",
+        &opts,
+        Some(active_idx),
+        crate::icons::SwitchLayout::EqualWidth,
+        t,
+    );
+    if let Some(idx) = clicked_idx {
+        app.view.e2ee_unlock.mode = if idx == 0 {
+            E2eeUnlockMode::Password
+        } else {
+            E2eeUnlockMode::RecoveryKey
+        };
+        app.view.e2ee_unlock.error = None;
+    }
+
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        match app.view.e2ee_unlock.mode {
+            E2eeUnlockMode::Password => {
+                ui.label(crate::theme::ui_label_strong(
+                    "Account password",
+                    12.2,
+                    t.text,
+                ));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let mut pw = app.view.e2ee_unlock.password.as_str().to_string();
+                    let resp = ui.add_sized(
+                        [ui.available_width() - 34.0, 32.0],
+                        egui::TextEdit::singleline(&mut pw)
+                            .password(!app.view.e2ee_unlock.show_password)
+                            .hint_text("Enter account password"),
+                    );
+                    if resp.changed() {
+                        app.view.e2ee_unlock.password = Zeroizing::new(pw);
+                    }
+                    if compact_icon_button(
+                        ui,
+                        if app.view.e2ee_unlock.show_password {
+                            Icon::EyeOff
+                        } else {
+                            Icon::Eye
+                        },
+                        None,
+                        false,
+                        true,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        app.view.e2ee_unlock.show_password = !app.view.e2ee_unlock.show_password;
+                    }
+                });
+            }
+            E2eeUnlockMode::RecoveryKey => {
+                ui.label(crate::theme::ui_label_strong("Recovery key", 12.2, t.text));
+                ui.add_space(4.0);
+                let mut rk = app.view.e2ee_unlock.recovery_key_input.as_str().to_string();
+                let resp = ui.add_sized(
+                    [ui.available_width(), 44.0],
+                    egui::TextEdit::multiline(&mut rk)
+                        .desired_rows(2)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("XXXXXXX-XXXXXXX-…"),
+                );
+                if resp.changed() {
+                    app.view.e2ee_unlock.recovery_key_input = Zeroizing::new(rk);
+                }
+            }
+        }
+        if !has_bundle {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Encrypted key bundle will be fetched from Paper Craft Sync.")
+                        .size(11.3)
+                        .color(t.text_muted),
+                )
+                .wrap(),
+            );
+        }
+    });
+
+    ui.checkbox(
+        &mut app.view.e2ee_unlock.remember_on_device,
+        RichText::new(format!(
+            "Remember key on this device ({})",
+            app.session.key_store_backend_name()
+        ))
+        .size(12.0),
+    );
+}
+
 /// Renders the Account Unlock modal footer buttons.
 pub(crate) fn render_unlock_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let busy = app.view.e2ee_unlock.busy;
+    let is_managed = app.session.active_encryption_mode().is_server_managed();
     let mut close_now = false;
     ui.horizontal(|ui| {
         if danger_action_button(ui, "Sign Out", !busy, t).clicked() && !busy {
@@ -776,13 +1504,17 @@ pub(crate) fn render_unlock_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
             crate::modal::open(app, ActiveModal::SelectLocalAccount);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if app.view.e2ee_unlock.show_rewrap_prompt {
+            let label = if is_managed {
+                "Retry Unlock"
+            } else if app.view.e2ee_unlock.show_rewrap_prompt {
                 "Save & Unlock"
             } else {
                 "Unlock"
             };
             if primary_action_button(ui, label, !busy, t).clicked() && !busy {
-                if app.view.e2ee_unlock.show_rewrap_prompt {
+                if is_managed {
+                    request_managed_key_unlock(app, ui.ctx());
+                } else if app.view.e2ee_unlock.show_rewrap_prompt {
                     submit_rewrap_after_recovery(app, ui.ctx());
                 } else {
                     submit_unlock_attempt(app, ui.ctx());
@@ -791,6 +1523,23 @@ pub(crate) fn render_unlock_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         });
     });
     close_now
+}
+
+fn request_managed_key_unlock(app: &mut PaperCraftApp, ctx: &egui::Context) {
+    let Some(session) = app.session.active_account_session().cloned() else {
+        app.view.e2ee_unlock.error = Some("No active synced account.".to_string());
+        return;
+    };
+    app.view.e2ee_unlock.busy = true;
+    app.view.e2ee_unlock.error = None;
+    let cmd = SyncWorkerCommand::FetchE2eeBundle {
+        session_generation: app.sync_worker.current_session_generation(),
+        session,
+    };
+    if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
+        app.view.e2ee_unlock.busy = false;
+        app.view.e2ee_unlock.error = Some("Background network worker is unavailable.".to_string());
+    }
 }
 
 fn submit_unlock_attempt(app: &mut PaperCraftApp, ctx: &egui::Context) {
@@ -849,6 +1598,14 @@ pub(crate) fn try_unlock_with_bundle(
             return;
         }
     };
+    if app.view.e2ee_unlock.post_password_reset_hint
+        && app.view.e2ee_unlock.mode == E2eeUnlockMode::RecoveryKey
+    {
+        app.view.e2ee_unlock.unlocked_dek_for_rewrap = Some(dek);
+        app.view.e2ee_unlock.show_rewrap_prompt = true;
+        app.view.e2ee_unlock.busy = false;
+        return;
+    }
     let ctx_key = AccountKeyContext::new(user_id, bundle.key_epoch, dek);
     let remember = app.view.e2ee_unlock.remember_on_device;
     match app.session.unlock_active_cloud_account(ctx_key, remember) {
@@ -909,5 +1666,416 @@ fn submit_rewrap_after_recovery(app: &mut PaperCraftApp, ctx: &egui::Context) {
     if !crate::sync_worker::dispatch_command(app, Some(ctx), cmd) {
         app.view.e2ee_unlock.busy = false;
         app.view.e2ee_unlock.error = Some("Background network worker is unavailable.".to_string());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::PlatformHooks;
+    use papercraft_sync::ActiveAccountSession;
+    use papercraft_sync_protocol::{
+        DEFAULT_SERVER_URL, E2eeAccountState, SyncPullResponse, UserProfile,
+    };
+
+    fn collect_text(shapes: &[egui::epaint::ClippedShape]) -> String {
+        let mut out = String::new();
+        fn visit(shape: &egui::Shape, buf: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    buf.push_str(text.galley.text());
+                    buf.push('\n');
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, buf);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in shapes {
+            visit(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn find_text_rect(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().contains(needle) => {
+                    Some(text.visual_bounding_rect())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| visit(&c.shape, needle))
+    }
+
+    fn run_modal_frame(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        click: Option<egui::Pos2>,
+        time_s: f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut events = Vec::new();
+        if let Some(pos) = click {
+            events.push(egui::Event::PointerMoved(pos));
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 900.0),
+            )),
+            time: Some(time_s),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            crate::theme::apply_light_visuals(ui.ctx());
+            crate::modal::show(app, ui);
+        });
+        let shapes = out.shapes.clone();
+        out.drop_without_applying_deltas();
+        shapes
+    }
+
+    fn sample_register_choice() -> PendingEncryptionChoiceAction {
+        PendingEncryptionChoiceAction::Register {
+            server_url: DEFAULT_SERVER_URL.to_string(),
+            email: "choice@example.com".to_string(),
+            username: Some("choice_user".to_string()),
+            password: Zeroizing::new("strong-password-123".to_string()),
+            display_name: Some("Choice Tester".to_string()),
+            device_name: "TestPC".to_string(),
+        }
+    }
+
+    fn sample_cloud_session(
+        user_id: &str,
+        mode: AccountEncryptionMode,
+    ) -> (ActiveAccountSession, SyncPullResponse) {
+        let user = UserProfile {
+            user_id: user_id.to_string(),
+            email: Some(format!("{user_id}@example.com")),
+            username: user_id.to_string(),
+            display_name: "Mode Tester".to_string(),
+            created_at_ms: 1_000,
+            must_change_password: false,
+            e2ee_state: E2eeAccountState::Active,
+            encryption_mode: mode,
+        };
+        let acct = ActiveAccountSession {
+            server_url: DEFAULT_SERVER_URL.to_string(),
+            user: user.clone(),
+            access_token: "acc".to_string(),
+            refresh_token: "ref".to_string(),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "TestPC".to_string(),
+            last_auth_ms: 1_000,
+            server_id: Some("srv-ui-1".to_string()),
+        };
+        let pull = SyncPullResponse {
+            server_cursor: 0,
+            user,
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+            e2ee_state: E2eeAccountState::Active,
+            encryption_mode: mode,
+            e2ee_key_bundle: None,
+        };
+        (acct, pull)
+    }
+
+    #[test]
+    fn encryption_mode_choice_defaults_to_standard_enforces_confirmation_and_routes_both_modes() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+
+        open_encryption_mode_choice_modal(&mut app, sample_register_choice());
+        assert_eq!(
+            app.view.active_modal,
+            Some(ActiveModal::EncryptionModeChoice)
+        );
+        assert_eq!(
+            app.view.encryption_mode_choice.selected_mode,
+            AccountEncryptionMode::ServerManaged
+        );
+        assert!(!app.view.encryption_mode_choice.confirmed);
+
+        let _ = run_modal_frame(&ctx, &mut app, None, 0.02);
+        let shapes = run_modal_frame(&ctx, &mut app, None, 0.25);
+        let text = collect_text(&shapes);
+        assert!(text.contains("Standard Encryption"), "{text}");
+        assert!(text.contains("Recommended"), "{text}");
+        assert!(
+            text.contains("Maximum Privacy (End-to-End Encrypted)"),
+            "{text}"
+        );
+        assert!(text.contains("Continue with Standard Encryption"), "{text}");
+
+        // Clicking primary CTA before checking confirmation must NOT advance.
+        let cta_pos = find_text_rect(&shapes, "Continue with Standard Encryption")
+            .expect("standard CTA")
+            .center();
+        let _ = run_modal_frame(&ctx, &mut app, Some(cta_pos), 0.30);
+        assert_eq!(
+            app.view.active_modal,
+            Some(ActiveModal::EncryptionModeChoice)
+        );
+
+        // Confirm Standard, then switch to Maximum Privacy -> confirmation must reset!
+        app.view.encryption_mode_choice.confirmed = true;
+        let e2ee_card_pos = find_text_rect(&shapes, "Maximum Privacy (End-to-End Encrypted)")
+            .expect("e2ee card")
+            .center();
+        let _ = run_modal_frame(&ctx, &mut app, Some(e2ee_card_pos), 0.35);
+        assert_eq!(
+            app.view.encryption_mode_choice.selected_mode,
+            AccountEncryptionMode::EndToEnd
+        );
+        assert!(
+            !app.view.encryption_mode_choice.confirmed,
+            "switching encryption mode must reset explicit confirmation checkbox"
+        );
+
+        // Confirm Maximum Privacy -> transitions to Recovery Key modal.
+        app.view.encryption_mode_choice.confirmed = true;
+        let shapes_e2ee = run_modal_frame(&ctx, &mut app, None, 0.40);
+        let e2ee_cta = find_text_rect(&shapes_e2ee, "Continue to Recovery Key")
+            .expect("e2ee CTA")
+            .center();
+        let _ = run_modal_frame(&ctx, &mut app, Some(e2ee_cta), 0.45);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::E2eeRecoveryKey));
+        assert!(app.view.e2ee_recovery.recovery_key.is_some());
+
+        // Re-open mode choice, confirm Standard -> dispatches Register(ServerManaged) directly with NO Recovery Key screen!
+        let dispatched_standard = Rc::new(RefCell::new(false));
+        let flag = Rc::clone(&dispatched_standard);
+        app.hooks.web_sync_dispatch = Some(Box::new(move |cmd, _, _| {
+            if matches!(
+                cmd,
+                SyncWorkerCommand::Register {
+                    encryption: EncryptionSetupMode::ServerManaged,
+                    ..
+                }
+            ) {
+                *flag.borrow_mut() = true;
+            }
+        }));
+        open_encryption_mode_choice_modal(&mut app, sample_register_choice());
+        app.view.encryption_mode_choice.confirmed = true;
+        let shapes_std = run_modal_frame(&ctx, &mut app, None, 0.55);
+        let std_cta = find_text_rect(&shapes_std, "Continue with Standard Encryption")
+            .expect("standard CTA")
+            .center();
+        let _ = run_modal_frame(&ctx, &mut app, Some(std_cta), 0.60);
+        assert!(
+            *dispatched_standard.borrow(),
+            "Standard Encryption must dispatch Register(ServerManaged) directly"
+        );
+        assert_ne!(
+            app.view.active_modal,
+            Some(ActiveModal::E2eeRecoveryKey),
+            "Standard Encryption must never open Recovery Key modal"
+        );
+    }
+
+    #[test]
+    fn recovery_key_modal_downloads_txt_and_requires_password_and_confirm_on_standard_upgrade() {
+        type CapturedSave = (FileDialogKind, String, Vec<u8>);
+        let ctx = egui::Context::default();
+        let captured: Rc<RefCell<Vec<CapturedSave>>> = Rc::new(RefCell::new(Vec::new()));
+        let cap_clone = Rc::clone(&captured);
+        let hooks = PlatformHooks {
+            save_bytes_dialog: Some(Box::new(move |kind, name, bytes| {
+                cap_clone.borrow_mut().push((kind, name.to_string(), bytes));
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        let (acct, pull) = sample_cloud_session("u-std-up", AccountEncryptionMode::ServerManaged);
+        let dek = Arc::new(AccountDek::generate().unwrap());
+        let kctx = AccountKeyContext::new(&acct.user.user_id, 1, dek);
+        app.session.enter_online_server_session(acct, pull);
+        app.session
+            .unlock_active_cloud_account(kctx, false)
+            .unwrap();
+
+        open_recovery_key_modal(
+            &mut app,
+            PendingE2eeAction::UpgradeStandardToE2ee {
+                server_url: DEFAULT_SERVER_URL.to_string(),
+            },
+        )
+        .expect("open standard->e2ee upgrade modal");
+        let expected_key = app
+            .view
+            .e2ee_recovery
+            .recovery_key
+            .as_ref()
+            .unwrap()
+            .to_formatted_string();
+
+        let _ = run_modal_frame(&ctx, &mut app, None, 0.02);
+        let shapes = run_modal_frame(&ctx, &mut app, None, 0.25);
+        let text = collect_text(&shapes);
+        assert!(text.contains("Download .txt"), "{text}");
+        assert!(text.contains("Copy"), "{text}");
+        assert!(text.contains("Current account password"), "{text}");
+        assert!(
+            text.contains("server-managed recovery will be permanently removed"),
+            "{text}"
+        );
+
+        let dl_pos = find_text_rect(&shapes, "Download .txt")
+            .expect("Download .txt button")
+            .center();
+        let _ = run_modal_frame(&ctx, &mut app, Some(dl_pos), 0.30);
+        assert!(app.view.e2ee_recovery.saved_txt_feedback);
+        let saved = captured.borrow();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, FileDialogKind::Text);
+        assert!(saved[0].1.starts_with("papercraft-recovery-key-"));
+        assert!(saved[0].1.ends_with(".txt"));
+        let txt_body = String::from_utf8(saved[0].2.clone()).unwrap();
+        assert!(txt_body.contains(&expected_key), "{txt_body}");
+    }
+
+    #[test]
+    fn system_card_and_account_surfaces_show_honest_labels_and_persistent_e2ee_indicator() {
+        let ctx = egui::Context::default();
+
+        // 1. Standard Encryption: honest wording, NEVER claims Zero-Knowledge / End-to-End Encrypted.
+        let mut app_std = PaperCraftApp::default();
+        let (std_acct, std_pull) =
+            sample_cloud_session("u-std-ui", AccountEncryptionMode::ServerManaged);
+        let std_dek = Arc::new(AccountDek::generate().unwrap());
+        let std_ctx = AccountKeyContext::new(&std_acct.user.user_id, 1, std_dek);
+        app_std
+            .session
+            .enter_online_server_session(std_acct, std_pull);
+        app_std
+            .session
+            .unlock_active_cloud_account(std_ctx, false)
+            .unwrap();
+
+        let render_tall_system = |app: &mut PaperCraftApp| -> String {
+            app.view.screen = crate::AppScreen::Editor;
+            app.view.inspector_open = true;
+            app.view.settings_tab = crate::SettingsTab::System;
+            let mut text = String::new();
+            for step in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 1400.0),
+                    )),
+                    time: Some(step as f64 * 0.1),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = crate::inspector::show_inner(app, ui);
+                });
+                text = collect_text(&out.shapes);
+                out.drop_without_applying_deltas();
+            }
+            text
+        };
+
+        let std_text = render_tall_system(&mut app_std);
+        assert!(std_text.contains("Standard Encryption"), "{std_text}");
+        assert!(
+            std_text.contains("Encrypted Storage & Sync (Server-Managed Recovery)"),
+            "{std_text}"
+        );
+        assert!(
+            std_text.contains("Upgrade to Maximum Privacy (E2EE)"),
+            "{std_text}"
+        );
+        assert!(
+            !std_text.contains("End-to-End Encrypted (Zero-Knowledge)"),
+            "Standard Encryption must never claim Zero-Knowledge: {std_text}"
+        );
+
+        // 2. Maximum Privacy (E2EE): shows honest Zero-Knowledge label, Rotate Recovery Key,
+        //    and persistent non-recoverable indicator on Profile Drawer + System card.
+        let mut app_e2ee = PaperCraftApp::default();
+        let (e2ee_acct, e2ee_pull) =
+            sample_cloud_session("u-e2ee-ui", AccountEncryptionMode::EndToEnd);
+        let e2ee_dek = Arc::new(AccountDek::generate().unwrap());
+        let e2ee_ctx = AccountKeyContext::new(&e2ee_acct.user.user_id, 1, e2ee_dek);
+        app_e2ee
+            .session
+            .enter_online_server_session(e2ee_acct, e2ee_pull);
+        app_e2ee
+            .session
+            .unlock_active_cloud_account(e2ee_ctx, false)
+            .unwrap();
+
+        let e2ee_text = render_tall_system(&mut app_e2ee);
+        assert!(e2ee_text.contains("Maximum Privacy (E2EE)"), "{e2ee_text}");
+        assert!(
+            e2ee_text.contains("End-to-End Encrypted (Zero-Knowledge)"),
+            "{e2ee_text}"
+        );
+        assert!(e2ee_text.contains("Rotate Recovery Key"), "{e2ee_text}");
+
+        // Verify Profile Drawer shows Privacy: End-to-End (E2EE) alongside active account,
+        // and Standard Encryption shows Standard (Server Recovery) without claiming E2EE.
+        let render_profile_drawer = |app: &mut PaperCraftApp| -> String {
+            crate::open_profile_drawer(app);
+            let mut text = String::new();
+            let tokens = crate::theme::Tokens::light();
+            for step in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(420.0, 960.0),
+                    )),
+                    time: Some(0.5 + step as f64 * 0.1),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        crate::profile_drawer::show_drawer_contents(app, ui, &tokens);
+                    });
+                });
+                text = collect_text(&out.shapes);
+                out.drop_without_applying_deltas();
+            }
+            text
+        };
+
+        let e2ee_drawer = render_profile_drawer(&mut app_e2ee);
+        assert!(e2ee_drawer.contains("End-to-End (E2EE)"), "{e2ee_drawer}");
+
+        let std_drawer = render_profile_drawer(&mut app_std);
+        assert!(std_drawer.contains("Standard Encryption"), "{std_drawer}");
+        assert!(
+            !std_drawer.contains("End-to-End (E2EE)"),
+            "Standard account drawer must not claim E2EE: {std_drawer}"
+        );
     }
 }

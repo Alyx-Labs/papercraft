@@ -6,7 +6,7 @@ use papercraft_sync_protocol::{
     E2eeBundleResponse, FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse,
     LocalDiscoveryReport, LocalDiscoverySummary, PROTOCOL_VERSION, PruneToLocalRequest,
     PruneToLocalResponse, ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse,
-    SyncWaitResponse, UpsertE2eeBundleRequest,
+    SyncWaitResponse, UpgradeToEndToEndRequest, UpsertE2eeBundleRequest,
 };
 use serde::Deserialize;
 
@@ -207,6 +207,35 @@ pub async fn upsert_e2ee_bundle(
         .await
         .map_err(|e| ApiError::internal(format!("e2ee bundle update failed: {e}")))?
         .map_err(ApiError::from)?;
+    Ok(Json(resp))
+}
+
+pub async fn enable_managed_encryption(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+) -> Result<Json<E2eeBundleResponse>, ApiError> {
+    let db = state.db.clone();
+    let user_id = user.profile.user_id;
+    let resp = tokio::task::spawn_blocking(move || db.enable_managed_encryption(&user_id))
+        .await
+        .map_err(|e| ApiError::internal(format!("managed encryption enable failed: {e}")))?
+        .map_err(ApiError::from)?;
+    Ok(Json(resp))
+}
+
+pub async fn upgrade_to_e2ee(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Json(req): Json<UpgradeToEndToEndRequest>,
+) -> Result<Json<E2eeBundleResponse>, ApiError> {
+    let db = state.db.clone();
+    let user_id = user.profile.user_id;
+    let resp = tokio::task::spawn_blocking(move || {
+        db.upgrade_managed_to_e2ee(&user_id, &req.current_password, req.bundle)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("e2ee upgrade failed: {e}")))?
+    .map_err(ApiError::from)?;
     Ok(Json(resp))
 }
 

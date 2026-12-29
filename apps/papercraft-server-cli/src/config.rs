@@ -1,3 +1,4 @@
+use std::fmt;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -5,6 +6,7 @@ use std::path::{Path, PathBuf};
 use papercraft_sync_protocol::{PROTOCOL_VERSION, now_unix_ms};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
 pub const DEFAULT_DATA_DIR: &str = "papercraft-server-data";
@@ -13,7 +15,7 @@ pub const DEFAULT_REFRESH_TTL_DAYS: u64 = 30;
 pub const DEFAULT_MAX_NOTEBOOK_MB: usize = 128;
 const SERVER_META_FILE: &str = "server_meta.json";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ServerConfig {
     pub data_dir: PathBuf,
     pub bind_addr: SocketAddr,
@@ -23,6 +25,28 @@ pub struct ServerConfig {
     pub max_notebook_bytes: usize,
     pub max_request_bytes: usize,
     pub extra_library_roots: Vec<PathBuf>,
+    pub master_key_hex: Option<Zeroizing<String>>,
+    pub master_key_file: Option<PathBuf>,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("data_dir", &self.data_dir)
+            .field("bind_addr", &self.bind_addr)
+            .field("registration_open", &self.registration_open)
+            .field("access_token_ttl_ms", &self.access_token_ttl_ms)
+            .field("refresh_token_ttl_ms", &self.refresh_token_ttl_ms)
+            .field("max_notebook_bytes", &self.max_notebook_bytes)
+            .field("max_request_bytes", &self.max_request_bytes)
+            .field("extra_library_roots", &self.extra_library_roots)
+            .field(
+                "master_key_hex",
+                &self.master_key_hex.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("master_key_file", &self.master_key_file)
+            .finish()
+    }
 }
 
 impl ServerConfig {
@@ -50,6 +74,8 @@ impl ServerConfig {
             max_notebook_bytes,
             max_request_bytes,
             extra_library_roots: Vec::new(),
+            master_key_hex: None,
+            master_key_file: None,
         }
     }
 

@@ -577,14 +577,19 @@ fn render_password_reset_card(
                 });
             });
 
+            let guidance = if outcome.encryption_mode.is_end_to_end() {
+                "End-to-End Encrypted (Zero-Knowledge) account: resetting the login password does NOT decrypt notebooks. After signing in with this code, the user must enter their saved Recovery Key to unlock their notebooks."
+            } else {
+                "Share this one-time code with the user. On their next sign-in, PaperCraft will prompt them to enter this recovery code and choose a new password."
+            };
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Share this one-time code with the user. On their next sign-in, PaperCraft will prompt them to enter this recovery code and choose a new password.",
-                    )
-                    .size(11.5)
-                    .color(t.text_muted),
-                )
+                egui::Label::new(egui::RichText::new(guidance).size(11.5).color(
+                    if outcome.encryption_mode.is_end_to_end() {
+                        t.warning_fg
+                    } else {
+                        t.text_muted
+                    },
+                ))
                 .wrap(),
             );
 

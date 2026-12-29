@@ -99,6 +99,11 @@ fn sample_cloud_auth(
             created_at_ms: 1_000,
             must_change_password: false,
             e2ee_state,
+            encryption_mode: if e2ee_state == E2eeAccountState::LegacyPlaintext {
+                papercraft_sync_protocol::AccountEncryptionMode::Unencrypted
+            } else {
+                papercraft_sync_protocol::AccountEncryptionMode::EndToEnd
+            },
         },
         access_token: "acc-tok-secret-never-in-folder".to_string(),
         refresh_token: "ref-tok-secret-never-in-folder".to_string(),
@@ -114,6 +119,7 @@ fn empty_pull(user: UserProfile) -> SyncPullResponse {
     SyncPullResponse {
         server_cursor: 0,
         e2ee_state: user.e2ee_state,
+        encryption_mode: user.effective_encryption_mode(),
         e2ee_key_bundle: None,
         user,
         notebooks: Vec::new(),
@@ -458,4 +464,88 @@ fn password_rewrap_and_mock_saf_encrypt_without_reencrypting_notebooks() {
         .unwrap();
     assert!(is_pce1_envelope(raw));
     assert!(!contains_bytes(raw, b"pen_sizes"));
+}
+
+#[test]
+fn uniform_pcraftpkg_works_identically_across_local_standard_and_e2ee() {
+    let root_local = temp_dir("pkg_local");
+    let root_std = temp_dir("pkg_std");
+    let root_e2ee = temp_dir("pkg_e2ee");
+
+    // 1. LocalProfile creates an unencrypted notebook and exports standard unencrypted .pcraftpkg.
+    let mut local_sess = Session::open_desktop_library(root_local.0.clone());
+    local_sess
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "Alex" }),
+        )
+        .unwrap();
+    let secret_title = "UniformBackupNotebook77";
+    let secret_body = "UniformBackupBodyContent55";
+    local_sess
+        .execute("notebook.create", &json!({ "title": secret_title }))
+        .unwrap();
+    local_sess
+        .execute(
+            "text.insert",
+            &json!({ "text": secret_body, "x": 20.0, "y": 30.0 }),
+        )
+        .unwrap();
+    let pkg_from_local = local_sess
+        .prepare_package_export_payload()
+        .encode_with_progress(|_, _, _| {})
+        .unwrap();
+    assert!(load_package_bytes(&pkg_from_local).is_ok());
+
+    // 2. Import into a ServerManaged (Standard Encryption) account -> auto-encrypted on disk,
+    //    and re-export produces a standard unencrypted .pcraftpkg with zero password prompts.
+    let mut std_auth = sample_cloud_auth("u-std-pkg", "std@example.com", E2eeAccountState::Active);
+    std_auth.user.encryption_mode = papercraft_sync_protocol::AccountEncryptionMode::ServerManaged;
+    let dek_std = Arc::new(AccountDek::generate().unwrap());
+    let ctx_std = AccountKeyContext::new(&std_auth.user.user_id, 1, Arc::clone(&dek_std));
+    let mut std_sess = Session::open_desktop_library(root_std.0.clone());
+    std_sess.enter_online_server_session(std_auth.clone(), empty_pull(std_auth.user.clone()));
+    std_sess
+        .unlock_active_cloud_account(ctx_std, false)
+        .unwrap();
+    assert_eq!(
+        std_sess.active_encryption_mode(),
+        papercraft_sync_protocol::AccountEncryptionMode::ServerManaged
+    );
+    std_sess.import_package_bytes(&pkg_from_local).unwrap();
+    std_sess.save_library().unwrap();
+    let std_dir = std_sess.active_storage_fs_path().unwrap();
+    assert_dir_has_zero_plaintext(&std_dir, &[secret_title.as_bytes(), secret_body.as_bytes()]);
+    let pkg_from_std = std_sess
+        .prepare_package_export_payload()
+        .encode_with_progress(|_, _, _| {})
+        .unwrap();
+    let parsed_std_pkg = load_package_bytes(&pkg_from_std).unwrap();
+    assert!(
+        parsed_std_pkg
+            .notebooks
+            .iter()
+            .any(|n| n.title == secret_title)
+    );
+
+    // 3. Import that same unencrypted .pcraftpkg into an EndToEnd account -> auto-encrypted on disk!
+    let e2ee_auth = sample_cloud_auth("u-e2ee-pkg", "e2ee@example.com", E2eeAccountState::Active);
+    let dek_e2ee = Arc::new(AccountDek::generate().unwrap());
+    let ctx_e2ee = AccountKeyContext::new(&e2ee_auth.user.user_id, 1, Arc::clone(&dek_e2ee));
+    let mut e2ee_sess = Session::open_desktop_library(root_e2ee.0.clone());
+    e2ee_sess.enter_online_server_session(e2ee_auth.clone(), empty_pull(e2ee_auth.user.clone()));
+    e2ee_sess
+        .unlock_active_cloud_account(ctx_e2ee, false)
+        .unwrap();
+    assert_eq!(
+        e2ee_sess.active_encryption_mode(),
+        papercraft_sync_protocol::AccountEncryptionMode::EndToEnd
+    );
+    e2ee_sess.import_package_bytes(&pkg_from_std).unwrap();
+    e2ee_sess.save_library().unwrap();
+    let e2ee_dir = e2ee_sess.active_storage_fs_path().unwrap();
+    assert_dir_has_zero_plaintext(
+        &e2ee_dir,
+        &[secret_title.as_bytes(), secret_body.as_bytes()],
+    );
 }

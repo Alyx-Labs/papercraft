@@ -3,23 +3,25 @@ use std::sync::mpsc;
 
 use papercraft_engine::web_storage::cloud_workspace_key;
 use papercraft_sync::{
-    AccountKeyContext, ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleDriver,
-    SyncCycleOutcome, SyncError, create_key_bundle, decrypt_pull_response, decrypt_push_response,
-    encrypt_push_request, rewrap_bundle_with_new_password,
+    AccountKeyContext, ActiveAccountSession, AuthSessionOutcome, DocumentMergeBase, SyncBatch,
+    SyncCycleDriver, SyncCycleOutcome, SyncError, create_key_bundle, decode_dek_b64,
+    decrypt_pull_response, decrypt_push_response, encrypt_push_request,
+    rewrap_bundle_with_new_password, unwrap_dek_with_password,
 };
 use papercraft_sync_protocol::{
-    ApiErrorBody, AuthResponse, ChangeEmailRequest, E2eeBundleResponse, E2eeKdfParams,
-    E2eeKeyBundle, ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED,
-    FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse, LocalDiscoverySummary, LogoutRequest,
-    RefreshRequest, ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse,
-    SyncPushRequest, SyncPushResponse, SyncWaitResponse, UpsertE2eeBundleRequest, UserProfile,
-    normalize_server_url, now_unix_ms, sanitize_server_id,
+    AccountEncryptionMode, ApiErrorBody, AuthResponse, ChangeEmailRequest, E2eeBundleResponse,
+    E2eeKdfParams, E2eeKeyBundle, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
+    ERR_CODE_PASSWORD_RESET_REQUIRED, FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse,
+    LocalDiscoverySummary, LogoutRequest, RefreshRequest, RegisterRequest,
+    ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
+    SyncPushResponse, SyncWaitResponse, UpgradeToEndToEndRequest, UpsertE2eeBundleRequest,
+    UserProfile, normalize_server_url, now_unix_ms, sanitize_server_id,
 };
 use papercraft_ui_egui::sync_worker::{
-    LocalNetworkPermissionKind, LocalNetworkTarget, SyncWorkerCommand, SyncWorkerEvent,
-    browser_permission_error_message, build_change_email_request, build_change_password_request,
-    build_complete_password_reset_request, build_login_request, build_register_request,
-    build_update_profile_request, classify_local_network_target,
+    EncryptionSetupMode, LocalNetworkPermissionKind, LocalNetworkTarget, SyncWorkerCommand,
+    SyncWorkerEvent, browser_permission_error_message, build_change_email_request,
+    build_change_password_request, build_complete_password_reset_request, build_login_request,
+    build_register_request, build_update_profile_request, classify_local_network_target,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -234,24 +236,11 @@ async fn execute_async_command(
             )
             .await,
         ),
-        SyncWorkerCommand::FetchE2eeBundle {
-            session_generation,
-            session,
-        } => Some(exec_web_fetch_e2ee_bundle(session_generation, session).await),
-        SyncWorkerCommand::UpsertE2eeBundle {
-            session_generation,
-            session,
-            bundle,
-            dek,
-            is_upgrade,
-        } => Some(
-            exec_web_upsert_e2ee_bundle(session_generation, session, bundle, dek, is_upgrade).await,
-        ),
-        SyncWorkerCommand::FinalizeE2eeUpgrade {
-            session_generation,
-            session,
-            key_epoch,
-        } => Some(exec_web_finalize_e2ee_upgrade(session_generation, session, key_epoch).await),
+        cmd @ (SyncWorkerCommand::FetchE2eeBundle { .. }
+        | SyncWorkerCommand::UpsertE2eeBundle { .. }
+        | SyncWorkerCommand::EnableManagedEncryption { .. }
+        | SyncWorkerCommand::UpgradeStandardToE2ee { .. }
+        | SyncWorkerCommand::FinalizeE2eeUpgrade { .. }) => execute_e2ee_async_command(cmd).await,
         SyncWorkerCommand::WatchChanges {
             session_generation,
             session,
@@ -276,6 +265,48 @@ async fn execute_async_command(
     }
 }
 
+async fn execute_e2ee_async_command(cmd: SyncWorkerCommand) -> Option<SyncWorkerEvent> {
+    match cmd {
+        SyncWorkerCommand::FetchE2eeBundle {
+            session_generation,
+            session,
+        } => Some(exec_web_fetch_e2ee_bundle(session_generation, session).await),
+        SyncWorkerCommand::UpsertE2eeBundle {
+            session_generation,
+            session,
+            bundle,
+            dek,
+            is_upgrade,
+        } => Some(
+            exec_web_upsert_e2ee_bundle(session_generation, session, bundle, dek, is_upgrade).await,
+        ),
+        SyncWorkerCommand::EnableManagedEncryption {
+            session_generation,
+            session,
+        } => Some(exec_web_enable_managed_encryption(session_generation, session).await),
+        SyncWorkerCommand::UpgradeStandardToE2ee {
+            session_generation,
+            session,
+            current_password,
+            bundle,
+        } => Some(
+            exec_web_upgrade_standard_to_e2ee(
+                session_generation,
+                session,
+                current_password,
+                bundle,
+            )
+            .await,
+        ),
+        SyncWorkerCommand::FinalizeE2eeUpgrade {
+            session_generation,
+            session,
+            key_epoch,
+        } => Some(exec_web_finalize_e2ee_upgrade(session_generation, session, key_epoch).await),
+        _ => None,
+    }
+}
+
 async fn exec_web_logout(session: ActiveAccountSession) {
     let ks_id = papercraft_sync::account_keystore_id(
         session.server_id.as_deref().unwrap_or(&session.server_url),
@@ -297,15 +328,119 @@ async fn exec_web_fetch_e2ee_bundle(
     let url = format!("{}/api/v1/e2ee/bundle", session.server_url);
     match fetch_json::<(), E2eeBundleResponse>(&url, "GET", Some(&session.access_token), None).await
     {
-        Ok(resp) => SyncWorkerEvent::E2eeBundleFetched {
-            session_generation,
-            user_id: session.user.user_id,
-            e2ee_state: resp.e2ee_state,
-            bundle: resp.bundle,
-        },
+        Ok(mut resp) => {
+            let managed_dek = match resp.managed_dek_b64.take().map(zeroize::Zeroizing::new) {
+                Some(b64) => match decode_dek_b64(b64.as_str()) {
+                    Ok(dek) => {
+                        let ks_id = papercraft_sync::account_keystore_id(
+                            session.server_id.as_deref().unwrap_or(&session.server_url),
+                            &session.user.user_id,
+                        );
+                        let _ = web_keystore::store_wrapped_dek(&ks_id, &dek).await;
+                        Some(std::sync::Arc::new(dek))
+                    }
+                    Err(err) => {
+                        return SyncWorkerEvent::E2eeBundleErr {
+                            session_generation,
+                            is_upgrade: false,
+                            message: format!("Invalid server encryption key: {err}"),
+                        };
+                    }
+                },
+                None => None,
+            };
+            SyncWorkerEvent::E2eeBundleFetched {
+                session_generation,
+                user_id: session.user.user_id,
+                e2ee_state: resp.e2ee_state,
+                encryption_mode: resp.encryption_mode,
+                bundle: resp.bundle,
+                managed_dek,
+            }
+        }
         Err(err) => SyncWorkerEvent::E2eeBundleErr {
             session_generation,
             is_upgrade: false,
+            message: friendly_web_error_for_url(&session.server_url, &err).await,
+        },
+    }
+}
+
+async fn exec_web_enable_managed_encryption(
+    session_generation: u64,
+    session: ActiveAccountSession,
+) -> SyncWorkerEvent {
+    let url = format!("{}/api/v1/e2ee/enable-managed", session.server_url);
+    let empty = serde_json::json!({});
+    match fetch_json::<serde_json::Value, E2eeBundleResponse>(
+        &url,
+        "POST",
+        Some(&session.access_token),
+        Some(&empty),
+    )
+    .await
+    {
+        Ok(mut resp) => match resp.managed_dek_b64.take().map(zeroize::Zeroizing::new) {
+            Some(b64) => match decode_dek_b64(b64.as_str()) {
+                Ok(dek) => {
+                    let ks_id = papercraft_sync::account_keystore_id(
+                        session.server_id.as_deref().unwrap_or(&session.server_url),
+                        &session.user.user_id,
+                    );
+                    let _ = web_keystore::store_wrapped_dek(&ks_id, &dek).await;
+                    SyncWorkerEvent::ManagedEncryptionEnabled {
+                        session_generation,
+                        e2ee_state: resp.e2ee_state,
+                        dek: std::sync::Arc::new(dek),
+                    }
+                }
+                Err(err) => SyncWorkerEvent::E2eeBundleErr {
+                    session_generation,
+                    is_upgrade: true,
+                    message: format!("Invalid server encryption key: {err}"),
+                },
+            },
+            None => SyncWorkerEvent::E2eeBundleErr {
+                session_generation,
+                is_upgrade: true,
+                message: "Server did not return a managed encryption key.".to_string(),
+            },
+        },
+        Err(err) => SyncWorkerEvent::E2eeBundleErr {
+            session_generation,
+            is_upgrade: true,
+            message: friendly_web_error_for_url(&session.server_url, &err).await,
+        },
+    }
+}
+
+async fn exec_web_upgrade_standard_to_e2ee(
+    session_generation: u64,
+    session: ActiveAccountSession,
+    current_password: String,
+    bundle: E2eeKeyBundle,
+) -> SyncWorkerEvent {
+    let url = format!("{}/api/v1/e2ee/upgrade-to-e2ee", session.server_url);
+    let req = UpgradeToEndToEndRequest {
+        current_password,
+        bundle: bundle.clone(),
+    };
+    match fetch_json::<UpgradeToEndToEndRequest, E2eeBundleResponse>(
+        &url,
+        "POST",
+        Some(&session.access_token),
+        Some(&req),
+    )
+    .await
+    {
+        Ok(resp) => SyncWorkerEvent::StandardUpgradedToE2ee {
+            session_generation,
+            bundle,
+            e2ee_state: resp.e2ee_state,
+        },
+        Err(err) => SyncWorkerEvent::E2eeBundleErr {
+            session_generation,
+            is_upgrade: true,
             message: friendly_web_error_for_url(&session.server_url, &err).await,
         },
     }
@@ -384,6 +519,161 @@ async fn exec_web_finalize_e2ee_upgrade(
     }
 }
 
+async fn web_register_with_encryption_setup(
+    server_url: &str,
+    mut req: RegisterRequest,
+    device_name: &str,
+    encryption: EncryptionSetupMode,
+) -> Result<
+    (
+        ActiveAccountSession,
+        AccountKeyContext,
+        Option<E2eeKeyBundle>,
+    ),
+    (SyncError, bool),
+> {
+    let pw_for_bundle = req.password.clone();
+    match encryption {
+        EncryptionSetupMode::ServerManaged => {
+            req.encryption_mode = Some(AccountEncryptionMode::ServerManaged);
+            let outcome =
+                web_auth_with_keys("/api/v1/auth/register", server_url, &req, device_name)
+                    .await
+                    .map_err(|e| (e, true))?;
+            let Some(dek) = outcome.managed_dek else {
+                return Err((
+                    SyncError::InvalidResponse(
+                        "Server did not return a managed encryption key for Standard Encryption."
+                            .to_string(),
+                    ),
+                    false,
+                ));
+            };
+            let ks_id = papercraft_sync::account_keystore_id(
+                outcome
+                    .session
+                    .server_id
+                    .as_deref()
+                    .unwrap_or(&outcome.session.server_url),
+                &outcome.session.user.user_id,
+            );
+            let _ = web_keystore::store_wrapped_dek(&ks_id, &dek).await;
+            let key_ctx =
+                AccountKeyContext::new(&outcome.session.user.user_id, 1, std::sync::Arc::new(dek));
+            Ok((outcome.session, key_ctx, None))
+        }
+        EncryptionSetupMode::EndToEnd { dek, recovery_key } => {
+            req.encryption_mode = Some(AccountEncryptionMode::EndToEnd);
+            let outcome =
+                web_auth_with_keys("/api/v1/auth/register", server_url, &req, device_name)
+                    .await
+                    .map_err(|e| (e, true))?;
+            let mut auth = outcome.session;
+            let bundle = create_key_bundle(
+                &auth.user.user_id,
+                1,
+                &dek,
+                &pw_for_bundle,
+                &recovery_key,
+                E2eeKdfParams::default(),
+            )
+            .map_err(|e| (SyncError::Crypto(e.to_string()), false))?;
+            let upsert_req = UpsertE2eeBundleRequest {
+                bundle: bundle.clone(),
+            };
+            let b_url = format!("{}/api/v1/e2ee/bundle", auth.server_url);
+            let b_resp = fetch_json::<UpsertE2eeBundleRequest, E2eeBundleResponse>(
+                &b_url,
+                "POST",
+                Some(&auth.access_token),
+                Some(&upsert_req),
+            )
+            .await
+            .map_err(|e| (e, false))?;
+            auth.user.e2ee_state = b_resp.e2ee_state;
+            auth.user.encryption_mode = AccountEncryptionMode::EndToEnd;
+            let ks_id = papercraft_sync::account_keystore_id(
+                auth.server_id.as_deref().unwrap_or(&auth.server_url),
+                &auth.user.user_id,
+            );
+            let _ = web_keystore::store_wrapped_dek(&ks_id, &dek).await;
+            let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
+            Ok((auth, key_ctx, Some(bundle)))
+        }
+    }
+}
+
+async fn web_pull_auth_outcome(
+    session_generation: u64,
+    outcome: AuthSessionOutcome,
+    submitted_password: Option<&str>,
+    post_password_reset: bool,
+) -> SyncWorkerEvent {
+    let mut auth = outcome.session;
+    let key_bundle = outcome.e2ee_key_bundle;
+    let unlocked_key_ctx = if let Some(dek) = outcome.managed_dek {
+        let ks_id = papercraft_sync::account_keystore_id(
+            auth.server_id.as_deref().unwrap_or(&auth.server_url),
+            &auth.user.user_id,
+        );
+        let _ = web_keystore::store_wrapped_dek(&ks_id, &dek).await;
+        Some(AccountKeyContext::new(
+            &auth.user.user_id,
+            1,
+            std::sync::Arc::new(dek),
+        ))
+    } else if let (Some(bundle), Some(pw)) = (key_bundle.as_ref(), submitted_password) {
+        if let Ok(dek) = unwrap_dek_with_password(&auth.user.user_id, bundle, pw) {
+            let ks_id = papercraft_sync::account_keystore_id(
+                auth.server_id.as_deref().unwrap_or(&auth.server_url),
+                &auth.user.user_id,
+            );
+            let _ = web_keystore::store_wrapped_dek(&ks_id, &dek).await;
+            Some(AccountKeyContext::new(
+                &auth.user.user_id,
+                bundle.key_epoch,
+                std::sync::Arc::new(dek),
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    match pull_with_refresh(&mut auth, 0).await {
+        Ok((pull_resp, _)) => {
+            let final_pull = if let Some(ref kctx) = unlocked_key_ctx {
+                match decrypt_pull_response(kctx, pull_resp) {
+                    Ok(dec) => dec,
+                    Err(err) => {
+                        return SyncWorkerEvent::AuthErr {
+                            session_generation,
+                            offline: false,
+                            message: format!("Could not decrypt account notebooks: {err}"),
+                        };
+                    }
+                }
+            } else {
+                pull_resp
+            };
+            SyncWorkerEvent::AuthOk {
+                session_generation,
+                auth,
+                initial_pull: Box::new(final_pull),
+                unlocked_key_ctx,
+                key_bundle,
+                post_password_reset,
+            }
+        }
+        Err(err) => SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_web_error_for_url(&auth.server_url, &err).await,
+        },
+    }
+}
+
 async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWorkerEvent {
     let SyncWorkerCommand::Register {
         session_generation,
@@ -393,8 +683,7 @@ async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWor
         password,
         display_name,
         device_name,
-        dek,
-        recovery_key,
+        encryption,
     } = cmd
     else {
         return SyncWorkerEvent::AuthErr {
@@ -403,7 +692,6 @@ async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWor
             message: "Invalid registration command.".to_string(),
         };
     };
-    let pw_for_bundle = password.clone();
     let req = match build_register_request(
         &email,
         username.as_deref(),
@@ -427,55 +715,43 @@ async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWor
             message: friendly_web_auth_error_for_url(&server_url, &err).await,
         };
     }
-    let mut auth = match web_auth("/api/v1/auth/register", &server_url, &req, &device_name).await {
-        Ok(auth) => auth,
-        Err(err) => {
-            return SyncWorkerEvent::AuthErr {
-                session_generation,
-                offline: matches!(err, SyncError::Network(_)),
-                message: friendly_web_auth_error_for_url(&server_url, &err).await,
-            };
-        }
-    };
-    let bundle = match create_key_bundle(
-        &auth.user.user_id,
-        1,
-        &dek,
-        &pw_for_bundle,
-        &recovery_key,
-        E2eeKdfParams::default(),
-    ) {
-        Ok(b) => b,
-        Err(err) => {
-            return SyncWorkerEvent::AuthErr {
-                session_generation,
-                offline: false,
-                message: format!("Could not initialize encryption keys: {err}"),
-            };
-        }
-    };
-    let upsert_req = UpsertE2eeBundleRequest {
-        bundle: bundle.clone(),
-    };
-    let url = format!("{}/api/v1/e2ee/bundle", auth.server_url);
-    if let Ok(b_resp) = fetch_json::<UpsertE2eeBundleRequest, E2eeBundleResponse>(
-        &url,
-        "POST",
-        Some(&auth.access_token),
-        Some(&upsert_req),
+    let (mut auth, key_ctx, bundle) = match web_register_with_encryption_setup(
+        &server_url,
+        req,
+        &device_name,
+        encryption,
     )
     .await
     {
-        auth.user.e2ee_state = b_resp.e2ee_state;
-    }
-    let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
+        Ok(parts) => parts,
+        Err((err, is_auth)) => {
+            let message = if is_auth {
+                friendly_web_auth_error_for_url(&server_url, &err).await
+            } else {
+                friendly_web_error_for_url(&server_url, &err).await
+            };
+            return SyncWorkerEvent::AuthErr {
+                session_generation,
+                offline: matches!(err, SyncError::Network(_)),
+                message,
+            };
+        }
+    };
     match pull_with_refresh(&mut auth, 0).await {
-        Ok((pull_resp, _)) => SyncWorkerEvent::AuthOk {
-            session_generation,
-            auth,
-            initial_pull: Box::new(pull_resp),
-            unlocked_key_ctx: Some(key_ctx),
-            key_bundle: Some(bundle),
+        Ok((pull_resp, _)) => match decrypt_pull_response(&key_ctx, pull_resp) {
+            Ok(dec_pull) => SyncWorkerEvent::AuthOk {
+                session_generation,
+                auth,
+                initial_pull: Box::new(dec_pull),
+                unlocked_key_ctx: Some(key_ctx),
+                key_bundle: bundle,
+                post_password_reset: false,
+            },
+            Err(err) => SyncWorkerEvent::AuthErr {
+                session_generation,
+                offline: false,
+                message: format!("Could not decrypt initial account state: {err}"),
+            },
         },
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
@@ -714,50 +990,44 @@ async fn exec_web_login(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWorker
             message: friendly_web_auth_error_for_url(&server_url, &err).await,
         };
     }
-    let mut auth = match web_auth("/api/v1/auth/login", &server_url, &req, &device_name).await {
-        Ok(auth) => auth,
-        Err(SyncError::Server { code, message, .. })
-            if code == ERR_CODE_PASSWORD_CHANGE_REQUIRED =>
-        {
-            return SyncWorkerEvent::PasswordResetRequired {
-                session_generation,
-                identifier,
-                prefill_code: Some(submitted_password.trim().to_string()),
-                message,
-            };
-        }
-        Err(SyncError::Server { code, message, .. })
-            if code == ERR_CODE_PASSWORD_RESET_REQUIRED =>
-        {
-            return SyncWorkerEvent::PasswordResetRequired {
-                session_generation,
-                identifier,
-                prefill_code: None,
-                message,
-            };
-        }
-        Err(err) => {
-            return SyncWorkerEvent::AuthErr {
-                session_generation,
-                offline: matches!(err, SyncError::Network(_)),
-                message: friendly_web_auth_error_for_url(&server_url, &err).await,
-            };
-        }
-    };
-    match pull_with_refresh(&mut auth, 0).await {
-        Ok((pull_resp, _)) => SyncWorkerEvent::AuthOk {
-            session_generation,
-            auth,
-            initial_pull: Box::new(pull_resp),
-            unlocked_key_ctx: None,
-            key_bundle: None,
-        },
-        Err(err) => SyncWorkerEvent::AuthErr {
-            session_generation,
-            offline: matches!(err, SyncError::Network(_)),
-            message: friendly_web_error_for_url(&auth.server_url, &err).await,
-        },
-    }
+    let outcome =
+        match web_auth_with_keys("/api/v1/auth/login", &server_url, &req, &device_name).await {
+            Ok(outcome) => outcome,
+            Err(SyncError::Server { code, message, .. })
+                if code == ERR_CODE_PASSWORD_CHANGE_REQUIRED =>
+            {
+                return SyncWorkerEvent::PasswordResetRequired {
+                    session_generation,
+                    identifier,
+                    prefill_code: Some(submitted_password.trim().to_string()),
+                    message,
+                };
+            }
+            Err(SyncError::Server { code, message, .. })
+                if code == ERR_CODE_PASSWORD_RESET_REQUIRED =>
+            {
+                return SyncWorkerEvent::PasswordResetRequired {
+                    session_generation,
+                    identifier,
+                    prefill_code: None,
+                    message,
+                };
+            }
+            Err(err) => {
+                return SyncWorkerEvent::AuthErr {
+                    session_generation,
+                    offline: matches!(err, SyncError::Network(_)),
+                    message: friendly_web_auth_error_for_url(&server_url, &err).await,
+                };
+            }
+        };
+    web_pull_auth_outcome(
+        session_generation,
+        outcome,
+        Some(&submitted_password),
+        false,
+    )
+    .await
 }
 
 async fn exec_web_complete_password_reset(
@@ -801,7 +1071,7 @@ async fn exec_web_complete_password_reset(
             message: friendly_web_auth_error_for_url(&server_url, &err).await,
         };
     }
-    let mut auth = match web_auth(
+    let outcome = match web_auth_with_keys(
         "/api/v1/auth/complete-password-reset",
         &server_url,
         &req,
@@ -809,7 +1079,7 @@ async fn exec_web_complete_password_reset(
     )
     .await
     {
-        Ok(auth) => auth,
+        Ok(outcome) => outcome,
         Err(err) => {
             return SyncWorkerEvent::AuthErr {
                 session_generation,
@@ -818,20 +1088,7 @@ async fn exec_web_complete_password_reset(
             };
         }
     };
-    match pull_with_refresh(&mut auth, 0).await {
-        Ok((pull_resp, _)) => SyncWorkerEvent::AuthOk {
-            session_generation,
-            auth,
-            initial_pull: Box::new(pull_resp),
-            unlocked_key_ctx: None,
-            key_bundle: None,
-        },
-        Err(err) => SyncWorkerEvent::AuthErr {
-            session_generation,
-            offline: matches!(err, SyncError::Network(_)),
-            message: friendly_web_error_for_url(&auth.server_url, &err).await,
-        },
-    }
+    web_pull_auth_outcome(session_generation, outcome, None, true).await
 }
 
 async fn exec_web_convert_local_account(
@@ -847,8 +1104,7 @@ async fn exec_web_convert_local_account(
         password,
         device_name,
         upload_batch,
-        dek,
-        recovery_key,
+        encryption,
     } = cmd
     else {
         return SyncWorkerEvent::ConvertLocalErr {
@@ -858,7 +1114,6 @@ async fn exec_web_convert_local_account(
             message: "Invalid conversion command.".to_string(),
         };
     };
-    let pw_for_bundle = password.clone();
     let req =
         match build_register_request(&email, None, password, Some(source_nickname), &device_name) {
             Ok(req) => req,
@@ -895,63 +1150,26 @@ async fn exec_web_convert_local_account(
         },
     );
 
-    let mut auth = match web_auth("/api/v1/auth/register", &server_url, &req, &device_name).await {
-        Ok(auth) => auth,
-        Err(err) => {
+    let (mut auth, key_ctx, bundle) = match web_register_with_encryption_setup(
+        &server_url,
+        req,
+        &device_name,
+        encryption,
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err((err, is_auth)) => {
             return web_convert_err_event(
                 session_generation,
                 &server_url,
                 source_profile_id,
                 &err,
-                true,
+                is_auth,
             )
             .await;
         }
     };
-
-    let bundle = match create_key_bundle(
-        &auth.user.user_id,
-        1,
-        &dek,
-        &pw_for_bundle,
-        &recovery_key,
-        E2eeKdfParams::default(),
-    ) {
-        Ok(b) => b,
-        Err(err) => {
-            return SyncWorkerEvent::ConvertLocalErr {
-                session_generation,
-                source_profile_id,
-                offline: false,
-                message: format!("Could not initialize encryption keys: {err}"),
-            };
-        }
-    };
-    let upsert_req = UpsertE2eeBundleRequest {
-        bundle: bundle.clone(),
-    };
-    let b_url = format!("{}/api/v1/e2ee/bundle", auth.server_url);
-    match fetch_json::<UpsertE2eeBundleRequest, E2eeBundleResponse>(
-        &b_url,
-        "POST",
-        Some(&auth.access_token),
-        Some(&upsert_req),
-    )
-    .await
-    {
-        Ok(b_resp) => auth.user.e2ee_state = b_resp.e2ee_state,
-        Err(err) => {
-            return web_convert_err_event(
-                session_generation,
-                &auth.server_url,
-                source_profile_id,
-                &err,
-                false,
-            )
-            .await;
-        }
-    }
-    let key_ctx = AccountKeyContext::new(&auth.user.user_id, bundle.key_epoch, dek);
 
     emit_web_progress(
         sink.evt_tx,
@@ -1038,13 +1256,21 @@ async fn exec_web_convert_local_account(
         },
     );
     match pull_with_refresh(&mut auth, 0).await {
-        Ok((pull_resp, _)) => SyncWorkerEvent::ConvertLocalOk {
-            session_generation,
-            source_profile_id,
-            auth,
-            initial_pull: Box::new(pull_resp),
-            unlocked_key_ctx: Some(key_ctx),
-            key_bundle: Some(bundle),
+        Ok((pull_resp, _)) => match decrypt_pull_response(&key_ctx, pull_resp) {
+            Ok(dec_pull) => SyncWorkerEvent::ConvertLocalOk {
+                session_generation,
+                source_profile_id,
+                auth,
+                initial_pull: Box::new(dec_pull),
+                unlocked_key_ctx: Some(key_ctx),
+                key_bundle: bundle,
+            },
+            Err(err) => SyncWorkerEvent::ConvertLocalErr {
+                session_generation,
+                source_profile_id,
+                offline: false,
+                message: format!("Could not decrypt initial sync pull: {err}"),
+            },
         },
         Err(err) => {
             web_convert_err_event(
@@ -1225,16 +1451,28 @@ async fn web_change_email_with_refresh(
     }
 }
 
-async fn web_auth<Req: Serialize>(
+async fn web_auth_with_keys<Req: Serialize>(
     endpoint: &str,
     server_url: &str,
     req: &Req,
     device_name: &str,
-) -> Result<ActiveAccountSession, SyncError> {
+) -> Result<AuthSessionOutcome, SyncError> {
     let base = normalize_server_url(server_url)?;
-    let auth: AuthResponse =
+    let mut auth: AuthResponse =
         fetch_json(&format!("{base}{endpoint}"), "POST", None, Some(req)).await?;
-    Ok(session_from_auth(base, auth, device_name))
+    let e2ee_key_bundle = auth.e2ee_key_bundle.take();
+    let managed_dek = match auth.managed_dek_b64.take().map(zeroize::Zeroizing::new) {
+        Some(b64) => {
+            Some(decode_dek_b64(b64.as_str()).map_err(|e| SyncError::Crypto(e.to_string()))?)
+        }
+        None => None,
+    };
+    let session = session_from_auth(base, auth, device_name);
+    Ok(AuthSessionOutcome {
+        session,
+        e2ee_key_bundle,
+        managed_dek,
+    })
 }
 
 async fn web_refresh(

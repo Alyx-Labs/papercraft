@@ -1903,12 +1903,20 @@ fn render_selector_server_account_block(
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), ir, acct_icon, icon_fg);
+                let e2ee_reserve = if entry.encryption_mode.is_end_to_end() {
+                    20.0
+                } else {
+                    0.0
+                };
                 draw_truncated_block_title(
                     ui,
                     &primary,
-                    (ui.available_width() - 108.0).max(48.0),
+                    (ui.available_width() - 108.0 - e2ee_reserve).max(48.0),
                     t,
                 );
+                if entry.encryption_mode.is_end_to_end() {
+                    crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 14.0, t);
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if is_active {
@@ -2486,7 +2494,7 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
     let password = zeroize::Zeroizing::new(app.view.account.convert_password.clone());
     app.view.account.server_url = url.clone();
     app.view.account.convert_error = None;
-    let action = crate::e2ee_modal::PendingE2eeAction::ConvertLocalAccount {
+    let action = crate::e2ee_modal::PendingEncryptionChoiceAction::ConvertLocalAccount {
         server_url: url,
         source_profile_id,
         source_nickname,
@@ -2495,9 +2503,7 @@ fn submit_convert_local_account(app: &mut PaperCraftApp, _ctx: &egui::Context) {
         device_name,
         upload_batch: Box::new(batch),
     };
-    if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(app, action) {
-        app.view.account.convert_error = Some(err);
-    }
+    crate::e2ee_modal::open_encryption_mode_choice_modal(app, action);
 }
 
 pub(crate) fn summary_account_label(summary: &SyncStatusSummary) -> String {
@@ -4973,6 +4979,7 @@ struct InactiveAccountRowSpec<'a> {
     name: &'a str,
     subtitle: Option<&'a str>,
     hover_tip: Option<&'a str>,
+    is_e2ee_non_recoverable: bool,
     primary_label: &'a str,
     primary_enabled: bool,
     primary_tip: &'a str,
@@ -5046,14 +5053,20 @@ fn draw_inactive_account_row(
         ui.vertical(|ui| {
             ui.set_max_width(name_max_w);
             ui.spacing_mut().item_spacing.y = 1.0;
-            let title_resp = ui.add(
-                egui::Label::new(crate::theme::ui_label(spec.name, 13.0, t.text))
-                    .truncate()
-                    .sense(Sense::hover()),
-            );
-            if let Some(tip) = spec.hover_tip {
-                let _ = title_resp.on_hover_text(tip);
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let title_resp = ui.add(
+                    egui::Label::new(crate::theme::ui_label(spec.name, 13.0, t.text))
+                        .truncate()
+                        .sense(Sense::hover()),
+                );
+                if let Some(tip) = spec.hover_tip {
+                    let _ = title_resp.on_hover_text(tip);
+                }
+                if spec.is_e2ee_non_recoverable {
+                    crate::e2ee_modal::draw_e2ee_non_recoverable_indicator(ui, 13.0, t);
+                }
+            });
             if let Some(sub) = spec.subtitle {
                 let sub_resp = ui.add(
                     egui::Label::new(crate::theme::ui_label(sub, 11.5, t.text_muted))
@@ -5150,6 +5163,7 @@ fn render_remembered_server_account_block(
                     name: &primary,
                     subtitle: (!confirming_forget).then_some(meta_line.as_str()),
                     hover_tip: Some(&hover_tip),
+                    is_e2ee_non_recoverable: entry.encryption_mode.is_end_to_end(),
                     primary_label: "Switch",
                     primary_enabled: !confirming_forget && !app.view.account.auth_busy,
                     primary_tip: switch_tip,
@@ -5819,6 +5833,7 @@ fn render_local_profile_block_styled(
                     subtitle: (recessed_row && !is_confirming_delete)
                         .then_some(count_label.as_str()),
                     hover_tip: None,
+                    is_e2ee_non_recoverable: false,
                     primary_label: "Switch",
                     primary_enabled: true,
                     primary_tip: &switch_tip,
@@ -6394,12 +6409,6 @@ fn validate_and_build_auth_form_command(
                     .map_err(|e| e.to_string())?;
                 Some(clean)
             };
-            let dek = std::sync::Arc::new(
-                papercraft_sync::AccountDek::generate().map_err(|e| e.to_string())?,
-            );
-            let recovery_key = std::sync::Arc::new(
-                papercraft_sync::RecoveryKey::generate().map_err(|e| e.to_string())?,
-            );
             let cmd = SyncWorkerCommand::Register {
                 session_generation: session_gen,
                 server_url: url.clone(),
@@ -6408,8 +6417,7 @@ fn validate_and_build_auth_form_command(
                 password,
                 display_name,
                 device_name,
-                dek,
-                recovery_key,
+                encryption: crate::sync_worker::EncryptionSetupMode::ServerManaged,
             };
             Ok((url, email, cmd))
         }
@@ -6480,7 +6488,7 @@ fn dispatch_auth_form_now(app: &mut PaperCraftApp, ctx: &egui::Context) {
         };
         let disp_raw = app.view.account.display_name.trim().to_string();
         let display_name = (!disp_raw.is_empty()).then_some(disp_raw);
-        let action = crate::e2ee_modal::PendingE2eeAction::Register {
+        let action = crate::e2ee_modal::PendingEncryptionChoiceAction::Register {
             server_url: url,
             email,
             username,
@@ -6490,9 +6498,7 @@ fn dispatch_auth_form_now(app: &mut PaperCraftApp, ctx: &egui::Context) {
         };
         app.view.account.clear_pending_unsynced_switch();
         app.view.account.error_message = None;
-        if let Err(err) = crate::e2ee_modal::open_recovery_key_modal(app, action) {
-            app.view.account.error_message = Some(err);
-        }
+        crate::e2ee_modal::open_encryption_mode_choice_modal(app, action);
         return;
     }
     let (url, _, cmd) = match validate_and_build_auth_form_command(app) {
@@ -6677,8 +6683,13 @@ fn submit_change_password(app: &mut PaperCraftApp, ctx: &egui::Context) {
 
     app.view.account.change_password_busy = true;
     app.view.account.error_message = None;
-    let key_ctx = app.session.active_account_key_context();
-    let existing_bundle = app.session.active_e2ee_key_bundle().cloned();
+    let is_e2ee = app.session.active_encryption_mode().is_end_to_end();
+    let key_ctx = is_e2ee
+        .then(|| app.session.active_account_key_context())
+        .flatten();
+    let existing_bundle = is_e2ee
+        .then(|| app.session.active_e2ee_key_bundle().cloned())
+        .flatten();
     let cmd = SyncWorkerCommand::ChangePassword {
         session_generation: app.sync_worker.current_session_generation(),
         session,
@@ -7673,6 +7684,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -7734,6 +7746,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
@@ -7905,6 +7918,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
@@ -7959,6 +7973,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session
@@ -8116,6 +8131,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
@@ -8556,6 +8572,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
@@ -8891,6 +8908,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);
@@ -9050,6 +9068,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct_a, pull_a);
@@ -9177,6 +9196,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);

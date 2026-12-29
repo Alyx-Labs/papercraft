@@ -916,6 +916,7 @@ pub struct ViewState {
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
     pub(crate) pending_storage_conflict: Option<transfer_overlay::PendingStorageConflict>,
     pub storage_status_feedback: Option<(bool, String)>,
+    pub encryption_mode_choice: e2ee_modal::EncryptionModeChoiceState,
     pub e2ee_recovery: e2ee_modal::E2eeRecoveryModalState,
     pub e2ee_unlock: e2ee_modal::E2eeUnlockModalState,
 }
@@ -1210,6 +1211,7 @@ impl Default for ViewState {
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
             pending_storage_conflict: None,
             storage_status_feedback: None,
+            encryption_mode_choice: e2ee_modal::EncryptionModeChoiceState::default(),
             e2ee_recovery: e2ee_modal::E2eeRecoveryModalState::default(),
             e2ee_unlock: e2ee_modal::E2eeUnlockModalState::default(),
         }
@@ -1309,6 +1311,7 @@ pub enum FileDialogKind {
     Pcraft,
     Package,
     StickerPack,
+    Text,
 }
 
 impl FileDialogKind {
@@ -1320,6 +1323,7 @@ impl FileDialogKind {
             Self::Pcraft => "pcraft",
             Self::Package => "pcraftpkg",
             Self::StickerPack => "pcraftstickers",
+            Self::Text => "txt",
         }
     }
 
@@ -1331,6 +1335,7 @@ impl FileDialogKind {
             Self::Pcraft => &["pcraft", "ncraft"],
             Self::Package => &["pcraftpkg", "ncraftpkg"],
             Self::StickerPack => &["pcraftstickers"],
+            Self::Text => &["txt"],
         }
     }
 
@@ -1342,6 +1347,7 @@ impl FileDialogKind {
             Self::Pcraft => "PaperCraft Notebook",
             Self::Package => "PaperCraft Complete Package",
             Self::StickerPack => "PaperCraft Sticker Pack",
+            Self::Text => "Text File",
         }
     }
 
@@ -1351,6 +1357,7 @@ impl FileDialogKind {
             Self::Svg => "image/svg+xml",
             Self::Png => "image/png",
             Self::Pcraft | Self::Package | Self::StickerPack => "application/octet-stream",
+            Self::Text => "text/plain;charset=utf-8",
         }
     }
 }
@@ -6997,6 +7004,8 @@ impl PaperCraftApp {
                 self.view.active_modal,
                 Some(
                     modal::ActiveModal::E2eeUnlock
+                        | modal::ActiveModal::EncryptionModeChoice
+                        | modal::ActiveModal::E2eeRecoveryKey
                         | modal::ActiveModal::SelectLocalAccount
                         | modal::ActiveModal::AccountSync
                         | modal::ActiveModal::AddAccount
@@ -7004,6 +7013,19 @@ impl PaperCraftApp {
             )
         {
             e2ee_modal::open_unlock_modal(self);
+            if self.session.active_encryption_mode().is_server_managed()
+                && let Some(acct) = self.session.active_account_session().cloned()
+            {
+                self.view.e2ee_unlock.busy = true;
+                let _ = sync_worker::dispatch_command(
+                    self,
+                    Some(ui.ctx()),
+                    sync_worker::SyncWorkerCommand::FetchE2eeBundle {
+                        session_generation: self.sync_worker.current_session_generation(),
+                        session: acct,
+                    },
+                );
+            }
         }
         modal::show(self, ui);
         transfer_overlay::show_overlay(self, &ctx, &tokens);
@@ -13232,6 +13254,7 @@ mod tests {
                 created_at_ms: 1,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             accepted_uploads: Vec::new(),
             accepted_page_hashes: HashMap::new(),

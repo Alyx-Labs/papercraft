@@ -8121,6 +8121,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -8137,6 +8138,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, empty_pull);
@@ -8975,6 +8977,7 @@ mod tests {
                 created_at_ms: 1000,
                 must_change_password: false,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
             },
             access_token: "a".to_string(),
             refresh_token: "r".to_string(),
@@ -8991,6 +8994,7 @@ mod tests {
             folders: Vec::new(),
             studio_prefs: None,
             e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
             e2ee_key_bundle: None,
         };
         app.session.enter_online_server_session(acct, pull);

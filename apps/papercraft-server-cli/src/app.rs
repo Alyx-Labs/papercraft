@@ -12,8 +12,9 @@ use axum::{Json, Router};
 use papercraft_sync::{inspect_local_accounts_in_library, sanitize_client_id};
 use papercraft_sync_protocol::{
     ApiErrorBody, ERR_CODE_ACCOUNT_IN_TRASH, ERR_CODE_E2EE_REQUIRED, ERR_CODE_EMAIL_IN_TRASH,
-    ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED,
-    ERR_CODE_USERNAME_IN_TRASH, LocalDiscoveryReport, LocalDiscoverySummary,
+    ERR_CODE_MANAGED_RECOVERY_UNAVAILABLE, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
+    ERR_CODE_PASSWORD_RESET_REQUIRED, ERR_CODE_USERNAME_IN_TRASH, LocalDiscoveryReport,
+    LocalDiscoverySummary,
 };
 
 use crate::auth;
@@ -386,8 +387,17 @@ impl From<DbError> for ApiError {
             DbError::E2eeRequired => Self::new(
                 StatusCode::CONFLICT,
                 ERR_CODE_E2EE_REQUIRED,
-                "End-to-end encryption is enabled for this account. Update your PaperCraft app and unlock your account before syncing.",
+                "Encryption is enabled for this account. Update your PaperCraft app and unlock your account before syncing.",
             ),
+            DbError::ManagedRecoveryUnavailable => Self::new(
+                StatusCode::CONFLICT,
+                ERR_CODE_MANAGED_RECOVERY_UNAVAILABLE,
+                "This account uses End-to-End Encryption (Zero-Knowledge). Server-managed key recovery is unavailable.",
+            ),
+            DbError::MasterKeyMismatch(msg) => {
+                log::error!("Server master key error: {msg}");
+                Self::internal("Server encryption key configuration mismatch.")
+            }
             DbError::Storage(msg) => {
                 log::error!("Database error: {msg}");
                 Self::internal("Internal server database error.")
@@ -463,6 +473,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/e2ee/bundle",
             get(sync_routes::get_e2ee_bundle).post(sync_routes::upsert_e2ee_bundle),
+        )
+        .route(
+            "/api/v1/e2ee/enable-managed",
+            post(sync_routes::enable_managed_encryption),
+        )
+        .route(
+            "/api/v1/e2ee/upgrade-to-e2ee",
+            post(sync_routes::upgrade_to_e2ee),
         )
         .route(
             "/api/v1/e2ee/finalize-upgrade",

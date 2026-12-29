@@ -1276,8 +1276,8 @@ fn apply_finished_e2ee_upgrade(
                 if let Some(acct) = app.session.active_account_session().cloned() {
                     let key_epoch = app
                         .session
-                        .active_e2ee_key_bundle()
-                        .map_or(1, |b| b.key_epoch);
+                        .active_account_key_context()
+                        .map_or(1, |k| k.key_epoch);
                     let _ = crate::sync_worker::dispatch_command(
                         app,
                         Some(ctx),

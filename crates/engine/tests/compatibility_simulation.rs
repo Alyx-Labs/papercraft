@@ -274,6 +274,7 @@ fn handle_http_connection(mut stream: TcpStream, state: &Arc<Mutex<MockState>>) 
                 folders: Vec::new(),
                 studio_prefs: None,
                 e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
             }
         };
@@ -371,6 +372,7 @@ fn sample_user() -> UserProfile {
         created_at_ms: 1_000,
         must_change_password: false,
         e2ee_state: Default::default(),
+        encryption_mode: Default::default(),
     }
 }
 
@@ -681,6 +683,7 @@ fn simulate_server_compatibility_and_notebook_conflicts() {
         folders: Vec::new(),
         studio_prefs: None,
         e2ee_state: Default::default(),
+        encryption_mode: Default::default(),
         e2ee_key_bundle: None,
     };
 

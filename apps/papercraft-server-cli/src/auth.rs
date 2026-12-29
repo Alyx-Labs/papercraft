@@ -92,7 +92,7 @@ pub async fn register(
     let reg_open = state.config.registration_open;
     let ttls = state.token_ttls();
     let auth = tokio::task::spawn_blocking(move || {
-        db.register_user_with_email(
+        db.register_user_with_email_and_mode(
             req.email.as_deref(),
             &req.username,
             &req.password,
@@ -100,6 +100,7 @@ pub async fn register(
             req.device_name.as_deref(),
             reg_open,
             ttls,
+            req.encryption_mode,
         )
     })
     .await

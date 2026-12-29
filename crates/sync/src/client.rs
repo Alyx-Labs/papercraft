@@ -1,17 +1,17 @@
 #[cfg(not(target_arch = "wasm32"))]
 use papercraft_sync_protocol::{
     AuthResponse, ChangeEmailRequest, ChangePasswordRequest, CheckEmailRequest, CheckEmailResponse,
-    CompletePasswordResetRequest, E2eeBundleResponse, FinalizeE2eeUpgradeRequest,
+    CompletePasswordResetRequest, E2eeBundleResponse, E2eeKeyBundle, FinalizeE2eeUpgradeRequest,
     FinalizeE2eeUpgradeResponse, LogoutRequest, PruneToLocalResponse, RefreshRequest,
-    SyncWaitResponse, UpdateProfileRequest, UpsertE2eeBundleRequest, UserProfile, now_unix_ms,
-    sanitize_server_id,
+    SyncWaitResponse, UpdateProfileRequest, UpgradeToEndToEndRequest, UpsertE2eeBundleRequest,
+    UserProfile, now_unix_ms, sanitize_server_id,
 };
 #[cfg(target_arch = "wasm32")]
 use papercraft_sync_protocol::{
     ChangeEmailRequest, ChangePasswordRequest, CheckEmailResponse, CompletePasswordResetRequest,
-    E2eeBundleResponse, FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse,
-    PruneToLocalResponse, SyncWaitResponse, UpdateProfileRequest, UpsertE2eeBundleRequest,
-    UserProfile,
+    E2eeBundleResponse, E2eeKeyBundle, FinalizeE2eeUpgradeRequest, FinalizeE2eeUpgradeResponse,
+    PruneToLocalResponse, SyncWaitResponse, UpdateProfileRequest, UpgradeToEndToEndRequest,
+    UpsertE2eeBundleRequest, UserProfile,
 };
 use papercraft_sync_protocol::{
     LocalDiscoveryReport, LocalDiscoverySummary, LoginRequest, PruneToLocalRequest,
@@ -32,7 +32,31 @@ use ureq::Agent;
 #[cfg(not(target_arch = "wasm32"))]
 use ureq::http::Response;
 
+use crate::crypto::AccountDek;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::crypto::decode_dek_b64;
 use crate::types::{ActiveAccountSession, SyncError};
+
+/// Authenticated session together with any server-returned encryption key material.
+pub struct AuthSessionOutcome {
+    pub session: ActiveAccountSession,
+    pub e2ee_key_bundle: Option<E2eeKeyBundle>,
+    pub managed_dek: Option<AccountDek>,
+}
+
+impl std::fmt::Debug for AuthSessionOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthSessionOutcome")
+            .field("user_id", &self.session.user.user_id)
+            .field(
+                "encryption_mode",
+                &self.session.user.effective_encryption_mode(),
+            )
+            .field("has_e2ee_key_bundle", &self.e2ee_key_bundle.is_some())
+            .field("has_managed_dek", &self.managed_dek.is_some())
+            .finish()
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_SYNC_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
@@ -158,10 +182,21 @@ impl SyncHttpClient {
         req: &RegisterRequest,
         device_name: &str,
     ) -> Result<ActiveAccountSession, SyncError> {
+        Ok(self
+            .register_with_keys(server_url, req, device_name)?
+            .session)
+    }
+
+    pub fn register_with_keys(
+        &self,
+        server_url: &str,
+        req: &RegisterRequest,
+        device_name: &str,
+    ) -> Result<AuthSessionOutcome, SyncError> {
         let base = normalize_server_url(server_url)?;
         let auth: AuthResponse =
             self.post_json(&format!("{base}/api/v1/auth/register"), None, req)?;
-        Ok(session_from_auth(base, auth, device_name))
+        outcome_from_auth(base, auth, device_name)
     }
 
     pub fn login(
@@ -170,9 +205,18 @@ impl SyncHttpClient {
         req: &LoginRequest,
         device_name: &str,
     ) -> Result<ActiveAccountSession, SyncError> {
+        Ok(self.login_with_keys(server_url, req, device_name)?.session)
+    }
+
+    pub fn login_with_keys(
+        &self,
+        server_url: &str,
+        req: &LoginRequest,
+        device_name: &str,
+    ) -> Result<AuthSessionOutcome, SyncError> {
         let base = normalize_server_url(server_url)?;
         let auth: AuthResponse = self.post_json(&format!("{base}/api/v1/auth/login"), None, req)?;
-        Ok(session_from_auth(base, auth, device_name))
+        outcome_from_auth(base, auth, device_name)
     }
 
     pub fn complete_password_reset(
@@ -181,13 +225,24 @@ impl SyncHttpClient {
         req: &CompletePasswordResetRequest,
         device_name: &str,
     ) -> Result<ActiveAccountSession, SyncError> {
+        Ok(self
+            .complete_password_reset_with_keys(server_url, req, device_name)?
+            .session)
+    }
+
+    pub fn complete_password_reset_with_keys(
+        &self,
+        server_url: &str,
+        req: &CompletePasswordResetRequest,
+        device_name: &str,
+    ) -> Result<AuthSessionOutcome, SyncError> {
         let base = normalize_server_url(server_url)?;
         let auth: AuthResponse = self.post_json(
             &format!("{base}/api/v1/auth/complete-password-reset"),
             None,
             req,
         )?;
-        Ok(session_from_auth(base, auth, device_name))
+        outcome_from_auth(base, auth, device_name)
     }
 
     pub fn update_profile_with_refresh(
@@ -490,6 +545,56 @@ impl SyncHttpClient {
         }
     }
 
+    pub fn enable_managed_encryption_with_refresh(
+        &self,
+        session: &mut ActiveAccountSession,
+    ) -> Result<(E2eeBundleResponse, bool), SyncError> {
+        let url = format!("{}/api/v1/e2ee/enable-managed", session.server_url);
+        let empty = serde_json::json!({});
+        match self.post_json::<serde_json::Value, E2eeBundleResponse>(
+            &url,
+            Some(&session.access_token),
+            &empty,
+        ) {
+            Ok(resp) => Ok((resp, false)),
+            Err(SyncError::Unauthorized(_)) => {
+                *session = self.refresh(
+                    &session.server_url,
+                    &session.refresh_token,
+                    &session.device_name,
+                )?;
+                let resp = self.post_json(&url, Some(&session.access_token), &empty)?;
+                Ok((resp, true))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn upgrade_to_e2ee_with_refresh(
+        &self,
+        session: &mut ActiveAccountSession,
+        req: &UpgradeToEndToEndRequest,
+    ) -> Result<(E2eeBundleResponse, bool), SyncError> {
+        let url = format!("{}/api/v1/e2ee/upgrade-to-e2ee", session.server_url);
+        match self.post_json::<UpgradeToEndToEndRequest, E2eeBundleResponse>(
+            &url,
+            Some(&session.access_token),
+            req,
+        ) {
+            Ok(resp) => Ok((resp, false)),
+            Err(SyncError::Unauthorized(_)) => {
+                *session = self.refresh(
+                    &session.server_url,
+                    &session.refresh_token,
+                    &session.device_name,
+                )?;
+                let resp = self.post_json(&url, Some(&session.access_token), req)?;
+                Ok((resp, true))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     fn post_json<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         url: &str,
@@ -552,6 +657,17 @@ impl SyncHttpClient {
         ))
     }
 
+    pub fn register_with_keys(
+        &self,
+        _server_url: &str,
+        _req: &RegisterRequest,
+        _device_name: &str,
+    ) -> Result<AuthSessionOutcome, SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+
     pub fn login(
         &self,
         _server_url: &str,
@@ -563,12 +679,34 @@ impl SyncHttpClient {
         ))
     }
 
+    pub fn login_with_keys(
+        &self,
+        _server_url: &str,
+        _req: &LoginRequest,
+        _device_name: &str,
+    ) -> Result<AuthSessionOutcome, SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+
     pub fn complete_password_reset(
         &self,
         _server_url: &str,
         _req: &CompletePasswordResetRequest,
         _device_name: &str,
     ) -> Result<ActiveAccountSession, SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+
+    pub fn complete_password_reset_with_keys(
+        &self,
+        _server_url: &str,
+        _req: &CompletePasswordResetRequest,
+        _device_name: &str,
+    ) -> Result<AuthSessionOutcome, SyncError> {
         Err(SyncError::Network(
             "Sync is unavailable in web demo".to_string(),
         ))
@@ -721,6 +859,46 @@ impl SyncHttpClient {
             "Sync is unavailable in web demo".to_string(),
         ))
     }
+
+    pub fn enable_managed_encryption_with_refresh(
+        &self,
+        _session: &mut ActiveAccountSession,
+    ) -> Result<(E2eeBundleResponse, bool), SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+
+    pub fn upgrade_to_e2ee_with_refresh(
+        &self,
+        _session: &mut ActiveAccountSession,
+        _req: &UpgradeToEndToEndRequest,
+    ) -> Result<(E2eeBundleResponse, bool), SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn outcome_from_auth(
+    server_url: String,
+    mut auth: AuthResponse,
+    device_name: &str,
+) -> Result<AuthSessionOutcome, SyncError> {
+    let e2ee_key_bundle = auth.e2ee_key_bundle.take();
+    let managed_dek = match auth.managed_dek_b64.take().map(zeroize::Zeroizing::new) {
+        Some(encoded) => {
+            Some(decode_dek_b64(encoded.as_str()).map_err(|e| SyncError::Crypto(e.to_string()))?)
+        }
+        None => None,
+    };
+    let session = session_from_auth(server_url, auth, device_name);
+    Ok(AuthSessionOutcome {
+        session,
+        e2ee_key_bundle,
+        managed_dek,
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
