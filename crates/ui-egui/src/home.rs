@@ -2140,10 +2140,31 @@ fn draw_library_sort_combo(
 ) {
     let sort_by = app.session.prefs.library_sort_by;
     let mut selected_sort = sort_by;
-    let combo_w = if compact_width {
-        (ui.available_width() * 0.36).clamp(100.0, 120.0)
+    let label_pad_left = 10.0;
+    let label_chevron_gap = 2.0; // chevron-down.svg has ~4px built-in side padding at 16px
+    let chevron_size = 16.0;
+    let chevron_pad_right = 6.0;
+    let label_galley = ui.painter().layout_no_wrap(
+        sort_by.label().to_string(),
+        crate::theme::ui_button_font(13.0),
+        t.icon_fg_muted,
+    );
+    let label_w = if label_galley.size().x.is_finite() {
+        label_galley.size().x.max(0.0)
     } else {
-        136.0
+        0.0
+    };
+    let natural_w =
+        (label_pad_left + label_w + label_chevron_gap + chevron_size + chevron_pad_right).ceil();
+    let combo_w = if compact_width {
+        natural_w.min(ui.available_width().max(64.0))
+    } else {
+        natural_w
+    };
+    let menu_w = if compact_width {
+        combo_w.max(120.0)
+    } else {
+        combo_w.max(136.0)
     };
     let btn_id = ui.make_persistent_id("home_sort_by_combo");
     let (_, rect) = ui.allocate_space(Vec2::new(combo_w, UTILITY_BAR_ROW_HEIGHT));
@@ -2167,28 +2188,26 @@ fn draw_library_sort_combo(
     if ui.is_rect_visible(rect) {
         let (hover_t, _) = paint_ghost_utility_chrome(ui, rect, &response, t);
         let open_t = crate::motion::hover_factor(ui.ctx(), btn_id.with("open"), popup_open);
-        let label_galley = ui.painter().layout_no_wrap(
-            sort_by.label().to_string(),
-            crate::theme::ui_button_font(13.0),
-            t.text,
-        );
+        let fg_color = crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t.max(open_t));
         let text_pos = pos2(
-            rect.left() + 13.0,
+            rect.left() + label_pad_left,
             rect.center().y - label_galley.size().y * 0.5,
         );
-        ui.painter().galley(text_pos, label_galley, t.text);
-        let chevron_color =
-            crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t.max(open_t));
+        ui.painter()
+            .galley_with_override_text_color(text_pos, label_galley, fg_color);
         let chevron_rect = Rect::from_center_size(
-            pos2(rect.right() - 18.0, rect.center().y),
-            Vec2::splat(16.0),
+            pos2(
+                rect.right() - chevron_pad_right - chevron_size * 0.5,
+                rect.center().y,
+            ),
+            Vec2::splat(chevron_size),
         );
-        paint_icon(ui.painter(), chevron_rect, Icon::ChevronDown, chevron_color);
+        paint_icon(ui.painter(), chevron_rect, Icon::ChevronDown, fg_color);
     }
     let menu_margin: i8 = 5;
     let menu_outer_r: u8 = 12;
     let menu_row_r: u8 = menu_outer_r.saturating_sub(menu_margin as u8);
-    let menu_inner_w = (combo_w - f32::from(menu_margin) * 2.0).max(80.0);
+    let menu_inner_w = (menu_w - f32::from(menu_margin) * 2.0).max(80.0);
     let menu_frame = egui::Frame::NONE
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.surface_rim()))
@@ -2198,7 +2217,7 @@ fn draw_library_sort_combo(
     egui::Popup::menu(&response)
         .gap(4.0)
         .frame(menu_frame)
-        .width(combo_w)
+        .width(menu_w)
         .show(|ui| {
             ui.set_min_width(menu_inner_w);
             ui.set_max_width(menu_inner_w);
@@ -5994,11 +6013,12 @@ mod tests {
 
         // Verify the open sort dropdown keeps the trigger borderless/transparent and shows
         // Type / Date / Name with the active row highlighted.
-        let mut date_rect = None;
-        fn find_label(shape: &egui::Shape, label: &str, out: &mut Option<Rect>) {
+        let mut date_info = None;
+        fn find_label(shape: &egui::Shape, label: &str, out: &mut Option<(Rect, Color32)>) {
             match shape {
                 egui::Shape::Text(text) if text.galley.text() == label => {
-                    *out = Some(text.visual_bounding_rect());
+                    let color = text.override_text_color.unwrap_or(text.fallback_color);
+                    *out = Some((text.visual_bounding_rect(), color));
                 }
                 egui::Shape::Vec(items) => {
                     for item in items {
@@ -6009,12 +6029,64 @@ mod tests {
             }
         }
         for cs in &shapes {
-            find_label(&cs.shape, "Date", &mut date_rect);
+            find_label(&cs.shape, "Date", &mut date_info);
         }
-        let date_pos = date_rect.expect("Date label in utility bar").center();
+        let (date_rect, date_color) = date_info.expect("Date label in utility bar");
+        let date_pos = date_rect.center();
+        assert_eq!(
+            date_color,
+            Tokens::light().icon_fg_muted,
+            "expected sort dropdown label color at rest to match icons (icon_fg_muted)"
+        );
         assert!(
             (date_pos.y - bar_row_rect.center().y).abs() <= 1.0,
             "expected Date label centered vertically in utility bar row"
+        );
+        let mut chevron_rect = None;
+        fn find_icon_mesh(
+            shape: &egui::Shape,
+            date_rect: Rect,
+            target_size: f32,
+            out: &mut Option<(Rect, Color32)>,
+        ) {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    let r = mesh.calc_bounds();
+                    if r.left() >= date_rect.right() - 1.0
+                        && (r.center().y - date_rect.center().y).abs() <= 2.0
+                        && (r.width() - target_size).abs() <= 1.0
+                        && (r.height() - target_size).abs() <= 1.0
+                    {
+                        let color = mesh
+                            .vertices
+                            .first()
+                            .map(|v| v.color)
+                            .unwrap_or(Color32::TRANSPARENT);
+                        if out.is_none_or(|(prev, _)| r.left() < prev.left()) {
+                            *out = Some((r, color));
+                        }
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        find_icon_mesh(item, date_rect, target_size, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &shapes {
+            find_icon_mesh(&cs.shape, date_rect, 16.0, &mut chevron_rect);
+        }
+        let (chev_r, chev_color) = chevron_rect.expect("chevron icon mesh right of Date label");
+        assert_eq!(
+            chev_color, date_color,
+            "expected sort dropdown label and chevron icon to share the exact same color at rest"
+        );
+        assert!(
+            chev_r.left() - date_rect.right() <= 6.0,
+            "expected Date label close to chevron (got gap {} between {date_rect:?} and {chev_r:?})",
+            chev_r.left() - date_rect.right()
         );
         for (time, pressed) in [(0.10, true), (0.14, false)] {
             let out = ctx.run_ui(
@@ -7144,8 +7216,32 @@ mod tests {
         assert_eq!(app.view.motion.home_view.opacity(), 1.0);
 
         let date_rect = find_text(&settled_shapes, "Date").expect("Date sort control");
-        // In the unified header the icon-only view toggle sits 6px after the 128px sort combo.
-        let view_toggle_pos = pos2(date_rect.left() + 138.0, date_rect.center().y);
+        fn find_view_toggle_center(shape: &egui::Shape, date_rect: Rect, out: &mut Option<Pos2>) {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    let r = mesh.calc_bounds();
+                    if r.left() > date_rect.right()
+                        && (r.center().y - date_rect.center().y).abs() <= 2.0
+                        && (r.width() - 18.0).abs() <= 1.0
+                        && (r.height() - 18.0).abs() <= 1.0
+                        && out.is_none_or(|prev| r.center().x < prev.x)
+                    {
+                        *out = Some(r.center());
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        find_view_toggle_center(item, date_rect, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut toggle_center = None;
+        for cs in &settled_shapes {
+            find_view_toggle_center(&cs.shape, date_rect, &mut toggle_center);
+        }
+        let view_toggle_pos = toggle_center.expect("view toggle icon right of Date sort control");
         let mut click_out = None;
         for pressed in [true, false] {
             t += 0.02;
