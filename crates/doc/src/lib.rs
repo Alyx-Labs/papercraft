@@ -3238,19 +3238,51 @@ pub enum PaperTemplate {
     WeeklyPlanner,
     MonthlyPlanner,
     Checklist,
+    RuledPlain,
+    EngineeringGrid,
+    CrossGrid,
+    MeetingNotes,
+    CornellGrid,
+    TwoColumn,
+    HandwritingGuide,
+    CharacterGrid,
+    DailyPlanner,
+    HabitTracker,
+    PriorityMatrix,
+    KanbanBoard,
+    HexGrid,
+    GuitarTab,
+    Storyboard,
+    CoordinateGrid,
 }
 
 impl PaperTemplate {
     pub const ALL: &[Self] = &[
         Self::RuledNarrow,
         Self::RuledWide,
+        Self::RuledPlain,
         Self::Grid,
+        Self::EngineeringGrid,
         Self::Dotted,
+        Self::CrossGrid,
         Self::Cornell,
+        Self::CornellGrid,
+        Self::MeetingNotes,
+        Self::TwoColumn,
+        Self::HandwritingGuide,
+        Self::CharacterGrid,
         Self::Isometric,
+        Self::HexGrid,
+        Self::CoordinateGrid,
         Self::MusicStaff,
+        Self::GuitarTab,
+        Self::Storyboard,
+        Self::DailyPlanner,
         Self::WeeklyPlanner,
         Self::MonthlyPlanner,
+        Self::HabitTracker,
+        Self::PriorityMatrix,
+        Self::KanbanBoard,
         Self::Checklist,
         Self::Blank,
     ];
@@ -3268,6 +3300,22 @@ impl PaperTemplate {
             Self::WeeklyPlanner => "Weekly Planner",
             Self::MonthlyPlanner => "Monthly Planner",
             Self::Checklist => "Checklist",
+            Self::RuledPlain => "Ruled (No Margin)",
+            Self::EngineeringGrid => "Engineering Grid",
+            Self::CrossGrid => "Cross Grid",
+            Self::MeetingNotes => "Meeting Notes",
+            Self::CornellGrid => "Cornell Grid",
+            Self::TwoColumn => "Two-Column Notes",
+            Self::HandwritingGuide => "Handwriting Guide",
+            Self::CharacterGrid => "Character Grid",
+            Self::DailyPlanner => "Daily Planner",
+            Self::HabitTracker => "Habit Tracker",
+            Self::PriorityMatrix => "Priority Matrix",
+            Self::KanbanBoard => "Kanban Board",
+            Self::HexGrid => "Hexagonal Grid",
+            Self::GuitarTab => "Guitar Tab",
+            Self::Storyboard => "Storyboard",
+            Self::CoordinateGrid => "Coordinate Axes",
         }
     }
 
@@ -3295,6 +3343,54 @@ impl PaperTemplate {
             }
             Self::Checklist => {
                 "Dedicated checkbox margin paired with clean ruled lines for tasks and lists."
+            }
+            Self::RuledPlain => {
+                "Clean edge-to-edge horizontal ruling without a vertical margin line."
+            }
+            Self::EngineeringGrid => {
+                "Fine 5x5 sub-grid with emphasized major divisions for technical work."
+            }
+            Self::CrossGrid => {
+                "Minimalist crosshair markers that guide alignment with maximum white space."
+            }
+            Self::MeetingNotes => {
+                "Structured header for date and attendees, ruled notes, and bottom action items."
+            }
+            Self::CornellGrid => {
+                "Cornell cue column and summary paired with a square grid for diagrams and math."
+            }
+            Self::TwoColumn => {
+                "Split dual-column layout for vocabulary, comparisons, and side-by-side notes."
+            }
+            Self::HandwritingGuide => {
+                "Four-line lettering bands with dashed midlines for calligraphy and penmanship."
+            }
+            Self::CharacterGrid => {
+                "Square practice boxes with dashed quadrant guides for character writing."
+            }
+            Self::DailyPlanner => {
+                "Hourly timeline paired with top priorities, task checkboxes, and daily notes."
+            }
+            Self::HabitTracker => {
+                "Monthly 31-day habit grid with rows for tracking daily routines and streaks."
+            }
+            Self::PriorityMatrix => {
+                "Four-quadrant urgency and importance grid for prioritizing tasks and decisions."
+            }
+            Self::KanbanBoard => {
+                "Three-column workflow board for organizing tasks across To Do, In Progress, and Done."
+            }
+            Self::HexGrid => {
+                "Regular hexagonal mesh for organic chemistry rings, diagrams, and spatial maps."
+            }
+            Self::GuitarTab => {
+                "Six-string tablature staves with barlines for guitar, bass, and fretted instruments."
+            }
+            Self::Storyboard => {
+                "Widescreen 16:9 panels paired with caption lines for visual planning and scripts."
+            }
+            Self::CoordinateGrid => {
+                "Cartesian square grid with centered X and Y axes and tick marks for graphing."
             }
         }
     }
@@ -3402,6 +3498,67 @@ fn push_clipped_line(
             stroke_width,
         });
     }
+}
+
+fn push_clipped_dashed_line(
+    geom: &mut PaperGeometry,
+    start: [f32; 2],
+    end: [f32; 2],
+    bounds: (f32, f32),
+    dash_gap: (f32, f32),
+    stroke_width: f32,
+) {
+    let Some((cx1, cy1, cx2, cy2)) =
+        clip_segment_to_bounds(start[0], start[1], end[0], end[1], bounds.0, bounds.1)
+    else {
+        return;
+    };
+    let dx = cx2 - cx1;
+    let dy = cy2 - cy1;
+    let len = dx.hypot(dy);
+    let dash = dash_gap.0.max(2.0);
+    let gap = dash_gap.1.max(2.0);
+    let pitch = dash + gap;
+    if !len.is_finite() || len < 1.0 || !pitch.is_finite() {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let max_dashes = 512_usize;
+    let effective_pitch = pitch.max(len / max_dashes as f32);
+    let effective_dash = dash.min(effective_pitch * 0.7);
+    let mut dist = 0.0_f32;
+    let mut emitted = 0_usize;
+    while dist < len && emitted < max_dashes {
+        let seg_end = (dist + effective_dash).min(len);
+        if seg_end - dist >= 0.5 {
+            geom.lines.push(PaperLine {
+                x1: cx1 + ux * dist,
+                y1: cy1 + uy * dist,
+                x2: cx1 + ux * seg_end,
+                y2: cy1 + uy * seg_end,
+                accent: false,
+                dashed: true,
+                stroke_width,
+            });
+        }
+        dist += effective_pitch;
+        emitted += 1;
+    }
+}
+
+fn push_clipped_rect(
+    geom: &mut PaperGeometry,
+    rect: [f32; 4],
+    bounds: (f32, f32),
+    accent: bool,
+    stroke_width: f32,
+) {
+    let [x0, y0, x1, y1] = rect;
+    push_clipped_line(geom, [x0, y0], [x1, y0], bounds, accent, stroke_width);
+    push_clipped_line(geom, [x1, y0], [x1, y1], bounds, accent, stroke_width);
+    push_clipped_line(geom, [x1, y1], [x0, y1], bounds, accent, stroke_width);
+    push_clipped_line(geom, [x0, y1], [x0, y0], bounds, accent, stroke_width);
 }
 
 /// Computes deterministic vector paper geometry for `template` sized to `(width, height)`.
@@ -3724,6 +3881,22 @@ pub fn paper_template_geometry(width: u32, height: u32, template: PaperTemplate)
                 y += row_spacing;
             }
         }
+        PaperTemplate::RuledPlain => push_ruled_plain_template(&mut geom, w, h),
+        PaperTemplate::EngineeringGrid => push_engineering_grid_template(&mut geom, w, h),
+        PaperTemplate::CrossGrid => push_cross_grid_template(&mut geom, w, h),
+        PaperTemplate::MeetingNotes => push_meeting_notes_template(&mut geom, w, h),
+        PaperTemplate::CornellGrid => push_cornell_grid_template(&mut geom, w, h),
+        PaperTemplate::TwoColumn => push_two_column_template(&mut geom, w, h),
+        PaperTemplate::HandwritingGuide => push_handwriting_guide_template(&mut geom, w, h),
+        PaperTemplate::CharacterGrid => push_character_grid_template(&mut geom, w, h),
+        PaperTemplate::DailyPlanner => push_daily_planner_template(&mut geom, w, h),
+        PaperTemplate::HabitTracker => push_habit_tracker_template(&mut geom, w, h),
+        PaperTemplate::PriorityMatrix => push_priority_matrix_template(&mut geom, w, h),
+        PaperTemplate::KanbanBoard => push_kanban_board_template(&mut geom, w, h),
+        PaperTemplate::HexGrid => push_hex_grid_template(&mut geom, w, h),
+        PaperTemplate::GuitarTab => push_guitar_tab_template(&mut geom, w, h),
+        PaperTemplate::Storyboard => push_storyboard_template(&mut geom, w, h),
+        PaperTemplate::CoordinateGrid => push_coordinate_grid_template(&mut geom, w, h),
     }
     geom
 }
@@ -3752,6 +3925,926 @@ fn push_cornell_template(geom: &mut PaperGeometry, w: f32, h: f32) {
         push_clipped_line(geom, [0.0, sy], [w, sy], b, false, 1.0);
         sy += 40.0;
     }
+}
+
+fn push_ruled_plain_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let spacing = 38.0_f32;
+    let top_y = (h * 0.06).clamp(32.0, 96.0).min(h * 0.25);
+    let mut y = top_y;
+    while y <= h - 20.0 {
+        push_clipped_line(geom, [0.0, y], [w, y], b, false, 1.0);
+        y += spacing;
+    }
+}
+
+fn push_engineering_grid_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let step = 20.0_f32;
+    let mut col = 1_u32;
+    while (col as f32) * step < w {
+        let x = (col as f32) * step;
+        let major = col.is_multiple_of(5);
+        push_clipped_line(
+            geom,
+            [x, 0.0],
+            [x, h],
+            b,
+            major,
+            if major { 1.25 } else { 0.7 },
+        );
+        col += 1;
+    }
+    let mut row = 1_u32;
+    while (row as f32) * step < h {
+        let y = (row as f32) * step;
+        let major = row.is_multiple_of(5);
+        push_clipped_line(
+            geom,
+            [0.0, y],
+            [w, y],
+            b,
+            major,
+            if major { 1.25 } else { 0.7 },
+        );
+        row += 1;
+    }
+}
+
+fn push_cross_grid_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let step = 40.0_f32;
+    let arm = 4.0_f32;
+    let mut y = step;
+    while y < h - 8.0 {
+        let mut x = step;
+        while x < w - 8.0 {
+            push_clipped_line(geom, [x - arm, y], [x + arm, y], b, false, 0.9);
+            push_clipped_line(geom, [x, y - arm], [x, y + arm], b, false, 0.9);
+            x += step;
+        }
+        y += step;
+    }
+}
+
+fn push_meeting_notes_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.055).clamp(24.0, 68.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.045).clamp(28.0, 68.0);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 56.0);
+    if right_x - margin_x < 120.0 || bottom_y - top_y < 180.0 {
+        return;
+    }
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y,
+        font_size: 20.0,
+        text: "MEETING NOTES",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, top_y + 28.0],
+        [right_x, top_y + 28.0],
+        b,
+        true,
+        1.6,
+    );
+
+    let date_x = margin_x + (right_x - margin_x) * 0.68;
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y + 40.0,
+        font_size: 12.0,
+        text: "TOPIC",
+        accent: true,
+    });
+    geom.labels.push(PaperLabel {
+        x: date_x,
+        y: top_y + 40.0,
+        font_size: 12.0,
+        text: "DATE",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, top_y + 68.0],
+        [right_x, top_y + 68.0],
+        b,
+        false,
+        1.0,
+    );
+
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y + 78.0,
+        font_size: 12.0,
+        text: "ATTENDEES",
+        accent: true,
+    });
+    let notes_top = top_y + 106.0;
+    push_clipped_line(
+        geom,
+        [margin_x, notes_top],
+        [right_x, notes_top],
+        b,
+        true,
+        1.4,
+    );
+
+    let actions_top = (notes_top + (bottom_y - notes_top) * 0.72)
+        .min(bottom_y - 110.0)
+        .max(notes_top + 60.0);
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: notes_top + 10.0,
+        font_size: 13.0,
+        text: "NOTES",
+        accent: true,
+    });
+    let mut ly = notes_top + 40.0;
+    while ly < actions_top - 12.0 {
+        push_clipped_line(geom, [margin_x, ly], [right_x, ly], b, false, 0.95);
+        ly += 32.0;
+    }
+
+    push_clipped_line(
+        geom,
+        [margin_x, actions_top],
+        [right_x, actions_top],
+        b,
+        true,
+        1.4,
+    );
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: actions_top + 10.0,
+        font_size: 13.0,
+        text: "ACTION ITEMS",
+        accent: true,
+    });
+    let box_size = 15.0_f32;
+    let mut ay = actions_top + 44.0;
+    while ay <= bottom_y - 6.0 {
+        geom.checkboxes.push(PaperBox {
+            x: margin_x + 4.0,
+            y: ay - box_size - 4.0,
+            size: box_size,
+        });
+        push_clipped_line(geom, [margin_x + 28.0, ay], [right_x, ay], b, false, 0.95);
+        ay += 34.0;
+    }
+}
+
+fn push_cornell_grid_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let top_y = (h * 0.09).clamp(64.0, 148.0).min(h * 0.25);
+    let min_summary = (top_y + 40.0).min(h * 0.65);
+    let max_summary = (h - 48.0).max(min_summary).min(h);
+    let summary_y = (h * 0.80).clamp(min_summary, max_summary);
+    let cue_x = if w >= 240.0 {
+        (w * 0.27).clamp(120.0, w - 120.0)
+    } else {
+        (w * 0.27).clamp(0.0, w)
+    };
+    push_clipped_line(geom, [0.0, top_y], [w, top_y], b, true, 1.5);
+    push_clipped_line(geom, [0.0, summary_y], [w, summary_y], b, true, 1.5);
+    push_clipped_line(geom, [cue_x, top_y], [cue_x, summary_y], b, true, 1.5);
+
+    let step = 32.0_f32;
+    let mut gx = cue_x + step;
+    while gx < w - 6.0 {
+        push_clipped_line(geom, [gx, top_y], [gx, summary_y], b, false, 0.85);
+        gx += step;
+    }
+    let mut gy = top_y + step;
+    while gy < summary_y - 6.0 {
+        push_clipped_line(geom, [cue_x, gy], [w, gy], b, false, 0.85);
+        gy += step;
+    }
+    let mut sy = summary_y + 36.0;
+    while sy < h - 16.0 {
+        push_clipped_line(geom, [0.0, sy], [w, sy], b, false, 0.95);
+        sy += 36.0;
+    }
+}
+
+fn push_two_column_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.05).clamp(20.0, 60.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.075).clamp(40.0, 112.0).min(h * 0.25);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 52.0);
+    if right_x - margin_x < 64.0 || bottom_y - top_y < 48.0 {
+        return;
+    }
+    let mid_x = w * 0.5;
+    let gutter = ((right_x - margin_x) * 0.02).clamp(6.0, 14.0);
+    push_clipped_line(geom, [margin_x, top_y], [right_x, top_y], b, true, 1.5);
+    push_clipped_line(geom, [mid_x, top_y], [mid_x, bottom_y], b, true, 1.4);
+    let mut y = top_y + 34.0;
+    while y <= bottom_y - 8.0 {
+        push_clipped_line(geom, [margin_x, y], [mid_x - gutter, y], b, false, 0.95);
+        push_clipped_line(geom, [mid_x + gutter, y], [right_x, y], b, false, 0.95);
+        y += 34.0;
+    }
+}
+
+fn push_handwriting_guide_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.055).clamp(20.0, 64.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.055).clamp(28.0, 76.0);
+    let bottom_y = h - (h * 0.045).clamp(20.0, 60.0);
+    if right_x - margin_x < 48.0 || bottom_y - top_y < 60.0 {
+        return;
+    }
+    let band_h = 60.0_f32;
+    let band_pitch = 86.0_f32;
+    let mut band_top = top_y;
+    while band_top + band_h <= bottom_y {
+        let y_asc = band_top;
+        let y_mid = band_top + 18.0;
+        let y_base = band_top + 42.0;
+        let y_desc = band_top + band_h;
+        push_clipped_line(geom, [margin_x, y_asc], [right_x, y_asc], b, false, 0.85);
+        push_clipped_dashed_line(
+            geom,
+            [margin_x, y_mid],
+            [right_x, y_mid],
+            b,
+            (10.0, 8.0),
+            0.9,
+        );
+        push_clipped_line(geom, [margin_x, y_base], [right_x, y_base], b, true, 1.35);
+        push_clipped_line(geom, [margin_x, y_desc], [right_x, y_desc], b, false, 0.85);
+        band_top += band_pitch;
+    }
+}
+
+fn push_character_grid_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.055).clamp(20.0, 64.0);
+    let top_y = (h * 0.055).clamp(24.0, 72.0);
+    let bottom_y = h - (h * 0.045).clamp(20.0, 56.0);
+    let cell = 72.0_f32;
+    let col_gap = 12.0_f32;
+    let row_gap = 14.0_f32;
+    let pitch_x = cell + col_gap;
+    let pitch_y = cell + row_gap;
+    let avail_w = w - 2.0 * margin_x;
+    let avail_h = bottom_y - top_y;
+    if avail_w < cell || avail_h < cell {
+        return;
+    }
+    let cols = (((avail_w + col_gap) / pitch_x).floor() as usize).clamp(1, 32);
+    let rows = (((avail_h + row_gap) / pitch_y).floor() as usize).clamp(1, 40);
+    let total_w = cols as f32 * pitch_x - col_gap;
+    let start_x = ((w - total_w) * 0.5).max(margin_x);
+    for r in 0..rows {
+        let y0 = top_y + r as f32 * pitch_y;
+        let y1 = y0 + cell;
+        let ym = y0 + cell * 0.5;
+        for c in 0..cols {
+            let x0 = start_x + c as f32 * pitch_x;
+            let x1 = x0 + cell;
+            let xm = x0 + cell * 0.5;
+            push_clipped_rect(geom, [x0, y0, x1, y1], b, true, 1.15);
+            push_clipped_dashed_line(geom, [x0 + 3.0, ym], [x1 - 3.0, ym], b, (7.0, 5.0), 0.75);
+            push_clipped_dashed_line(geom, [xm, y0 + 3.0], [xm, y1 - 3.0], b, (7.0, 5.0), 0.75);
+        }
+    }
+}
+
+fn push_daily_planner_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.05).clamp(24.0, 64.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.045).clamp(28.0, 68.0);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 56.0);
+    let header_y = top_y + 30.0;
+    let body_top = header_y + 16.0;
+    if right_x - margin_x < 180.0 || bottom_y - body_top < 180.0 {
+        return;
+    }
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y,
+        font_size: 20.0,
+        text: "DAILY PLANNER",
+        accent: true,
+    });
+    geom.labels.push(PaperLabel {
+        x: (right_x - 160.0).max(margin_x + 180.0),
+        y: top_y + 6.0,
+        font_size: 13.0,
+        text: "DATE",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, header_y],
+        [right_x, header_y],
+        b,
+        true,
+        1.6,
+    );
+
+    let split_x = margin_x + (right_x - margin_x) * 0.48;
+    push_clipped_line(geom, [split_x, body_top], [split_x, bottom_y], b, true, 1.3);
+
+    push_daily_schedule_column(geom, [margin_x, body_top, split_x - 14.0, bottom_y], b);
+    push_daily_tasks_column(geom, [split_x + 16.0, body_top, right_x, bottom_y], b);
+}
+
+fn push_daily_schedule_column(geom: &mut PaperGeometry, rect: [f32; 4], b: (f32, f32)) {
+    let [left, top, right, bottom] = rect;
+    geom.labels.push(PaperLabel {
+        x: left,
+        y: top,
+        font_size: 13.0,
+        text: "SCHEDULE",
+        accent: true,
+    });
+    let hours = [
+        "06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00",
+        "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00",
+    ];
+    let list_top = top + 28.0;
+    let slot_h = ((bottom - list_top) / hours.len() as f32).max(16.0);
+    for (idx, &hour) in hours.iter().enumerate() {
+        let y = list_top + idx as f32 * slot_h;
+        if y + 10.0 > bottom {
+            break;
+        }
+        geom.labels.push(PaperLabel {
+            x: left + 2.0,
+            y,
+            font_size: 11.0,
+            text: hour,
+            accent: false,
+        });
+        let line_y = y + 14.0;
+        push_clipped_line(geom, [left + 46.0, line_y], [right, line_y], b, false, 0.9);
+    }
+}
+
+fn push_daily_tasks_column(geom: &mut PaperGeometry, rect: [f32; 4], b: (f32, f32)) {
+    let [left, top, right, bottom] = rect;
+    let span = bottom - top;
+    let todo_top = top + span * 0.27;
+    let notes_top = top + span * 0.66;
+    let box_size = 14.0_f32;
+
+    geom.labels.push(PaperLabel {
+        x: left,
+        y: top,
+        font_size: 13.0,
+        text: "TOP PRIORITIES",
+        accent: true,
+    });
+    let mut py = top + 34.0;
+    for _ in 0..3 {
+        if py > todo_top - 10.0 {
+            break;
+        }
+        geom.checkboxes.push(PaperBox {
+            x: left + 2.0,
+            y: py - box_size - 4.0,
+            size: box_size,
+        });
+        push_clipped_line(geom, [left + 24.0, py], [right, py], b, false, 0.95);
+        py += 34.0;
+    }
+
+    push_clipped_line(
+        geom,
+        [left, todo_top - 6.0],
+        [right, todo_top - 6.0],
+        b,
+        true,
+        1.2,
+    );
+    geom.labels.push(PaperLabel {
+        x: left,
+        y: todo_top + 4.0,
+        font_size: 13.0,
+        text: "TO-DO",
+        accent: true,
+    });
+    let mut ty = todo_top + 38.0;
+    while ty < notes_top - 12.0 {
+        geom.checkboxes.push(PaperBox {
+            x: left + 2.0,
+            y: ty - box_size - 4.0,
+            size: box_size,
+        });
+        push_clipped_line(geom, [left + 24.0, ty], [right, ty], b, false, 0.95);
+        ty += 34.0;
+    }
+
+    push_clipped_line(
+        geom,
+        [left, notes_top - 6.0],
+        [right, notes_top - 6.0],
+        b,
+        true,
+        1.2,
+    );
+    geom.labels.push(PaperLabel {
+        x: left,
+        y: notes_top + 4.0,
+        font_size: 13.0,
+        text: "NOTES",
+        accent: true,
+    });
+    let mut ny = notes_top + 36.0;
+    while ny <= bottom - 6.0 {
+        push_clipped_line(geom, [left, ny], [right, ny], b, false, 0.95);
+        ny += 32.0;
+    }
+}
+
+fn push_habit_tracker_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.045).clamp(20.0, 56.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.045).clamp(28.0, 68.0);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 56.0);
+    let grid_top = top_y + 44.0;
+    if right_x - margin_x < 220.0 || bottom_y - grid_top < 120.0 {
+        return;
+    }
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y,
+        font_size: 20.0,
+        text: "HABIT TRACKER",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, top_y + 28.0],
+        [right_x, top_y + 28.0],
+        b,
+        true,
+        1.6,
+    );
+
+    let habit_w = ((right_x - margin_x) * 0.28).clamp(110.0, 280.0);
+    let days_left = margin_x + habit_w;
+    let day_w = (right_x - days_left) / 31.0;
+    let header_h = 28.0_f32;
+    let row_h = 34.0_f32;
+    let notes_reserve = if bottom_y - grid_top > 360.0 {
+        110.0
+    } else {
+        0.0
+    };
+    let max_rows =
+        (((bottom_y - notes_reserve - grid_top - header_h) / row_h).floor() as usize).clamp(1, 28);
+    let grid_bottom = grid_top + header_h + max_rows as f32 * row_h;
+
+    push_clipped_rect(
+        geom,
+        [margin_x, grid_top, right_x, grid_bottom],
+        b,
+        true,
+        1.35,
+    );
+    push_clipped_line(
+        geom,
+        [days_left, grid_top],
+        [days_left, grid_bottom],
+        b,
+        true,
+        1.3,
+    );
+    push_clipped_line(
+        geom,
+        [margin_x, grid_top + header_h],
+        [right_x, grid_top + header_h],
+        b,
+        true,
+        1.25,
+    );
+    geom.labels.push(PaperLabel {
+        x: margin_x + 8.0,
+        y: grid_top + 7.0,
+        font_size: 12.0,
+        text: "HABIT",
+        accent: true,
+    });
+
+    let day_labels = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+        "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+    ];
+    for (idx, &day_text) in day_labels.iter().enumerate() {
+        let x = days_left + idx as f32 * day_w;
+        if idx > 0 {
+            let week_div = idx.is_multiple_of(7);
+            push_clipped_line(
+                geom,
+                [x, grid_top],
+                [x, grid_bottom],
+                b,
+                week_div,
+                if week_div { 1.05 } else { 0.75 },
+            );
+        }
+        let show_label = day_w >= 18.0 || idx == 0 || (idx + 1).is_multiple_of(5);
+        if show_label {
+            geom.labels.push(PaperLabel {
+                x: x + 2.5,
+                y: grid_top + 8.0,
+                font_size: if day_w >= 22.0 { 10.5 } else { 9.0 },
+                text: day_text,
+                accent: false,
+            });
+        }
+    }
+    for r in 1..max_rows {
+        let y = grid_top + header_h + r as f32 * row_h;
+        push_clipped_line(geom, [margin_x, y], [right_x, y], b, false, 0.85);
+    }
+    if notes_reserve > 0.0 {
+        let notes_y = grid_bottom + 18.0;
+        geom.labels.push(PaperLabel {
+            x: margin_x,
+            y: notes_y,
+            font_size: 13.0,
+            text: "NOTES",
+            accent: true,
+        });
+        let mut ly = notes_y + 28.0;
+        while ly <= bottom_y - 6.0 {
+            push_clipped_line(geom, [margin_x, ly], [right_x, ly], b, false, 0.9);
+            ly += 30.0;
+        }
+    }
+}
+
+fn push_priority_matrix_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.05).clamp(24.0, 64.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.045).clamp(28.0, 68.0);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 56.0);
+    let grid_top = top_y + 44.0;
+    if right_x - margin_x < 120.0 || bottom_y - grid_top < 120.0 {
+        return;
+    }
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y,
+        font_size: 20.0,
+        text: "PRIORITY MATRIX",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, top_y + 28.0],
+        [right_x, top_y + 28.0],
+        b,
+        true,
+        1.6,
+    );
+
+    let mid_x = (margin_x + right_x) * 0.5;
+    let mid_y = (grid_top + bottom_y) * 0.5;
+    push_clipped_rect(geom, [margin_x, grid_top, right_x, bottom_y], b, true, 1.4);
+    push_clipped_line(geom, [mid_x, grid_top], [mid_x, bottom_y], b, true, 1.4);
+    push_clipped_line(geom, [margin_x, mid_y], [right_x, mid_y], b, true, 1.4);
+
+    let quadrants = [
+        ([margin_x, grid_top, mid_x, mid_y], "DO FIRST"),
+        ([mid_x, grid_top, right_x, mid_y], "SCHEDULE"),
+        ([margin_x, mid_y, mid_x, bottom_y], "DELEGATE"),
+        ([mid_x, mid_y, right_x, bottom_y], "LATER"),
+    ];
+    let box_size = 14.0_f32;
+    for ([qx0, qy0, qx1, qy1], title) in quadrants {
+        geom.labels.push(PaperLabel {
+            x: qx0 + 12.0,
+            y: qy0 + 10.0,
+            font_size: 13.0,
+            text: title,
+            accent: true,
+        });
+        let head_line = (qy0 + 30.0).min(qy1 - 4.0);
+        push_clipped_line(
+            geom,
+            [qx0 + 8.0, head_line],
+            [qx1 - 8.0, head_line],
+            b,
+            true,
+            1.0,
+        );
+        let mut ly = head_line + 32.0;
+        while ly < qy1 - 10.0 {
+            geom.checkboxes.push(PaperBox {
+                x: qx0 + 12.0,
+                y: ly - box_size - 4.0,
+                size: box_size,
+            });
+            push_clipped_line(geom, [qx0 + 34.0, ly], [qx1 - 10.0, ly], b, false, 0.85);
+            ly += 32.0;
+        }
+    }
+}
+
+fn push_kanban_board_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.045).clamp(20.0, 56.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.045).clamp(28.0, 68.0);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 56.0);
+    let board_top = top_y + 44.0;
+    if right_x - margin_x < 150.0 || bottom_y - board_top < 120.0 {
+        return;
+    }
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y,
+        font_size: 20.0,
+        text: "KANBAN BOARD",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, top_y + 28.0],
+        [right_x, top_y + 28.0],
+        b,
+        true,
+        1.6,
+    );
+
+    let gap = 14.0_f32;
+    let col_w = ((right_x - margin_x) - 2.0 * gap) / 3.0;
+    let cols = ["TO DO", "IN PROGRESS", "DONE"];
+    let header_h = 30.0_f32;
+    let card_h = 104.0_f32;
+    let box_size = 13.0_f32;
+    for (idx, &title) in cols.iter().enumerate() {
+        let x0 = margin_x + idx as f32 * (col_w + gap);
+        let x1 = x0 + col_w;
+        push_clipped_rect(geom, [x0, board_top, x1, bottom_y], b, true, 1.3);
+        push_clipped_line(
+            geom,
+            [x0, board_top + header_h],
+            [x1, board_top + header_h],
+            b,
+            true,
+            1.2,
+        );
+        geom.labels.push(PaperLabel {
+            x: x0 + 10.0,
+            y: board_top + 8.0,
+            font_size: 13.0,
+            text: title,
+            accent: true,
+        });
+        let mut cy = board_top + header_h;
+        while cy + 36.0 < bottom_y {
+            geom.checkboxes.push(PaperBox {
+                x: x0 + 10.0,
+                y: cy + 12.0,
+                size: box_size,
+            });
+            let next_y = cy + card_h;
+            if next_y < bottom_y - 12.0 {
+                push_clipped_dashed_line(
+                    geom,
+                    [x0 + 8.0, next_y],
+                    [x1 - 8.0, next_y],
+                    b,
+                    (8.0, 6.0),
+                    0.85,
+                );
+            }
+            cy = next_y;
+        }
+    }
+}
+
+fn push_hex_grid_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let r = 28.0_f32;
+    let hex_w = 3.0_f32.sqrt() * r;
+    let half_w = hex_w * 0.5;
+    let row_step = 1.5 * r;
+    let max_rows = ((h / row_step).ceil() as i32).clamp(0, 120);
+    let max_cols = ((w / hex_w).ceil() as i32).clamp(0, 120);
+    for row in -1..=(max_rows + 1) {
+        let cy = row as f32 * row_step;
+        let x_offset = if row.rem_euclid(2) == 1 { half_w } else { 0.0 };
+        for col in -1..=(max_cols + 1) {
+            let cx = col as f32 * hex_w + x_offset;
+            let v_bl = [cx - half_w, cy + r * 0.5];
+            let v_tl = [cx - half_w, cy - r * 0.5];
+            let v_top = [cx, cy - r];
+            let v_tr = [cx + half_w, cy - r * 0.5];
+            push_clipped_line(geom, v_bl, v_tl, b, false, 0.9);
+            push_clipped_line(geom, v_tl, v_top, b, false, 0.9);
+            push_clipped_line(geom, v_top, v_tr, b, false, 0.9);
+        }
+    }
+}
+
+fn push_guitar_tab_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.065).clamp(24.0, 76.0).min(w * 0.2);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.06).clamp(32.0, 96.0);
+    let bottom_limit = h - (h * 0.045).clamp(24.0, 72.0);
+    let line_gap = 10.0_f32;
+    let staff_h = line_gap * 5.0;
+    let staff_pitch = staff_h + 52.0;
+    let usable_w = right_x - margin_x;
+    if usable_w < 64.0 {
+        return;
+    }
+    let mut staff_top = top_y;
+    while staff_top + staff_h <= bottom_limit {
+        for i in 0..6 {
+            let ly = staff_top + i as f32 * line_gap;
+            push_clipped_line(geom, [margin_x, ly], [right_x, ly], b, false, 1.0);
+        }
+        push_clipped_line(
+            geom,
+            [margin_x, staff_top],
+            [margin_x, staff_top + staff_h],
+            b,
+            true,
+            1.4,
+        );
+        push_clipped_line(
+            geom,
+            [right_x, staff_top],
+            [right_x, staff_top + staff_h],
+            b,
+            true,
+            1.4,
+        );
+        for m in 1..4 {
+            let mx = margin_x + usable_w * (m as f32 / 4.0);
+            push_clipped_line(
+                geom,
+                [mx, staff_top],
+                [mx, staff_top + staff_h],
+                b,
+                true,
+                1.0,
+            );
+        }
+        for (idx, letter) in ["T", "A", "B"].iter().enumerate() {
+            geom.labels.push(PaperLabel {
+                x: margin_x + 7.0,
+                y: staff_top + 4.0 + idx as f32 * 14.5,
+                font_size: 11.0,
+                text: letter,
+                accent: true,
+            });
+        }
+        staff_top += staff_pitch;
+    }
+}
+
+fn push_storyboard_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let margin_x = (w * 0.05).clamp(24.0, 64.0);
+    let right_x = w - margin_x;
+    let top_y = (h * 0.045).clamp(28.0, 68.0);
+    let bottom_y = h - (h * 0.04).clamp(20.0, 56.0);
+    let body_top = top_y + 44.0;
+    if right_x - margin_x < 160.0 || bottom_y - body_top < 160.0 {
+        return;
+    }
+    geom.labels.push(PaperLabel {
+        x: margin_x,
+        y: top_y,
+        font_size: 20.0,
+        text: "STORYBOARD",
+        accent: true,
+    });
+    push_clipped_line(
+        geom,
+        [margin_x, top_y + 28.0],
+        [right_x, top_y + 28.0],
+        b,
+        true,
+        1.6,
+    );
+
+    let (cols, rows) = if w > h {
+        (3_usize, 2_usize)
+    } else {
+        (2_usize, 3_usize)
+    };
+    let col_gap = 24.0_f32;
+    let row_gap = 22.0_f32;
+    let slot_w = ((right_x - margin_x) - (cols - 1) as f32 * col_gap) / cols as f32;
+    let slot_h = ((bottom_y - body_top) - (rows - 1) as f32 * row_gap) / rows as f32;
+    let scene_labels = [
+        "SCENE 1", "SCENE 2", "SCENE 3", "SCENE 4", "SCENE 5", "SCENE 6",
+    ];
+    let caption_h = (slot_h * 0.34).clamp(36.0, 96.0);
+    let max_frame_h = (slot_h - caption_h - 18.0).max(24.0);
+    let frame_w = slot_w.min(max_frame_h * (16.0 / 9.0));
+    let frame_h = frame_w * (9.0 / 16.0);
+
+    for r in 0..rows {
+        for c in 0..cols {
+            let idx = r * cols + c;
+            let sx = margin_x + c as f32 * (slot_w + col_gap);
+            let sy = body_top + r as f32 * (slot_h + row_gap);
+            let fx = sx + (slot_w - frame_w) * 0.5;
+            let fy = sy + 16.0;
+            if let Some(&label) = scene_labels.get(idx) {
+                geom.labels.push(PaperLabel {
+                    x: fx,
+                    y: sy,
+                    font_size: 11.0,
+                    text: label,
+                    accent: true,
+                });
+            }
+            push_clipped_rect(geom, [fx, fy, fx + frame_w, fy + frame_h], b, true, 1.4);
+            let cap_top = fy + frame_h + 18.0;
+            let cap_bottom = sy + slot_h;
+            let line_step = ((cap_bottom - cap_top) / 2.5).clamp(16.0, 26.0);
+            for line_idx in 0..3 {
+                let ly = cap_top + line_idx as f32 * line_step;
+                if ly > cap_bottom {
+                    break;
+                }
+                push_clipped_line(geom, [fx, ly], [fx + frame_w, ly], b, false, 0.9);
+            }
+        }
+    }
+}
+
+fn push_coordinate_grid_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let step = 32.0_f32;
+    if w < step * 2.0 || h < step * 2.0 {
+        return;
+    }
+    let cx = ((w * 0.5) / step).round() * step;
+    let cy = ((h * 0.5) / step).round() * step;
+    let cx = cx.clamp(step, w - step);
+    let cy = cy.clamp(step, h - step);
+
+    let mut x = cx - step;
+    while x > 0.0 {
+        push_clipped_line(geom, [x, 0.0], [x, h], b, false, 0.75);
+        push_clipped_line(geom, [x, cy - 5.0], [x, cy + 5.0], b, true, 1.15);
+        x -= step;
+    }
+    let mut x = cx + step;
+    while x < w {
+        push_clipped_line(geom, [x, 0.0], [x, h], b, false, 0.75);
+        push_clipped_line(geom, [x, cy - 5.0], [x, cy + 5.0], b, true, 1.15);
+        x += step;
+    }
+    let mut y = cy - step;
+    while y > 0.0 {
+        push_clipped_line(geom, [0.0, y], [w, y], b, false, 0.75);
+        push_clipped_line(geom, [cx - 5.0, y], [cx + 5.0, y], b, true, 1.15);
+        y -= step;
+    }
+    let mut y = cy + step;
+    while y < h {
+        push_clipped_line(geom, [0.0, y], [w, y], b, false, 0.75);
+        push_clipped_line(geom, [cx - 5.0, y], [cx + 5.0, y], b, true, 1.15);
+        y += step;
+    }
+
+    push_clipped_line(geom, [0.0, cy], [w, cy], b, true, 1.8);
+    push_clipped_line(geom, [cx, 0.0], [cx, h], b, true, 1.8);
+
+    // Axis arrowheads at the positive ends (+X right, +Y top).
+    push_clipped_line(geom, [w - 14.0, cy - 6.0], [w - 2.0, cy], b, true, 1.5);
+    push_clipped_line(geom, [w - 14.0, cy + 6.0], [w - 2.0, cy], b, true, 1.5);
+    push_clipped_line(geom, [cx - 6.0, 14.0], [cx, 2.0], b, true, 1.5);
+    push_clipped_line(geom, [cx + 6.0, 14.0], [cx, 2.0], b, true, 1.5);
+
+    geom.labels.push(PaperLabel {
+        x: (w - 24.0).max(4.0),
+        y: (cy - 22.0).max(4.0),
+        font_size: 13.0,
+        text: "X",
+        accent: true,
+    });
+    geom.labels.push(PaperLabel {
+        x: (cx + 10.0).min(w - 16.0),
+        y: 8.0,
+        font_size: 13.0,
+        text: "Y",
+        accent: true,
+    });
 }
 
 /// Paper surface tint presets.
@@ -13651,7 +14744,7 @@ mod tests {
 
     #[test]
     fn paper_template_geometry_covers_new_templates_within_page_bounds() {
-        assert_eq!(PaperTemplate::ALL.len(), 11);
+        assert_eq!(PaperTemplate::ALL.len(), 27);
         for &tpl in PaperTemplate::ALL {
             assert!(!tpl.label().is_empty());
             assert!(!tpl.description().is_empty());
@@ -13669,14 +14762,32 @@ mod tests {
                 PaperTemplate::Dotted => {
                     assert!(!geom.dots.is_empty());
                 }
-                PaperTemplate::Isometric | PaperTemplate::MusicStaff => {
+                PaperTemplate::Isometric
+                | PaperTemplate::MusicStaff
+                | PaperTemplate::RuledPlain
+                | PaperTemplate::EngineeringGrid
+                | PaperTemplate::CrossGrid
+                | PaperTemplate::CornellGrid
+                | PaperTemplate::TwoColumn
+                | PaperTemplate::HandwritingGuide
+                | PaperTemplate::CharacterGrid
+                | PaperTemplate::HexGrid => {
                     assert!(!geom.lines.is_empty());
                 }
-                PaperTemplate::WeeklyPlanner | PaperTemplate::MonthlyPlanner => {
+                PaperTemplate::WeeklyPlanner
+                | PaperTemplate::MonthlyPlanner
+                | PaperTemplate::HabitTracker
+                | PaperTemplate::GuitarTab
+                | PaperTemplate::Storyboard
+                | PaperTemplate::CoordinateGrid => {
                     assert!(!geom.lines.is_empty());
                     assert!(!geom.labels.is_empty());
                 }
-                PaperTemplate::Checklist => {
+                PaperTemplate::Checklist
+                | PaperTemplate::MeetingNotes
+                | PaperTemplate::DailyPlanner
+                | PaperTemplate::PriorityMatrix
+                | PaperTemplate::KanbanBoard => {
                     assert!(!geom.lines.is_empty());
                     assert!(!geom.checkboxes.is_empty());
                     assert!(!geom.labels.is_empty());

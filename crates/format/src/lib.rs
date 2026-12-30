@@ -469,6 +469,22 @@ mod tests {
             PaperTemplate::WeeklyPlanner,
             PaperTemplate::MonthlyPlanner,
             PaperTemplate::Checklist,
+            PaperTemplate::RuledPlain,
+            PaperTemplate::EngineeringGrid,
+            PaperTemplate::CrossGrid,
+            PaperTemplate::MeetingNotes,
+            PaperTemplate::CornellGrid,
+            PaperTemplate::TwoColumn,
+            PaperTemplate::HandwritingGuide,
+            PaperTemplate::CharacterGrid,
+            PaperTemplate::DailyPlanner,
+            PaperTemplate::HabitTracker,
+            PaperTemplate::PriorityMatrix,
+            PaperTemplate::KanbanBoard,
+            PaperTemplate::HexGrid,
+            PaperTemplate::GuitarTab,
+            PaperTemplate::Storyboard,
+            PaperTemplate::CoordinateGrid,
         ] {
             doc.add_page(Some(tpl), None).unwrap();
         }

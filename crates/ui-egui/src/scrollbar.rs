@@ -6,10 +6,12 @@
 
 use std::time::Duration;
 
-use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2};
+use egui::{
+    Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, pos2,
+};
 
 use crate::PaperCraftApp;
-use crate::motion::{clamp01, lerp_color, lerp_f32, sanitize_dt, smooth_damp_f32};
+use crate::motion::{clamp01, ease_out_cubic, lerp_color, lerp_f32};
 use crate::stylus::PointerDeviceKind;
 use crate::theme::Tokens;
 
@@ -52,10 +54,16 @@ pub(crate) const INTERACT_HANDLE_OPACITY: f32 = 0.58;
 
 /// How long (seconds) the scrollbar remains gently awake after scroll offset stops moving.
 const SCROLL_HOLD_DURATION_S: f32 = 0.42;
-/// Exponential smoothing rate when expanding toward hover/drag width (~130 ms to 95%).
-const EXPAND_DAMP_RATE: f32 = 22.0;
-/// Exponential smoothing rate when relaxing back to rest width (~230 ms to 95%).
-const SETTLE_DAMP_RATE: f32 = 13.0;
+/// Duration (seconds) to expand toward hover or drag width.
+const EXPAND_DURATION_S: f32 = 0.13;
+/// Duration (seconds) to relax cleanly back toward rest or scroll-active width.
+const SETTLE_DURATION_S: f32 = 0.18;
+/// First-frame step cap when waking from an idle settled state (prevents hover-exit jumps).
+const WAKEUP_STEP_CAP_S: f32 = 1.0 / 60.0;
+/// Step cap while already animating continuously across brief frame drops.
+const CONTINUOUS_STEP_CAP_S: f32 = 0.05;
+/// Minimum proportional duration scale for short partial transitions and mid-flight reversals.
+const MIN_RAMP_SPAN_SCALE: f32 = 0.45;
 /// Minimum cross-axis clearance between scrollbar pills and container edges.
 const TRACK_EDGE_PADDING: f32 = 2.0;
 /// Minimum scrollable track span (logical points) required before displaying a scrollbar.
@@ -197,15 +205,123 @@ pub(crate) struct ScrollBarOutcome {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct RampChannel {
+    start: f32,
+    current: f32,
+    target: f32,
+    progress: f32,
+    duration_s: f32,
+}
+
+impl RampChannel {
+    #[inline]
+    const fn settled(value: f32) -> Self {
+        Self {
+            start: value,
+            current: value,
+            target: value,
+            progress: 1.0,
+            duration_s: SETTLE_DURATION_S,
+        }
+    }
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.start.is_finite()
+            && self.current.is_finite()
+            && self.target.is_finite()
+            && self.progress.is_finite()
+            && self.duration_s.is_finite()
+            && self.duration_s > 0.0
+    }
+
+    #[inline]
+    fn is_animating(self) -> bool {
+        self.progress < 1.0
+    }
+
+    fn step(&mut self, target: f32, base_duration_s: f32, dt: f32, full_span: f32, eps: f32) {
+        let safe_target = sanitize_finite(target, self.current);
+        let safe_dur = if base_duration_s.is_finite() && base_duration_s > 1e-3 {
+            base_duration_s
+        } else {
+            SETTLE_DURATION_S
+        };
+
+        if (self.target - safe_target).abs() > eps {
+            if (self.current - safe_target).abs() <= eps {
+                self.start = safe_target;
+                self.current = safe_target;
+                self.target = safe_target;
+                self.progress = 1.0;
+                self.duration_s = safe_dur;
+            } else {
+                let span = (safe_target - self.current).abs();
+                let span_scale = if full_span > 1e-4 {
+                    clamp01(span / full_span)
+                        .sqrt()
+                        .clamp(MIN_RAMP_SPAN_SCALE, 1.0)
+                } else {
+                    1.0
+                };
+                self.start = self.current;
+                self.target = safe_target;
+                self.progress = 0.0;
+                self.duration_s = (safe_dur * span_scale).max(1e-3);
+            }
+        }
+
+        if dt > 0.0 && self.progress < 1.0 {
+            self.progress = clamp01(self.progress + dt / self.duration_s);
+            self.current = if self.progress >= 1.0 {
+                self.target
+            } else {
+                lerp_f32(self.start, self.target, ease_out_cubic(self.progress))
+            };
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 struct ScrollBarAnimState {
-    width_px: f32,
-    hover_t: f32,
-    active_t: f32,
-    scroll_t: f32,
+    width: RampChannel,
+    hover_t: RampChannel,
+    active_t: RampChannel,
+    scroll_t: RampChannel,
     last_offset: f32,
-    scroll_hold_remaining_s: f32,
+    scroll_hold_until_s: Option<f64>,
     grab_offset: Option<f32>,
-    last_pass_nr: u64,
+    last_time_s: f64,
+}
+
+impl ScrollBarAnimState {
+    #[inline]
+    fn is_finite(&self) -> bool {
+        self.width.is_finite()
+            && self.hover_t.is_finite()
+            && self.active_t.is_finite()
+            && self.scroll_t.is_finite()
+            && self.last_offset.is_finite()
+            && self.last_time_s.is_finite()
+            && self.scroll_hold_until_s.is_none_or(f64::is_finite)
+    }
+
+    #[inline]
+    fn is_animating(&self) -> bool {
+        self.width.is_animating()
+            || self.hover_t.is_animating()
+            || self.active_t.is_animating()
+            || self.scroll_t.is_animating()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScrollBarAnimInput {
+    now_s: f64,
+    display_offset: f32,
+    is_hovered: bool,
+    is_dragging: bool,
+    metrics: ScrollBarMetrics,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -396,41 +512,121 @@ pub(crate) fn offset_from_thumb_pointer(
     (norm * max_offset).clamp(0.0, max_offset)
 }
 
-fn step_anim_value(current: f32, target: f32, rate: f32, dt: f32, eps: f32) -> (f32, bool) {
-    let next = smooth_damp_f32(current, target, rate, dt);
-    if (next - target).abs() <= eps {
-        (target, false)
-    } else {
-        (next, true)
-    }
-}
-
 fn load_or_init_anim_state(
     ctx: &egui::Context,
     id: Id,
     rest_width: f32,
     current_offset: f32,
-    pass_nr: u64,
+    now_s: f64,
 ) -> ScrollBarAnimState {
     ctx.data(|d| d.get_temp::<ScrollBarAnimState>(anim_state_id(id)))
-        .filter(|st| {
-            st.width_px.is_finite()
-                && st.hover_t.is_finite()
-                && st.active_t.is_finite()
-                && st.scroll_t.is_finite()
-                && st.last_offset.is_finite()
-                && st.scroll_hold_remaining_s.is_finite()
-        })
+        .filter(ScrollBarAnimState::is_finite)
         .unwrap_or(ScrollBarAnimState {
-            width_px: rest_width,
-            hover_t: 0.0,
-            active_t: 0.0,
-            scroll_t: 0.0,
+            width: RampChannel::settled(rest_width),
+            hover_t: RampChannel::settled(0.0),
+            active_t: RampChannel::settled(0.0),
+            scroll_t: RampChannel::settled(0.0),
             last_offset: current_offset,
-            scroll_hold_remaining_s: 0.0,
+            scroll_hold_until_s: None,
             grab_offset: None,
-            last_pass_nr: pass_nr,
+            last_time_s: now_s,
         })
+}
+
+fn advance_anim_state(anim: &mut ScrollBarAnimState, input: ScrollBarAnimInput) -> (bool, f64) {
+    let now_s = if input.now_s.is_finite() {
+        input.now_s
+    } else {
+        anim.last_time_s
+    };
+    let was_animating = anim.is_animating();
+    let raw_dt = if now_s > anim.last_time_s {
+        (now_s - anim.last_time_s) as f32
+    } else {
+        0.0
+    };
+    let step_cap = if was_animating {
+        CONTINUOUS_STEP_CAP_S
+    } else {
+        WAKEUP_STEP_CAP_S
+    };
+    let dt = if raw_dt.is_finite() && raw_dt > 0.0 {
+        raw_dt.min(step_cap)
+    } else {
+        0.0
+    };
+
+    let hold_s = f64::from(SCROLL_HOLD_DURATION_S);
+    let offset_moved = (input.display_offset - anim.last_offset).abs() > 0.5;
+    if offset_moved {
+        anim.scroll_hold_until_s = Some(now_s + hold_s);
+    } else if let Some(until_s) = anim.scroll_hold_until_s {
+        if now_s >= until_s {
+            anim.scroll_hold_until_s = None;
+        } else if until_s - now_s > hold_s + 0.05 {
+            anim.scroll_hold_until_s = Some(now_s + hold_s);
+        }
+    }
+    anim.last_offset = input.display_offset;
+    anim.last_time_s = now_s;
+
+    let remaining_hold_s = anim
+        .scroll_hold_until_s
+        .map_or(0.0, |until_s| (until_s - now_s).max(0.0));
+    let scroll_awake = remaining_hold_s > 0.0;
+
+    let target_width = if input.is_dragging {
+        input.metrics.drag_width
+    } else if input.is_hovered {
+        input.metrics.hover_width
+    } else if scroll_awake {
+        input.metrics.scroll_active_width
+    } else {
+        input.metrics.rest_width
+    };
+    let target_hover_t = if input.is_hovered { 1.0 } else { 0.0 };
+    let target_active_t = if input.is_dragging { 1.0 } else { 0.0 };
+    let target_scroll_t = if scroll_awake { 1.0 } else { 0.0 };
+
+    let width_dur = if target_width > anim.width.current {
+        EXPAND_DURATION_S
+    } else {
+        SETTLE_DURATION_S
+    };
+    let hover_dur = if target_hover_t > anim.hover_t.current {
+        EXPAND_DURATION_S
+    } else {
+        SETTLE_DURATION_S
+    };
+    let active_dur = if target_active_t > anim.active_t.current {
+        EXPAND_DURATION_S
+    } else {
+        SETTLE_DURATION_S
+    };
+    let scroll_dur = if target_scroll_t > anim.scroll_t.current {
+        EXPAND_DURATION_S
+    } else {
+        SETTLE_DURATION_S
+    };
+
+    let width_span = (input.metrics.hover_width - input.metrics.rest_width).max(1.0);
+    anim.width
+        .step(target_width, width_dur, dt, width_span, 1e-3);
+    anim.hover_t.step(target_hover_t, hover_dur, dt, 1.0, 1e-4);
+    anim.active_t
+        .step(target_active_t, active_dur, dt, 1.0, 1e-4);
+    anim.scroll_t
+        .step(target_scroll_t, scroll_dur, dt, 1.0, 1e-4);
+
+    (offset_moved || anim.is_animating(), remaining_hold_s)
+}
+
+/// Ceiling capsule corner radius so `epaint` clamps smoothly to exact `0.5 * cross_size` in `f32`
+/// instead of stepping between flat and semicircular caps during width animations.
+#[inline]
+fn capsule_corner_radius(cross_size: f32) -> CornerRadius {
+    let r = (cross_size * 0.5).ceil().clamp(2.0, 24.0) as u8;
+    CornerRadius::same(r)
 }
 
 fn paint_scrollbar_shapes(
@@ -442,8 +638,9 @@ fn paint_scrollbar_shapes(
     t: &Tokens,
 ) -> Rect {
     let axis = spec.axis;
-    let cross_edge = spec.rail_rect.max[axis.cross_index()] - sanitize_non_neg(spec.edge_inset);
-    let width = anim.width_px.max(1.0);
+    let rail_cross_max = spec.rail_rect.max[axis.cross_index()];
+    let cross_edge = rail_cross_max - sanitize_non_neg(spec.edge_inset);
+    let width = anim.width.current.max(1.0);
     let thumb_cross_min = cross_edge - width;
     let thumb_rect = rect_from_axis_ranges(
         axis,
@@ -455,9 +652,9 @@ fn paint_scrollbar_shapes(
 
     let main_min = spec.rail_rect.min[axis.index()];
     let main_max = spec.rail_rect.max[axis.index()];
-    let hover_t = clamp01(anim.hover_t);
-    let active_t = clamp01(anim.active_t);
-    let scroll_t = clamp01(anim.scroll_t);
+    let hover_t = clamp01(anim.hover_t.current);
+    let active_t = clamp01(anim.active_t.current);
+    let scroll_t = clamp01(anim.scroll_t.current);
 
     let on_header = spec.variant == ScrollBarVariant::HeaderSlim;
 
@@ -469,26 +666,30 @@ fn paint_scrollbar_shapes(
     } else {
         hover_t * 0.06 + active_t * 0.04
     };
-    if track_alpha > 0.004 {
-        let track_pad = TRACK_EDGE_PADDING * hover_t;
+    if track_alpha > 0.001 {
+        let track_pad = TRACK_EDGE_PADDING * hover_t.max(active_t);
+        let track_cross_max = (cross_edge + track_pad).min(rail_cross_max);
         let track_rect = rect_from_axis_ranges(
             axis,
             main_min - track_pad * 0.5,
             main_max + track_pad * 0.5,
             thumb_cross_min - track_pad,
-            cross_edge + track_pad,
+            track_cross_max,
         );
-        let track_radius = (track_rect.size()[axis.cross_index()] * 0.5).clamp(2.0, 12.0);
+        let track_radius = capsule_corner_radius(track_rect.size()[axis.cross_index()]);
         let track_base = if on_header {
             t.header_fg
         } else {
             t.scrollbar_track()
         };
-        painter.rect_filled(
-            track_rect,
-            track_radius,
-            track_base.gamma_multiply(track_alpha),
-        );
+        painter.add(Shape::Rect(
+            egui::epaint::RectShape::filled(
+                track_rect,
+                track_radius,
+                track_base.gamma_multiply(track_alpha),
+            )
+            .with_round_to_pixels(false),
+        ));
     }
 
     let (thumb_rgb, rest_alpha, scroll_boost, hover_alpha, active_alpha) = if on_header {
@@ -511,7 +712,12 @@ fn paint_scrollbar_shapes(
     let hover_mix = lerp_f32(calm_alpha, hover_alpha, hover_t);
     let thumb_alpha = lerp_f32(hover_mix, active_alpha, active_t);
 
-    let radius = (width * 0.5).clamp(1.5, 12.0);
+    let thumb_radius = capsule_corner_radius(width);
+    let thumb_fill = thumb_rgb.gamma_multiply(thumb_alpha);
+    painter.add(Shape::Rect(
+        egui::epaint::RectShape::filled(thumb_rect, thumb_radius, thumb_fill)
+            .with_round_to_pixels(false),
+    ));
     if spec.contrast_halo {
         let halo_base = if t.is_dark {
             t.canvas_bg
@@ -519,15 +725,15 @@ fn paint_scrollbar_shapes(
             Color32::WHITE
         };
         let halo_alpha = lerp_f32(0.26, 0.36, hover_t.max(active_t));
-        painter.rect(
-            thumb_rect,
-            radius,
-            thumb_rgb.gamma_multiply(thumb_alpha),
-            Stroke::new(0.9, halo_base.gamma_multiply(halo_alpha)),
-            StrokeKind::Outside,
-        );
-    } else {
-        painter.rect_filled(thumb_rect, radius, thumb_rgb.gamma_multiply(thumb_alpha));
+        painter.add(Shape::Rect(
+            egui::epaint::RectShape::stroke(
+                thumb_rect,
+                thumb_radius,
+                Stroke::new(0.9, halo_base.gamma_multiply(halo_alpha)),
+                StrokeKind::Outside,
+            )
+            .with_round_to_pixels(false),
+        ));
     }
 
     thumb_rect
@@ -565,22 +771,31 @@ pub(crate) fn render_scrollbar(
     };
     let hit_rect = rect_from_axis_ranges(axis, track_min, track_max, hit_cross_min, cross_outer);
 
-    let sense = if spec.interactive && ui.is_enabled() {
+    let interactive = spec.interactive && ui.is_enabled();
+    let sense = if interactive {
         Sense::CLICK | Sense::DRAG
     } else {
         Sense::hover()
     };
-    let bar_clip = ui.clip_rect().union(hit_rect).union(spec.rail_rect);
-    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_clip));
+    let bar_bounds = hit_rect.union(spec.rail_rect);
+    let bar_clip = ui.clip_rect().union(bar_bounds);
+    let mut bar_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .scope_id(spec.id.with("rail_ui"))
+            .max_rect(bar_bounds),
+    );
     bar_ui.set_clip_rect(bar_clip);
     let response = bar_ui.interact(hit_rect, spec.id.with("rail_hit"), sense);
     response.widget_info(|| egui::WidgetInfo::new(egui::Role::ScrollBar));
 
     let ctx = ui.ctx();
-    let pass_nr = ctx.cumulative_pass_nr();
-    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
-    let mut anim =
-        load_or_init_anim_state(ctx, spec.id, metrics.rest_width, current_offset, pass_nr);
+    let raw_time_s = ctx.input(|i| i.time);
+    let now_s = if raw_time_s.is_finite() {
+        raw_time_s
+    } else {
+        0.0
+    };
+    let mut anim = load_or_init_anim_state(ctx, spec.id, metrics.rest_width, current_offset, now_s);
 
     let (thumb_start_prev, thumb_len, travel) = compute_thumb_span(
         track_min,
@@ -593,7 +808,7 @@ pub(crate) fn render_scrollbar(
 
     let mut new_offset: Option<f32> = None;
     let mut is_dragging = false;
-    if spec.interactive && ui.is_enabled() {
+    if interactive {
         if let Some(pointer_pos) = response.interact_pointer_pos()
             && pointer_pos.x.is_finite()
             && pointer_pos.y.is_finite()
@@ -626,15 +841,15 @@ pub(crate) fn render_scrollbar(
     }
 
     let display_offset = new_offset.unwrap_or(current_offset);
-    let pen_hovering = spec.interactive
+    let pen_hovering = interactive
         && !spec.pen_in_contact
         && spec
             .pen_hover_pos
             .is_some_and(|p| p.x.is_finite() && p.y.is_finite() && hit_rect.contains(p));
-    let mouse_hovering = spec.interactive && !spec.pen_in_contact && response.hovered();
+    let mouse_hovering = interactive && !spec.pen_in_contact && response.hovered();
     let is_hovered = is_dragging || mouse_hovering || pen_hovering;
 
-    if spec.interactive {
+    if interactive {
         if is_dragging {
             ctx.set_cursor_icon(CursorIcon::Grabbing);
         } else if is_hovered {
@@ -642,70 +857,21 @@ pub(crate) fn render_scrollbar(
         }
     }
 
-    let offset_moved = (display_offset - anim.last_offset).abs() > 0.5;
-    if offset_moved {
-        anim.scroll_hold_remaining_s = SCROLL_HOLD_DURATION_S;
-    } else if pass_nr != anim.last_pass_nr {
-        anim.scroll_hold_remaining_s = (anim.scroll_hold_remaining_s - dt).max(0.0);
-    }
-    anim.last_offset = display_offset;
-
-    let scroll_awake = anim.scroll_hold_remaining_s > 0.0;
-    let target_width = if is_dragging {
-        metrics.drag_width
-    } else if is_hovered {
-        metrics.hover_width
-    } else if scroll_awake {
-        metrics.scroll_active_width
-    } else {
-        metrics.rest_width
-    };
-    let target_hover_t = if is_hovered { 1.0 } else { 0.0 };
-    let target_active_t = if is_dragging { 1.0 } else { 0.0 };
-    let target_scroll_t = if scroll_awake { 1.0 } else { 0.0 };
-
-    let mut animating = false;
-    if pass_nr != anim.last_pass_nr {
-        let w_rate = if target_width > anim.width_px {
-            EXPAND_DAMP_RATE
-        } else {
-            SETTLE_DAMP_RATE
-        };
-        let h_rate = if target_hover_t > anim.hover_t {
-            EXPAND_DAMP_RATE
-        } else {
-            SETTLE_DAMP_RATE
-        };
-        let a_rate = if target_active_t > anim.active_t {
-            EXPAND_DAMP_RATE
-        } else {
-            SETTLE_DAMP_RATE
-        };
-        let s_rate = if target_scroll_t > anim.scroll_t {
-            EXPAND_DAMP_RATE
-        } else {
-            SETTLE_DAMP_RATE
-        };
-
-        let (nw, aw) = step_anim_value(anim.width_px, target_width, w_rate, dt, 0.02);
-        let (nh, ah) = step_anim_value(anim.hover_t, target_hover_t, h_rate, dt, 0.005);
-        let (na, aa) = step_anim_value(anim.active_t, target_active_t, a_rate, dt, 0.005);
-        let (ns, as_) = step_anim_value(anim.scroll_t, target_scroll_t, s_rate, dt, 0.005);
-        anim.width_px = nw;
-        anim.hover_t = nh;
-        anim.active_t = na;
-        anim.scroll_t = ns;
-        anim.last_pass_nr = pass_nr;
-        animating = aw || ah || aa || as_;
-    }
-
-    if animating || offset_moved {
+    let (needs_repaint, remaining_hold_s) = advance_anim_state(
+        &mut anim,
+        ScrollBarAnimInput {
+            now_s,
+            display_offset,
+            is_hovered,
+            is_dragging,
+            metrics,
+        },
+    );
+    if needs_repaint {
         ctx.request_repaint();
-    } else if anim.scroll_hold_remaining_s > 0.0 {
-        let wait_s = anim
-            .scroll_hold_remaining_s
-            .clamp(0.016, SCROLL_HOLD_DURATION_S);
-        ctx.request_repaint_after(Duration::from_secs_f32(wait_s));
+    } else if remaining_hold_s > 0.0 {
+        let wait_s = remaining_hold_s.clamp(0.016, f64::from(SCROLL_HOLD_DURATION_S));
+        ctx.request_repaint_after(Duration::from_secs_f64(wait_s));
     }
 
     ctx.data_mut(|d| d.insert_temp(anim_state_id(spec.id), anim));
@@ -718,7 +884,8 @@ pub(crate) fn render_scrollbar(
         display_offset,
         metrics.min_thumb_len,
     );
-    let painter = ui.painter().with_clip_rect(bar_clip);
+    let paint_clip = bar_clip.expand(TRACK_EDGE_PADDING);
+    let painter = ui.painter().with_clip_rect(paint_clip);
     let _thumb_rect = paint_scrollbar_shapes(&painter, spec, anim, thumb_start, final_thumb_len, t);
 
     ScrollBarOutcome {
@@ -731,7 +898,7 @@ pub(crate) fn render_scrollbar(
         #[cfg(test)]
         dragging: is_dragging,
         #[cfg(test)]
-        width_px: anim.width_px,
+        width_px: anim.width.current,
     }
 }
 
@@ -1310,6 +1477,325 @@ mod tests {
         assert!(
             header_rect_fills.contains(&t.header_fg.gamma_multiply(0.26)),
             "HeaderSlim scrollbar must paint softly from header_fg, got {header_rect_fills:?}"
+        );
+    }
+
+    fn run_scrollbar_frame_with_repaint(
+        ctx: &egui::Context,
+        raw_input: RawInput,
+        spec: ScrollBarSpec,
+        t: &Tokens,
+    ) -> (ScrollBarOutcome, Option<Duration>) {
+        let mut out = ScrollBarOutcome::default();
+        let full = ctx.run_ui(raw_input, |ui| {
+            out = render_scrollbar(ui, spec, t);
+        });
+        let repaint_delay = full
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|o| o.repaint_delay);
+        full.drop_without_applying_deltas();
+        (out, repaint_delay)
+    }
+
+    #[test]
+    fn scrollbar_relaxes_smoothly_on_hover_exit_after_idle_and_reverses_without_jumping() {
+        let ctx = make_ctx();
+        let t = Tokens::dark();
+        let id = Id::unique("test_hover_exit_bar");
+        let rail = Rect::from_min_max(pos2(300.0, 0.0), pos2(320.0, 400.0));
+        let spec = ScrollBarSpec {
+            id,
+            axis: ScrollAxis::Vertical,
+            rail_rect: rail,
+            viewport_size: 400.0,
+            content_size: 2000.0,
+            current_offset: 0.0,
+            interactive: true,
+            pen_mode: false,
+            touch_mode: false,
+            pen_hover_pos: None,
+            pen_in_contact: false,
+            contrast_halo: true,
+            edge_inset: 2.0,
+            max_hit_thickness: None,
+            variant: ScrollBarVariant::Standard,
+        };
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0)));
+
+        // Initialize at rest, then hover until settled.
+        let _ = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(0.0),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            spec,
+            &t,
+        );
+        let mut hovered_w = REST_WIDTH_DESKTOP;
+        for step in 1..=15 {
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: screen,
+                    time: Some(f64::from(step) * 0.016),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(314.0, 120.0))],
+                    ..Default::default()
+                },
+                spec,
+                &t,
+            );
+            hovered_w = out.width_px;
+        }
+        assert!(
+            (hovered_w - HOVER_WIDTH_DESKTOP).abs() < 1e-3,
+            "expected settled hover width {HOVER_WIDTH_DESKTOP}, got {hovered_w}"
+        );
+
+        // Sit idle for 3 seconds while hovered, then move pointer off the scrollbar.
+        let exit_start_t = 3.24;
+        let (exit_first, first_delay) = run_scrollbar_frame_with_repaint(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(exit_start_t),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::PointerMoved(pos2(40.0, 120.0))],
+                ..Default::default()
+            },
+            spec,
+            &t,
+        );
+        assert!(!exit_first.hovered);
+        assert_eq!(first_delay, Some(Duration::ZERO));
+        assert!(
+            exit_first.width_px > REST_WIDTH_DESKTOP + 2.0
+                && exit_first.width_px < HOVER_WIDTH_DESKTOP - 0.1,
+            "idle hover-exit must ease without jumping, got {}",
+            exit_first.width_px
+        );
+
+        // Continue relaxing monotonically until settled at rest width.
+        let mut prev_w = exit_first.width_px;
+        for step in 1..=16 {
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: screen,
+                    time: Some(exit_start_t + f64::from(step) * 0.016),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(40.0, 120.0))],
+                    ..Default::default()
+                },
+                spec,
+                &t,
+            );
+            assert!(
+                out.width_px <= prev_w + 1e-4,
+                "hover-exit width must shrink monotonically: prev={prev_w}, next={}",
+                out.width_px
+            );
+            prev_w = out.width_px;
+        }
+        assert!(
+            (prev_w - REST_WIDTH_DESKTOP).abs() < 1e-3,
+            "expected settled rest width {REST_WIDTH_DESKTOP}, got {prev_w}"
+        );
+
+        // Re-hover until settled, partially exit, then immediately re-enter hover.
+        let mut t_cursor = exit_start_t + 0.5;
+        for _ in 0..14 {
+            t_cursor += 0.016;
+            let _ = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: screen,
+                    time: Some(t_cursor),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(314.0, 120.0))],
+                    ..Default::default()
+                },
+                spec,
+                &t,
+            );
+        }
+        let mut mid_exit_w = HOVER_WIDTH_DESKTOP;
+        for _ in 0..3 {
+            t_cursor += 0.016;
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: screen,
+                    time: Some(t_cursor),
+                    predicted_dt: 0.016,
+                    events: vec![egui::Event::PointerMoved(pos2(40.0, 120.0))],
+                    ..Default::default()
+                },
+                spec,
+                &t,
+            );
+            mid_exit_w = out.width_px;
+        }
+        assert!(mid_exit_w > REST_WIDTH_DESKTOP + 0.5 && mid_exit_w < HOVER_WIDTH_DESKTOP - 0.5);
+
+        t_cursor += 0.016;
+        let reenter = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(t_cursor),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::PointerMoved(pos2(314.0, 120.0))],
+                ..Default::default()
+            },
+            spec,
+            &t,
+        );
+        assert!(
+            reenter.width_px > mid_exit_w && reenter.width_px < HOVER_WIDTH_DESKTOP,
+            "mid-exit reversal must resume smoothly from {mid_exit_w}, got {}",
+            reenter.width_px
+        );
+    }
+
+    #[test]
+    fn scrollbar_scroll_hold_expires_on_wall_clock_wakeup_and_ignores_duplicate_same_time_passes() {
+        let ctx = make_ctx();
+        let t = Tokens::dark();
+        let id = Id::unique("test_scroll_hold_wall_clock_bar");
+        let rail = Rect::from_min_max(pos2(300.0, 0.0), pos2(320.0, 400.0));
+        let make_spec = |offset: f32| ScrollBarSpec {
+            id,
+            axis: ScrollAxis::Vertical,
+            rail_rect: rail,
+            viewport_size: 400.0,
+            content_size: 2000.0,
+            current_offset: offset,
+            interactive: true,
+            pen_mode: false,
+            touch_mode: false,
+            pen_hover_pos: None,
+            pen_in_contact: false,
+            contrast_halo: false,
+            edge_inset: 2.0,
+            max_hit_thickness: None,
+            variant: ScrollBarVariant::Standard,
+        };
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0)));
+
+        let _ = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(0.0),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            make_spec(0.0),
+            &t,
+        );
+
+        // Trigger a scroll offset jump at t = 0.05s, then verify duplicate pass at same timestamp.
+        let scroll_t = 0.05;
+        let first_pass = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(scroll_t),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            make_spec(240.0),
+            &t,
+        );
+        let duplicate_pass = run_scrollbar_frame(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(scroll_t),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            make_spec(240.0),
+            &t,
+        );
+        assert!(
+            (duplicate_pass.width_px - first_pass.width_px).abs() < 1e-5,
+            "duplicate pass with same timestamp must not double-step animation"
+        );
+
+        // Settle to scroll-active width while still inside SCROLL_HOLD_DURATION_S.
+        let mut hold_delay = None;
+        let mut active_w = first_pass.width_px;
+        for step in 1..=12 {
+            let (out, delay) = run_scrollbar_frame_with_repaint(
+                &ctx,
+                RawInput {
+                    screen_rect: screen,
+                    time: Some(scroll_t + f64::from(step) * 0.016),
+                    predicted_dt: 0.016,
+                    ..Default::default()
+                },
+                make_spec(240.0),
+                &t,
+            );
+            active_w = out.width_px;
+            hold_delay = delay;
+        }
+        assert!(
+            (active_w - SCROLL_ACTIVE_WIDTH_DESKTOP).abs() < 1e-3,
+            "expected scroll-active width {SCROLL_ACTIVE_WIDTH_DESKTOP}, got {active_w}"
+        );
+        assert!(
+            hold_delay.is_some_and(|d| {
+                d > Duration::ZERO && d <= Duration::from_secs_f32(SCROLL_HOLD_DURATION_S)
+            }),
+            "expected scheduled wall-clock hold wakeup, got {hold_delay:?}"
+        );
+
+        // Single wakeup after wall-clock hold deadline expires immediately (no multi-second stall).
+        let wakeup_t = scroll_t + f64::from(SCROLL_HOLD_DURATION_S) + 0.02;
+        let (wakeup_out, wakeup_delay) = run_scrollbar_frame_with_repaint(
+            &ctx,
+            RawInput {
+                screen_rect: screen,
+                time: Some(wakeup_t),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+            make_spec(240.0),
+            &t,
+        );
+        assert_eq!(wakeup_delay, Some(Duration::ZERO));
+        assert!(
+            wakeup_out.width_px < SCROLL_ACTIVE_WIDTH_DESKTOP - 0.1
+                && wakeup_out.width_px > REST_WIDTH_DESKTOP + 0.5,
+            "hold expiry wakeup must immediately start smooth relaxation, got {}",
+            wakeup_out.width_px
+        );
+
+        let mut settled_w = wakeup_out.width_px;
+        for step in 1..=14 {
+            let out = run_scrollbar_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: screen,
+                    time: Some(wakeup_t + f64::from(step) * 0.016),
+                    predicted_dt: 0.016,
+                    ..Default::default()
+                },
+                make_spec(240.0),
+                &t,
+            );
+            settled_w = out.width_px;
+        }
+        assert!(
+            (settled_w - REST_WIDTH_DESKTOP).abs() < 1e-3,
+            "expected settled rest width {REST_WIDTH_DESKTOP} after hold expiry, got {settled_w}"
         );
     }
 }

@@ -187,7 +187,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1326,7 +1326,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3116,7 +3116,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "eframe",
  "egui",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-android"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "eframe",
@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-cli"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "papercraft-compose",
@@ -3175,7 +3175,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-color"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "papercraft-geom",
  "serde",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-compose"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "flate2",
  "fontdue",
@@ -3203,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-doc"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "papercraft-color",
  "papercraft-geom",
@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-engine"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-format"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "flate2",
  "papercraft-color",
@@ -3250,21 +3250,21 @@ dependencies = [
 
 [[package]]
 name = "papercraft-geom"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "papercraft-ops"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "papercraft-doc",
 ]
 
 [[package]]
 name = "papercraft-paint"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "papercraft-color",
  "papercraft-doc",
@@ -3274,7 +3274,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-raster"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "flate2",
  "papercraft-color",
@@ -3284,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-server"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "eframe",
  "egui",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-server-cli"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "argon2",
  "axum",
@@ -3331,7 +3331,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-sync"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3354,7 +3354,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-sync-protocol"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "js-sys",
  "papercraft-doc",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-tablet"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "jni",
  "log",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-ui-egui"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "eframe",
  "egui",
@@ -3406,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-updater"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "log",
  "papercraft-tablet",
@@ -3418,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "papercraft-web"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "console_error_panic_hook",
  "eframe",
@@ -4133,7 +4133,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4190,7 +4190,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4680,10 +4680,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5692,7 +5692,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6067,7 +6067,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "color_quant",
  "image",
@@ -6103,9 +6103,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -6138,9 +6138,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -6309,9 +6309,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -6337,9 +6337,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

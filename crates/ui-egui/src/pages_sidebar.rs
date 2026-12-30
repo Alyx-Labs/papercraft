@@ -6133,6 +6133,57 @@ mod tests {
         assert_eq!(m_closed.rotate_btn_rect, egui::Rect::NOTHING);
     }
 
+    fn scroll_sidebar_and_capture_text_rects(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        wheel_pos: egui::Pos2,
+        start_time: f64,
+        delta_y: f32,
+    ) -> (SidebarMetrics, Vec<(String, egui::Rect)>) {
+        const WHEEL_FRAMES: usize = 6;
+        const SETTLE_FRAMES: usize = 6;
+        let mut metrics = SidebarMetrics::default();
+        let mut rects = Vec::new();
+        for step in 0..(WHEEL_FRAMES + SETTLE_FRAMES) {
+            rects.clear();
+            let events = if step < WHEEL_FRAMES {
+                vec![
+                    egui::Event::PointerMoved(wheel_pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, delta_y),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                vec![egui::Event::PointerMoved(wheel_pos)]
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(start_time + (step as f64) * 0.025),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                metrics = show_inner(app, ui);
+            });
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    rects.push((text.galley.text().to_string(), rect));
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        (metrics, rects)
+    }
+
     #[test]
     fn add_page_split_menu_inserts_template_custom_template_and_closes_outside() {
         let mut app = PaperCraftApp::default();
@@ -6162,8 +6213,6 @@ mod tests {
                 .any(|(s, _)| s == "ADD PAGE WITH TEMPLATE")
         );
         assert!(menu_rects.iter().any(|(s, _)| s == "Grid"));
-        assert!(menu_rects.iter().any(|(s, _)| s == "Blank"));
-        assert!(menu_rects.iter().any(|(s, _)| s == "Cream Card"));
         assert!(menu_rects.iter().any(|(s, _)| s == "Insert PDF Pages..."));
 
         let grid_r = text_rect(&menu_rects, "Grid");
@@ -6188,11 +6237,15 @@ mod tests {
                 .any(|(s, _)| s == "Insert PDF Pages...")
         );
 
-        // Re-open menu and insert the custom template page.
+        // Re-open menu, scroll to the bottom of the template list, verify Blank + Custom Templates,
+        // and insert the custom template page.
         click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 0.8);
-        let (_, custom_menu_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.9, 4, 0.025);
+        let (_, custom_menu_rects) =
+            scroll_sidebar_and_capture_text_rects(&ctx, &mut app, grid_r.center(), 0.9, -300.0);
+        assert!(custom_menu_rects.iter().any(|(s, _)| s == "Blank"));
+        assert!(custom_menu_rects.iter().any(|(s, _)| s == "Cream Card"));
         let custom_r = text_rect(&custom_menu_rects, "Cream Card");
-        click_sidebar_pos(&ctx, &mut app, custom_r.center(), 1.1);
+        click_sidebar_pos(&ctx, &mut app, custom_r.center(), 1.3);
         assert_eq!(app.session.doc.page_count(), 3);
         assert_eq!(app.session.doc.active_page_index(), 2);
         assert_eq!(
@@ -6201,15 +6254,15 @@ mod tests {
         );
 
         // Re-open menu and click outside to close without adding a page.
-        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 1.3);
-        let (_, open_again_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.4, 4, 0.025);
+        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 1.5);
+        let (_, open_again_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.6, 4, 0.025);
         assert!(
             open_again_rects
                 .iter()
                 .any(|(s, _)| s == "Insert PDF Pages...")
         );
-        click_sidebar_pos(&ctx, &mut app, egui::pos2(760.0, 320.0), 1.6);
-        let (_, closed_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.7, 3, 0.025);
+        click_sidebar_pos(&ctx, &mut app, egui::pos2(760.0, 320.0), 1.8);
+        let (_, closed_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.9, 3, 0.025);
         assert!(!closed_rects.iter().any(|(s, _)| s == "Insert PDF Pages..."));
         assert_eq!(app.session.doc.page_count(), 3);
 
@@ -6217,8 +6270,8 @@ mod tests {
         let _ = app
             .session
             .execute("editor.setReadOnly", &json!({ "enabled": true }));
-        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 1.9);
-        let (_, ro_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 2.0, 3, 0.025);
+        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 2.1);
+        let (_, ro_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 2.2, 3, 0.025);
         assert!(!ro_rects.iter().any(|(s, _)| s == "Insert PDF Pages..."));
     }
 

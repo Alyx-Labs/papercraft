@@ -67,6 +67,54 @@ fn cancel_flow_scroll(app: &mut PaperCraftApp) {
     app.view.flow_scroll.prev_multi_touch_pan_engaged = false;
 }
 
+#[inline]
+fn can_settle_infinite_flow_viewport(app: &PaperCraftApp) -> bool {
+    !has_active_live(app)
+        && app.view.selection_drag.is_none()
+        && app.view.shape_drag_start.is_none()
+        && !app.view.text_editing
+        && app.view.ruler_drag_mode.is_none()
+        && app.view.space_drag.is_none()
+}
+
+fn advance_infinite_flow_camera(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    avail: Rect,
+    dt: f32,
+    context_changed: bool,
+) {
+    let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+    let bounds = layout.rest_pan_bounds(avail, app.view.zoom);
+    if context_changed {
+        // Avoid sliding sideways when opening a notebook or switching into Infinite Flow
+        // while sidebar state differs from the saved camera.
+        app.view.pan = bounds.clamp(app.view.pan);
+        app.view.flow_scroll.clear_viewport_settle();
+    } else if app.view.flow_scroll.is_active() {
+        app.view.flow_scroll.clear_viewport_settle();
+        let max_over = crate::canvas_flow::max_rubber_band_overscroll(avail);
+        let pan = &mut app.view.pan;
+        if app.view.flow_scroll.step(pan, bounds, max_over, dt) {
+            ui.ctx().request_repaint();
+        }
+    } else {
+        let zoom = app.view.zoom;
+        let pan = app.view.pan;
+        let settled = app
+            .view
+            .flow_scroll
+            .update_viewport_settle(&layout, avail, zoom, pan);
+        if settled && can_settle_infinite_flow_viewport(app) {
+            if crate::canvas_flow::settle_pan_to_bounds(&mut app.view.pan, bounds, dt) {
+                ui.ctx().request_repaint();
+            } else {
+                app.view.flow_scroll.clear_viewport_settle();
+            }
+        }
+    }
+}
+
 fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt: f32) {
     if !app.session.doc.id.is_empty()
         && app.view.active_camera_notebook_id.as_deref() != Some(app.session.doc.id.as_str())
@@ -130,32 +178,12 @@ fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt
         && !app.view.finger_pan_engaged
         && !app.view.multi_touch_camera.engaged
     {
-        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
-        let bounds = layout.rest_pan_bounds(avail, app.view.zoom);
-        if context_changed {
-            // Avoid sliding sideways when opening a notebook or switching into Infinite Flow
-            // while sidebar state differs from the saved camera.
-            app.view.pan = bounds.clamp(app.view.pan);
-        } else if app.view.flow_scroll.is_active() {
-            let max_over = crate::canvas_flow::max_rubber_band_overscroll(avail);
-            if app
-                .view
-                .flow_scroll
-                .step(&mut app.view.pan, bounds, max_over, dt)
-            {
-                ui.ctx().request_repaint();
-            }
-        } else if !has_active_live(app)
-            && app.view.selection_drag.is_none()
-            && app.view.shape_drag_start.is_none()
-            && !app.view.text_editing
-            && app.view.ruler_drag_mode.is_none()
-            && app.view.space_drag.is_none()
-            && crate::canvas_flow::settle_pan_to_bounds(&mut app.view.pan, bounds, dt)
-        {
-            ui.ctx().request_repaint();
-        }
+        advance_infinite_flow_camera(app, ui, avail, dt, context_changed);
     }
+
+    app.view
+        .flow_scroll
+        .sync_viewport_observation(avail, app.view.zoom, app.view.pan);
 }
 
 const MAX_BATCH_VERTICES: usize = 60_000;
@@ -624,7 +652,23 @@ fn build_paper_markings_for_dims(
         | PaperTemplate::MusicStaff
         | PaperTemplate::WeeklyPlanner
         | PaperTemplate::MonthlyPlanner
-        | PaperTemplate::Checklist => {
+        | PaperTemplate::Checklist
+        | PaperTemplate::RuledPlain
+        | PaperTemplate::EngineeringGrid
+        | PaperTemplate::CrossGrid
+        | PaperTemplate::MeetingNotes
+        | PaperTemplate::CornellGrid
+        | PaperTemplate::TwoColumn
+        | PaperTemplate::HandwritingGuide
+        | PaperTemplate::CharacterGrid
+        | PaperTemplate::DailyPlanner
+        | PaperTemplate::HabitTracker
+        | PaperTemplate::PriorityMatrix
+        | PaperTemplate::KanbanBoard
+        | PaperTemplate::HexGrid
+        | PaperTemplate::GuitarTab
+        | PaperTemplate::Storyboard
+        | PaperTemplate::CoordinateGrid => {
             let geom = papercraft_doc::paper_template_geometry(width, height, template);
             let scale = app_scale(xf);
             for line in &geom.lines {
@@ -18486,6 +18530,9 @@ fn activate_page_in_place(
         }
         app.view.flow_scroll.last_tracked_page = Some(target_idx);
         app.view
+            .flow_scroll
+            .shift_observed_pan(next_pan[0] - old_pan[0], next_pan[1] - old_pan[1]);
+        app.view
             .motion
             .page_fade
             .sync_without_fade((app.session.active_notebook, target_idx));
@@ -33660,30 +33707,48 @@ mod tests {
         assert!((app.view.pan[1] - bounds_end.y_min).abs() < 1.0);
 
         // Once zoomed in wider than the viewport, horizontal scrolling unlocks within page bounds.
+        for step in 0..4 {
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                1.6 + step as f64 * 0.016,
+                vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                    egui::Event::PointerMoved(avail.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 260.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            1.6,
+            1.95,
             vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
                 egui::Event::PointerMoved(avail.center()),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, 260.0),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Wheel,
-                    modifiers: egui::Modifiers::CTRL,
-                },
             ],
         )
         .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.0, Vec::new()).drop_without_applying_deltas();
         let layout_z = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
         let bounds_z = layout_z.rest_pan_bounds(avail, app.view.zoom);
-        assert!(bounds_z.x_scrollable());
+        assert!(
+            bounds_z.x_scrollable(),
+            "expected Ctrl+Wheel zoom to unlock horizontal scrolling, zoom={}",
+            app.view.zoom
+        );
         let x_before = app.view.pan[0];
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            1.62,
+            2.02,
             vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(-80.0, 0.0),
@@ -33694,7 +33759,7 @@ mod tests {
         )
         .drop_without_applying_deltas();
         for i in 1..=25 {
-            run_editor_frame_with_hooks(&ctx, &mut app, 1.62 + i as f64 * 0.016, Vec::new())
+            run_editor_frame_with_hooks(&ctx, &mut app, 2.02 + i as f64 * 0.016, Vec::new())
                 .drop_without_applying_deltas();
         }
         assert!(app.view.pan[0] < x_before - 20.0);

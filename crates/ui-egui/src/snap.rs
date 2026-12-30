@@ -298,10 +298,54 @@ pub fn paper_snap_grid(doc: &Document) -> PaperSnapGrid {
                 x_step = side * 3.0_f64.sqrt() * 0.5;
                 y_step = side * 0.5;
             }
+            PaperTemplate::RuledPlain => {
+                let top_y = (h * 0.06).clamp(32.0, 96.0).min(h * 0.25);
+                x_step = 38.0;
+                y_origin = top_y;
+                y_step = 38.0;
+                if h >= top_y + 20.0 {
+                    y_range = Some((top_y, h - 20.0));
+                }
+            }
+            PaperTemplate::EngineeringGrid => {
+                x_step = 20.0;
+                y_step = 20.0;
+            }
+            PaperTemplate::CrossGrid => {
+                x_step = 40.0;
+                y_step = 40.0;
+            }
+            PaperTemplate::CoordinateGrid => {
+                let step = 32.0_f64;
+                x_step = step;
+                y_step = step;
+                if w >= step * 2.0 && h >= step * 2.0 {
+                    let cx = ((w * 0.5) / step).round() * step;
+                    let cy = ((h * 0.5) / step).round() * step;
+                    push_unique_sorted_coord(&mut x_lines, cx.clamp(step, w - step), w);
+                    push_unique_sorted_coord(&mut y_lines, cy.clamp(step, h - step), h);
+                }
+            }
+            PaperTemplate::HexGrid => {
+                let r = 28.0_f64;
+                x_step = r * 3.0_f64.sqrt() * 0.5;
+                y_step = r * 0.5;
+            }
             PaperTemplate::MusicStaff
             | PaperTemplate::WeeklyPlanner
             | PaperTemplate::MonthlyPlanner
-            | PaperTemplate::Checklist => {
+            | PaperTemplate::Checklist
+            | PaperTemplate::MeetingNotes
+            | PaperTemplate::CornellGrid
+            | PaperTemplate::TwoColumn
+            | PaperTemplate::HandwritingGuide
+            | PaperTemplate::CharacterGrid
+            | PaperTemplate::DailyPlanner
+            | PaperTemplate::HabitTracker
+            | PaperTemplate::PriorityMatrix
+            | PaperTemplate::KanbanBoard
+            | PaperTemplate::GuitarTab
+            | PaperTemplate::Storyboard => {
                 let geom = paper_template_geometry(doc.width, doc.height, doc.paper_template);
                 for line in &geom.lines {
                     if (line.x1 - line.x2).abs() < 0.1 {

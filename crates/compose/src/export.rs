@@ -144,7 +144,23 @@ fn build_paper_geometry(width: u32, height: u32, template: PaperTemplate) -> Exp
         | PaperTemplate::MusicStaff
         | PaperTemplate::WeeklyPlanner
         | PaperTemplate::MonthlyPlanner
-        | PaperTemplate::Checklist => {
+        | PaperTemplate::Checklist
+        | PaperTemplate::RuledPlain
+        | PaperTemplate::EngineeringGrid
+        | PaperTemplate::CrossGrid
+        | PaperTemplate::MeetingNotes
+        | PaperTemplate::CornellGrid
+        | PaperTemplate::TwoColumn
+        | PaperTemplate::HandwritingGuide
+        | PaperTemplate::CharacterGrid
+        | PaperTemplate::DailyPlanner
+        | PaperTemplate::HabitTracker
+        | PaperTemplate::PriorityMatrix
+        | PaperTemplate::KanbanBoard
+        | PaperTemplate::HexGrid
+        | PaperTemplate::GuitarTab
+        | PaperTemplate::Storyboard
+        | PaperTemplate::CoordinateGrid => {
             let shared = papercraft_doc::paper_template_geometry(width, height, template);
             for line in shared.lines {
                 geom.lines.push((
@@ -507,7 +523,23 @@ fn append_svg_pattern_paper(
         | PaperTemplate::MusicStaff
         | PaperTemplate::WeeklyPlanner
         | PaperTemplate::MonthlyPlanner
-        | PaperTemplate::Checklist => {
+        | PaperTemplate::Checklist
+        | PaperTemplate::RuledPlain
+        | PaperTemplate::EngineeringGrid
+        | PaperTemplate::CrossGrid
+        | PaperTemplate::MeetingNotes
+        | PaperTemplate::CornellGrid
+        | PaperTemplate::TwoColumn
+        | PaperTemplate::HandwritingGuide
+        | PaperTemplate::CharacterGrid
+        | PaperTemplate::DailyPlanner
+        | PaperTemplate::HabitTracker
+        | PaperTemplate::PriorityMatrix
+        | PaperTemplate::KanbanBoard
+        | PaperTemplate::HexGrid
+        | PaperTemplate::GuitarTab
+        | PaperTemplate::Storyboard
+        | PaperTemplate::CoordinateGrid => {
             let geom = build_paper_geometry(w, h, template);
             let mut body_d = String::new();
             let mut margin_d = String::new();
@@ -4296,6 +4328,18 @@ mod tests {
         let svg_checklist = render_document_svg(&doc);
         assert!(svg_checklist.contains("CHECKLIST"));
         assert!(svg_checklist.contains("<rect "));
+
+        let mut meeting_doc = Document::new(800, 1000);
+        meeting_doc.paper_template = PaperTemplate::MeetingNotes;
+        let svg_meeting = render_document_svg(&meeting_doc);
+        assert!(svg_meeting.contains("MEETING NOTES"));
+        assert!(svg_meeting.contains("ACTION ITEMS"));
+
+        let mut kanban_doc = Document::new(1000, 800);
+        kanban_doc.paper_template = PaperTemplate::KanbanBoard;
+        let svg_kanban = render_document_svg(&kanban_doc);
+        assert!(svg_kanban.contains("KANBAN BOARD"));
+        assert!(svg_kanban.contains("IN PROGRESS"));
 
         let png = papercraft_raster::png_encode(2, 2, &[200, 100, 50, 255].repeat(4)).unwrap();
         let custom = CustomPaperTemplate {

@@ -71,7 +71,9 @@ pub use compatibility::ServerCompatibilityStatus;
 /// `studio_prefs`.
 /// v18 adds End-to-End Encryption (E2EE) key bundles, account encryption states, and opaque
 /// ciphertext payload fields for notebooks, folders, and studio preferences.
-pub const PROTOCOL_VERSION: u32 = 18;
+/// v19 adds 16 built-in `PaperTemplate` presets (binary v2 template tags `11..=26` and JSON
+/// variant names), which older v18 servers would reject on decode.
+pub const PROTOCOL_VERSION: u32 = 19;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

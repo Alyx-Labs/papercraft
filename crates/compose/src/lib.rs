@@ -1303,7 +1303,23 @@ pub fn render_paper(surface: &mut Surface, doc: &Document) {
         | PaperTemplate::MusicStaff
         | PaperTemplate::WeeklyPlanner
         | PaperTemplate::MonthlyPlanner
-        | PaperTemplate::Checklist => {
+        | PaperTemplate::Checklist
+        | PaperTemplate::RuledPlain
+        | PaperTemplate::EngineeringGrid
+        | PaperTemplate::CrossGrid
+        | PaperTemplate::MeetingNotes
+        | PaperTemplate::CornellGrid
+        | PaperTemplate::TwoColumn
+        | PaperTemplate::HandwritingGuide
+        | PaperTemplate::CharacterGrid
+        | PaperTemplate::DailyPlanner
+        | PaperTemplate::HabitTracker
+        | PaperTemplate::PriorityMatrix
+        | PaperTemplate::KanbanBoard
+        | PaperTemplate::HexGrid
+        | PaperTemplate::GuitarTab
+        | PaperTemplate::Storyboard
+        | PaperTemplate::CoordinateGrid => {
             render_structured_paper_geometry(surface, doc, line_c, margin_c);
         }
     }
@@ -1954,13 +1970,7 @@ mod tests {
     fn renders_all_new_paper_templates_and_custom_rotated_image_template() {
         use papercraft_doc::{CustomPaperTemplate, CustomTemplateKind};
 
-        for tpl in [
-            PaperTemplate::Isometric,
-            PaperTemplate::MusicStaff,
-            PaperTemplate::WeeklyPlanner,
-            PaperTemplate::MonthlyPlanner,
-            PaperTemplate::Checklist,
-        ] {
+        for &tpl in PaperTemplate::ALL {
             let mut doc = Document::new(400, 500);
             doc.paper_template = tpl;
             let surface = render_document(&doc, None);

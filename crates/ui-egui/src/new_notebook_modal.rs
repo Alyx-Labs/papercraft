@@ -128,19 +128,44 @@ const PAPER_CATEGORIES: &[(&str, &[PaperTemplate])] = &[
             PaperTemplate::RuledNarrow,
             PaperTemplate::RuledWide,
             PaperTemplate::Grid,
+            PaperTemplate::RuledPlain,
+            PaperTemplate::EngineeringGrid,
+            PaperTemplate::CrossGrid,
         ],
     ),
     (
         "Writing & Study",
-        &[PaperTemplate::Cornell, PaperTemplate::Checklist],
+        &[
+            PaperTemplate::Cornell,
+            PaperTemplate::Checklist,
+            PaperTemplate::CornellGrid,
+            PaperTemplate::MeetingNotes,
+            PaperTemplate::TwoColumn,
+            PaperTemplate::HandwritingGuide,
+            PaperTemplate::CharacterGrid,
+        ],
     ),
     (
         "Planners",
-        &[PaperTemplate::WeeklyPlanner, PaperTemplate::MonthlyPlanner],
+        &[
+            PaperTemplate::WeeklyPlanner,
+            PaperTemplate::MonthlyPlanner,
+            PaperTemplate::DailyPlanner,
+            PaperTemplate::HabitTracker,
+            PaperTemplate::PriorityMatrix,
+            PaperTemplate::KanbanBoard,
+        ],
     ),
     (
         "Specialty",
-        &[PaperTemplate::Isometric, PaperTemplate::MusicStaff],
+        &[
+            PaperTemplate::Isometric,
+            PaperTemplate::MusicStaff,
+            PaperTemplate::HexGrid,
+            PaperTemplate::CoordinateGrid,
+            PaperTemplate::GuitarTab,
+            PaperTemplate::Storyboard,
+        ],
     ),
 ];
 
@@ -3599,6 +3624,39 @@ mod tests {
         );
     }
 
+    fn assert_paper_gallery_categories_visible(ctx: &egui::Context, app: &mut PaperCraftApp) {
+        let mut paper_texts = Vec::new();
+        for i in 0..4 {
+            let shapes = run_frame(ctx, app, Vec::new(), 5.05 + f64::from(i) * 0.03);
+            paper_texts.clear();
+            collect_texts(&shapes, &mut paper_texts);
+        }
+        let mut paper_joined = paper_texts.join(" | ");
+        for step in 0..8 {
+            let events = vec![
+                egui::Event::PointerMoved(pos2(800.0, 420.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -320.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let shapes = run_frame(ctx, app, events, 5.20 + f64::from(step) * 0.02);
+            let mut step_texts = Vec::new();
+            collect_texts(&shapes, &mut step_texts);
+            paper_joined.push_str(" | ");
+            paper_joined.push_str(&step_texts.join(" | "));
+        }
+        for expected in ["Essentials", "Writing & Study", "Planners", "Specialty"] {
+            assert!(
+                paper_joined.contains(expected),
+                "missing {expected:?} in: {paper_joined}"
+            );
+        }
+    }
+
     #[test]
     fn split_pane_new_notebook_modal_switches_between_cover_and_paper_galleries_and_creates_notebook()
      {
@@ -3707,30 +3765,18 @@ mod tests {
         // Switch to Paper gallery via the left Paper preview card.
         click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 4.80);
         assert_eq!(app.view.new_notebook_step, 1);
+        assert_paper_gallery_categories_visible(&ctx, &mut app);
 
-        let mut paper_texts = Vec::new();
-        for i in 0..4 {
-            let shapes = run_frame(&ctx, &mut app, Vec::new(), 5.05 + f64::from(i) * 0.03);
-            paper_texts.clear();
-            collect_texts(&shapes, &mut paper_texts);
-        }
-        let paper_joined = paper_texts.join(" | ");
-        for expected in ["Essentials", "Writing & Study", "Planners", "Specialty"] {
-            assert!(
-                paper_joined.contains(expected),
-                "missing {expected:?} in: {paper_joined}"
-            );
-        }
-
-        // Select Cornell paper template, add favorite/tags/custom title, and create in 1 click.
-        click_label(&ctx, &mut app, PaperTemplate::Cornell.label(), 5.30);
+        // Scroll back up to select Cornell paper template, add favorite/tags/custom title, and create in 1 click.
+        scroll_until_label_visible(&ctx, &mut app, PaperTemplate::Cornell.label(), 240.0, 5.40);
+        click_label(&ctx, &mut app, PaperTemplate::Cornell.label(), 6.10);
         assert_eq!(app.view.new_notebook_template, PaperTemplate::Cornell);
 
         app.view.new_notebook_title = "Linear Algebra".to_string();
         app.view.new_notebook_folder = "University/Fall".to_string();
         app.view.new_notebook_favorite = true;
         app.view.new_notebook_tag_input = "math, notes".to_string();
-        click_label(&ctx, &mut app, "+#exam", 5.55);
+        click_label(&ctx, &mut app, "+#exam", 6.35);
         app.view
             .new_notebook_format
             .select_preset(PageResolutionPreset::A4);
@@ -3738,7 +3784,7 @@ mod tests {
             .new_notebook_format
             .set_orientation(PageOrientation::Landscape);
 
-        click_label(&ctx, &mut app, "Create Notebook", 5.85);
+        click_label(&ctx, &mut app, "Create Notebook", 6.65);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.doc.title, "Linear Algebra");
         assert_eq!(app.session.doc.cover, NotebookCover::SageGreen);

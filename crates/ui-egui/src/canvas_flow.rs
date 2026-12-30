@@ -218,6 +218,37 @@ pub(crate) fn settle_pan_to_bounds(pan: &mut [f64; 2], bounds: StackPanBounds, d
     ax || ay
 }
 
+#[inline]
+fn rect_changed(a: Rect, b: Rect) -> bool {
+    (a.left() - b.left()).abs() > 1e-4
+        || (a.right() - b.right()).abs() > 1e-4
+        || (a.top() - b.top()).abs() > 1e-4
+        || (a.bottom() - b.bottom()).abs() > 1e-4
+}
+
+#[inline]
+fn camera_changed(prev: (f32, [f64; 2]), zoom: f32, pan: [f64; 2]) -> bool {
+    let (prev_zoom, prev_pan) = prev;
+    !zoom.is_finite()
+        || !pan[0].is_finite()
+        || !pan[1].is_finite()
+        || !prev_zoom.is_finite()
+        || !prev_pan[0].is_finite()
+        || !prev_pan[1].is_finite()
+        || (prev_zoom - zoom).abs() > 1e-4
+        || (prev_pan[0] - pan[0]).abs() > 1e-3
+        || (prev_pan[1] - pan[1]).abs() > 1e-3
+}
+
+#[inline]
+fn viewport_pushed_out_of_bounds(prev_over: [f64; 2], cur_over: [f64; 2]) -> bool {
+    let x_pushed =
+        cur_over[0].abs() > BOUNDS_SETTLE_SNAP_PX && cur_over[0].abs() > prev_over[0].abs() + 1e-4;
+    let y_pushed =
+        cur_over[1].abs() > BOUNDS_SETTLE_SNAP_PX && cur_over[1].abs() > prev_over[1].abs() + 1e-4;
+    x_pushed || y_pushed
+}
+
 /// Page-switch-invariant momentum, smooth wheel glide, and rubber-band spring state for
 /// Infinite Flow continuous document scrolling.
 #[derive(Clone, Debug)]
@@ -225,6 +256,9 @@ pub(crate) struct FlowScrollPhysics {
     velocity: [f64; 2],
     wheel_remaining: [f64; 2],
     spring_back_active: bool,
+    viewport_settle_active: bool,
+    last_avail: Option<Rect>,
+    last_settled_camera: Option<(f32, [f64; 2])>,
     samples: [(f64, f64, f64); TOUCH_SAMPLE_CAP],
     sample_len: usize,
     sample_head: usize,
@@ -241,6 +275,9 @@ impl Default for FlowScrollPhysics {
             velocity: [0.0, 0.0],
             wheel_remaining: [0.0, 0.0],
             spring_back_active: false,
+            viewport_settle_active: false,
+            last_avail: None,
+            last_settled_camera: None,
             samples: [(0.0, 0.0, 0.0); TOUCH_SAMPLE_CAP],
             sample_len: 0,
             sample_head: 0,
@@ -267,6 +304,69 @@ impl FlowScrollPhysics {
         self.velocity = [0.0, 0.0];
         self.wheel_remaining = [0.0, 0.0];
         self.spring_back_active = false;
+        self.viewport_settle_active = false;
+    }
+
+    #[inline]
+    pub(crate) fn clear_viewport_settle(&mut self) {
+        self.viewport_settle_active = false;
+    }
+
+    /// Records the latest observed viewport and camera state without arming a viewport settle.
+    pub(crate) fn sync_viewport_observation(&mut self, avail: Rect, zoom: f32, pan: [f64; 2]) {
+        if avail.is_finite() && avail.is_positive() {
+            self.last_avail = Some(avail);
+        }
+        self.last_settled_camera = Some((zoom, pan));
+    }
+
+    /// Shifts the observed camera pan after an in-place Infinite Flow page switch so the
+    /// coordinate rebasing is not treated as an external pan edit.
+    pub(crate) fn shift_observed_pan(&mut self, dx: f64, dy: f64) {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return;
+        }
+        if let Some((_, pan)) = self.last_settled_camera.as_mut() {
+            pan[0] += dx;
+            pan[1] += dy;
+        }
+    }
+
+    /// Updates viewport-change tracking for Infinite Flow and returns whether a viewport-triggered
+    /// bounds settle is currently pending.
+    ///
+    /// A settle is armed only when `avail` shifts resting bounds further away from `pan`
+    /// (for example when a sidebar toggles or the window resizes), and is disarmed if the
+    /// camera was repositioned externally or once `settle_pan_to_bounds` converges.
+    pub(crate) fn update_viewport_settle(
+        &mut self,
+        layout: &StackedPageLayout,
+        avail: Rect,
+        zoom: f32,
+        pan: [f64; 2],
+    ) -> bool {
+        if !(avail.is_finite() && avail.is_positive()) {
+            self.viewport_settle_active = false;
+            return false;
+        }
+        if self
+            .last_settled_camera
+            .is_some_and(|prev| camera_changed(prev, zoom, pan))
+        {
+            self.viewport_settle_active = false;
+        }
+        if let Some(prev_avail) = self.last_avail
+            && prev_avail.is_finite()
+            && prev_avail.is_positive()
+            && rect_changed(prev_avail, avail)
+        {
+            let prev_over = layout.rest_pan_bounds(prev_avail, zoom).overscroll(pan);
+            let cur_over = layout.rest_pan_bounds(avail, zoom).overscroll(pan);
+            if viewport_pushed_out_of_bounds(prev_over, cur_over) {
+                self.viewport_settle_active = true;
+            }
+        }
+        self.viewport_settle_active
     }
 
     pub(crate) fn clear_samples(&mut self) {
@@ -1304,5 +1404,35 @@ mod tests {
             }
         }
         assert!((scroll_pan[0] - 100.0).abs() <= BOUNDS_SETTLE_SNAP_PX);
+    }
+
+    #[test]
+    fn viewport_settle_arms_only_when_avail_pushes_camera_out_of_bounds() {
+        let doc = Document::new(1200, 1600);
+        let layout = StackedPageLayout::from_doc(&doc);
+        let full_avail = Rect::from_min_max(pos2(0.0, 80.0), pos2(1280.0, 800.0));
+        let sidebar_avail = Rect::from_min_max(pos2(240.0, 80.0), pos2(1280.0, 800.0));
+
+        // 1. Steady viewport with an externally set off-bounds pan never arms viewport settle.
+        let mut physics = FlowScrollPhysics::default();
+        let fit_bounds = layout.rest_pan_bounds(full_avail, 0.4);
+        let fit_pan = [fit_bounds.x_min, fit_bounds.y_max];
+        physics.sync_viewport_observation(full_avail, 0.4, fit_pan);
+        assert!(!physics.update_viewport_settle(&layout, full_avail, 3.0, [490.0, 220.0]));
+
+        // 2. Opening a sidebar shifts resting bounds away from a centered camera -> arms settle.
+        physics.sync_viewport_observation(full_avail, 0.4, fit_pan);
+        assert!(physics.update_viewport_settle(&layout, sidebar_avail, 0.4, fit_pan));
+        // Pending settle stays armed across subsequent idle frames until cleared or moved.
+        physics.sync_viewport_observation(sidebar_avail, 0.4, fit_pan);
+        assert!(physics.update_viewport_settle(&layout, sidebar_avail, 0.4, fit_pan));
+        // External camera edit disarms pending viewport settle.
+        assert!(!physics.update_viewport_settle(&layout, sidebar_avail, 1.0, [40.0, 24.0]));
+
+        // 3. Animating left sidebar further does not arm settle when pan[0] only violates the
+        // unchanged right-side x_min bound.
+        let mid_sidebar = Rect::from_min_max(pos2(180.0, 80.0), pos2(1280.0, 800.0));
+        physics.sync_viewport_observation(mid_sidebar, 1.0, [40.0, 24.0]);
+        assert!(!physics.update_viewport_settle(&layout, sidebar_avail, 1.0, [40.0, 24.0]));
     }
 }

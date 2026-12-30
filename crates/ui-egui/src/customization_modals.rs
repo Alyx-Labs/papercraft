@@ -393,6 +393,54 @@ pub(crate) fn paint_paper_preview_colors_rotated(
                 y += 7.5;
             }
         }
+        PaperTemplate::RuledPlain => {
+            paint_horizontal_rules(&rp, left, right, top + 5.0, bottom, 6.2, line);
+        }
+        PaperTemplate::EngineeringGrid => {
+            paint_preview_engineering_grid(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::CrossGrid => {
+            paint_preview_cross_grid(&rp, [left, top, right, bottom], line);
+        }
+        PaperTemplate::MeetingNotes => {
+            paint_preview_meeting_notes(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::CornellGrid => {
+            paint_preview_cornell_grid(&rp, unrot_rect, [left, right], line, margin);
+        }
+        PaperTemplate::TwoColumn => {
+            paint_preview_two_column(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::HandwritingGuide => {
+            paint_preview_handwriting_guide(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::CharacterGrid => {
+            paint_preview_character_grid(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::DailyPlanner => {
+            paint_preview_daily_planner(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::HabitTracker => {
+            paint_preview_habit_tracker(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::PriorityMatrix => {
+            paint_preview_priority_matrix(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::KanbanBoard => {
+            paint_preview_kanban_board(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::HexGrid => {
+            paint_preview_hex_grid(&rp, unrot_rect, [left, top, right, bottom], line);
+        }
+        PaperTemplate::GuitarTab => {
+            paint_preview_guitar_tab(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::Storyboard => {
+            paint_preview_storyboard(&rp, [left, top, right, bottom], line, margin);
+        }
+        PaperTemplate::CoordinateGrid => {
+            paint_preview_coordinate_grid(&rp, [left, top, right, bottom], line, margin);
+        }
     }
 
     if border.a() > 0 {
@@ -414,6 +462,507 @@ fn paint_horizontal_rules(
         p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(0.8, color));
         y += step;
     }
+}
+
+fn paint_preview_engineering_grid(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let step = 4.2_f32;
+    let mut col = 1_u32;
+    while left + col as f32 * step < right - 1.0 {
+        let x = left + col as f32 * step;
+        let major = col.is_multiple_of(4);
+        let stroke = if major {
+            Stroke::new(0.9, margin)
+        } else {
+            Stroke::new(0.55, line)
+        };
+        rp.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
+        col += 1;
+    }
+    let mut row = 1_u32;
+    while top + row as f32 * step < bottom - 1.0 {
+        let y = top + row as f32 * step;
+        let major = row.is_multiple_of(4);
+        let stroke = if major {
+            Stroke::new(0.9, margin)
+        } else {
+            Stroke::new(0.55, line)
+        };
+        rp.line_segment([pos2(left, y), pos2(right, y)], stroke);
+        row += 1;
+    }
+}
+
+fn paint_preview_cross_grid(rp: &PreviewPainter, bounds: [f32; 4], line: Color32) {
+    let [left, top, right, bottom] = bounds;
+    let step = 8.0_f32;
+    let arm = 1.6_f32;
+    let mut y = top + 5.0;
+    while y < bottom - 2.0 {
+        let mut x = left + 4.0;
+        while x < right - 2.0 {
+            rp.line_segment(
+                [pos2(x - arm, y), pos2(x + arm, y)],
+                Stroke::new(0.75, line),
+            );
+            rp.line_segment(
+                [pos2(x, y - arm), pos2(x, y + arm)],
+                Stroke::new(0.75, line),
+            );
+            x += step;
+        }
+        y += step;
+    }
+}
+
+fn paint_preview_meeting_notes(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let h = (bottom - top).max(1.0);
+    let head_y = top + h * 0.14;
+    let meta_y = top + h * 0.28;
+    let actions_y = top + h * 0.72;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(1.0, margin),
+    );
+    rp.line_segment(
+        [pos2(left, meta_y), pos2(right, meta_y)],
+        Stroke::new(0.85, margin),
+    );
+    paint_horizontal_rules(rp, left, right, meta_y + 5.0, actions_y - 2.0, 5.2, line);
+    rp.line_segment(
+        [pos2(left, actions_y), pos2(right, actions_y)],
+        Stroke::new(0.9, margin),
+    );
+    let mut y = actions_y + 6.5;
+    while y < bottom {
+        let bx = Rect::from_min_size(pos2(left + 0.5, y - 3.5), Vec2::splat(3.2));
+        rp.rect_stroke(bx, 0.4, Stroke::new(0.7, margin), StrokeKind::Inside);
+        rp.line_segment(
+            [pos2(left + 5.5, y), pos2(right, y)],
+            Stroke::new(0.7, line),
+        );
+        y += 6.5;
+    }
+}
+
+fn paint_preview_cornell_grid(
+    rp: &PreviewPainter,
+    unrot_rect: Rect,
+    lr: [f32; 2],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, right] = lr;
+    let header_y = unrot_rect.top() + unrot_rect.height() * 0.19;
+    let footer_y = unrot_rect.bottom() - unrot_rect.height() * 0.21;
+    let cue_x = unrot_rect.left() + unrot_rect.width() * 0.30;
+    rp.line_segment(
+        [pos2(left, header_y), pos2(right, header_y)],
+        Stroke::new(0.95, margin),
+    );
+    rp.line_segment(
+        [pos2(left, footer_y), pos2(right, footer_y)],
+        Stroke::new(0.95, margin),
+    );
+    rp.line_segment(
+        [pos2(cue_x, header_y), pos2(cue_x, footer_y)],
+        Stroke::new(0.95, margin),
+    );
+    let step = 5.4_f32;
+    let mut gx = cue_x + step;
+    while gx < right - 1.0 {
+        rp.line_segment(
+            [pos2(gx, header_y), pos2(gx, footer_y)],
+            Stroke::new(0.6, line),
+        );
+        gx += step;
+    }
+    let mut gy = header_y + step;
+    while gy < footer_y - 1.0 {
+        rp.line_segment([pos2(cue_x, gy), pos2(right, gy)], Stroke::new(0.6, line));
+        gy += step;
+    }
+    paint_horizontal_rules(
+        rp,
+        left,
+        right,
+        footer_y + 5.0,
+        unrot_rect.bottom() - 4.0,
+        5.2,
+        line,
+    );
+}
+
+fn paint_preview_two_column(rp: &PreviewPainter, bounds: [f32; 4], line: Color32, margin: Color32) {
+    let [left, top, right, bottom] = bounds;
+    let head_y = top + 6.0;
+    let mid_x = (left + right) * 0.5;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(0.95, margin),
+    );
+    rp.line_segment(
+        [pos2(mid_x, head_y), pos2(mid_x, bottom)],
+        Stroke::new(0.9, margin),
+    );
+    paint_horizontal_rules(rp, left, mid_x - 2.0, head_y + 5.5, bottom, 5.6, line);
+    paint_horizontal_rules(rp, mid_x + 2.0, right, head_y + 5.5, bottom, 5.6, line);
+}
+
+fn paint_preview_handwriting_guide(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let mut y = top + 3.0;
+    while y + 10.5 <= bottom {
+        rp.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(0.6, line));
+        let mid_y = y + 3.5;
+        let mut dx = left;
+        while dx < right - 1.5 {
+            let x2 = (dx + 2.4).min(right);
+            rp.line_segment([pos2(dx, mid_y), pos2(x2, mid_y)], Stroke::new(0.6, line));
+            dx += 4.6;
+        }
+        rp.line_segment(
+            [pos2(left, y + 7.5), pos2(right, y + 7.5)],
+            Stroke::new(0.9, margin),
+        );
+        rp.line_segment(
+            [pos2(left, y + 10.5), pos2(right, y + 10.5)],
+            Stroke::new(0.6, line),
+        );
+        y += 15.0;
+    }
+}
+
+fn paint_preview_character_grid(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let cell = 10.5_f32;
+    let pitch = 13.0_f32;
+    let mut y = top + 2.0;
+    while y + cell <= bottom {
+        let mut x = left + 1.5;
+        while x + cell <= right {
+            let bx = Rect::from_min_size(pos2(x, y), Vec2::splat(cell));
+            rp.rect_stroke(bx, 0.3, Stroke::new(0.8, margin), StrokeKind::Inside);
+            rp.line_segment(
+                [
+                    pos2(x + 1.5, y + cell * 0.5),
+                    pos2(x + cell - 1.5, y + cell * 0.5),
+                ],
+                Stroke::new(0.55, line),
+            );
+            rp.line_segment(
+                [
+                    pos2(x + cell * 0.5, y + 1.5),
+                    pos2(x + cell * 0.5, y + cell - 1.5),
+                ],
+                Stroke::new(0.55, line),
+            );
+            x += pitch;
+        }
+        y += pitch;
+    }
+}
+
+fn paint_preview_daily_planner(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let head_y = top + 5.0;
+    let split_x = left + (right - left) * 0.48;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(1.0, margin),
+    );
+    rp.line_segment(
+        [pos2(split_x, head_y + 2.0), pos2(split_x, bottom)],
+        Stroke::new(0.85, margin),
+    );
+    paint_horizontal_rules(
+        rp,
+        left + 5.0,
+        split_x - 2.0,
+        head_y + 6.0,
+        bottom,
+        4.8,
+        line,
+    );
+    let mid_y = head_y + (bottom - head_y) * 0.52;
+    rp.line_segment(
+        [pos2(split_x + 2.0, mid_y), pos2(right, mid_y)],
+        Stroke::new(0.8, margin),
+    );
+    let mut ty = head_y + 7.5;
+    while ty < mid_y - 2.0 {
+        let bx = Rect::from_min_size(pos2(split_x + 2.5, ty - 3.0), Vec2::splat(3.0));
+        rp.rect_stroke(bx, 0.3, Stroke::new(0.65, margin), StrokeKind::Inside);
+        rp.line_segment(
+            [pos2(split_x + 7.0, ty), pos2(right, ty)],
+            Stroke::new(0.65, line),
+        );
+        ty += 6.2;
+    }
+    paint_horizontal_rules(rp, split_x + 2.5, right, mid_y + 5.0, bottom, 5.2, line);
+}
+
+fn paint_preview_habit_tracker(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let head_y = top + 5.0;
+    let grid_top = head_y + 3.0;
+    let grid_bottom = bottom - 4.0;
+    let split_x = left + (right - left) * 0.30;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(1.0, margin),
+    );
+    let grid_rect = Rect::from_min_max(pos2(left, grid_top), pos2(right, grid_bottom));
+    rp.rect_stroke(grid_rect, 0.6, Stroke::new(0.8, margin), StrokeKind::Inside);
+    rp.line_segment(
+        [pos2(split_x, grid_top), pos2(split_x, grid_bottom)],
+        Stroke::new(0.8, margin),
+    );
+    let cols = 8;
+    let cw = (right - split_x) / cols as f32;
+    for c in 1..cols {
+        let x = split_x + c as f32 * cw;
+        rp.line_segment(
+            [pos2(x, grid_top), pos2(x, grid_bottom)],
+            Stroke::new(0.55, line),
+        );
+    }
+    let rows = 6;
+    let rh = (grid_bottom - grid_top) / rows as f32;
+    for r in 1..rows {
+        let y = grid_top + r as f32 * rh;
+        rp.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(0.6, line));
+    }
+}
+
+fn paint_preview_priority_matrix(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let head_y = top + 5.0;
+    let grid_top = head_y + 3.0;
+    let mid_x = (left + right) * 0.5;
+    let mid_y = (grid_top + bottom) * 0.5;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(1.0, margin),
+    );
+    let grid_rect = Rect::from_min_max(pos2(left, grid_top), pos2(right, bottom));
+    rp.rect_stroke(
+        grid_rect,
+        0.6,
+        Stroke::new(0.85, margin),
+        StrokeKind::Inside,
+    );
+    rp.line_segment(
+        [pos2(mid_x, grid_top), pos2(mid_x, bottom)],
+        Stroke::new(0.85, margin),
+    );
+    rp.line_segment(
+        [pos2(left, mid_y), pos2(right, mid_y)],
+        Stroke::new(0.85, margin),
+    );
+    for (qx0, qx1) in [(left + 2.0, mid_x - 2.0), (mid_x + 2.0, right - 2.0)] {
+        paint_horizontal_rules(rp, qx0, qx1, grid_top + 6.0, mid_y - 2.0, 5.2, line);
+        paint_horizontal_rules(rp, qx0, qx1, mid_y + 6.0, bottom - 2.0, 5.2, line);
+    }
+}
+
+fn paint_preview_kanban_board(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let head_y = top + 5.0;
+    let board_top = head_y + 3.0;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(1.0, margin),
+    );
+    let gap = 2.5_f32;
+    let col_w = ((right - left) - 2.0 * gap) / 3.0;
+    for c in 0..3 {
+        let x0 = left + c as f32 * (col_w + gap);
+        let x1 = x0 + col_w;
+        let col_rect = Rect::from_min_max(pos2(x0, board_top), pos2(x1, bottom));
+        rp.rect_stroke(col_rect, 0.6, Stroke::new(0.8, margin), StrokeKind::Inside);
+        rp.line_segment(
+            [pos2(x0, board_top + 5.0), pos2(x1, board_top + 5.0)],
+            Stroke::new(0.75, margin),
+        );
+        let mut cy = board_top + 14.0;
+        while cy < bottom - 4.0 {
+            rp.line_segment(
+                [pos2(x0 + 1.5, cy), pos2(x1 - 1.5, cy)],
+                Stroke::new(0.6, line),
+            );
+            cy += 11.0;
+        }
+    }
+}
+
+fn paint_preview_hex_grid(rp: &PreviewPainter, unrot_rect: Rect, bounds: [f32; 4], line: Color32) {
+    let [left, top, right, bottom] = bounds;
+    let p_clip = rp.with_clip_rect(unrot_rect.shrink(2.0));
+    let r = 5.4_f32;
+    let hex_w = 3.0_f32.sqrt() * r;
+    let half_w = hex_w * 0.5;
+    let row_step = 1.5 * r;
+    let mut row = -1_i32;
+    while (row as f32) * row_step <= (bottom - top) + row_step {
+        let cy = top + row as f32 * row_step;
+        let x_off = if row.rem_euclid(2) == 1 { half_w } else { 0.0 };
+        let mut col = -1_i32;
+        while (col as f32) * hex_w <= (right - left) + hex_w {
+            let cx = left + col as f32 * hex_w + x_off;
+            let v_bl = pos2(cx - half_w, cy + r * 0.5);
+            let v_tl = pos2(cx - half_w, cy - r * 0.5);
+            let v_top = pos2(cx, cy - r);
+            let v_tr = pos2(cx + half_w, cy - r * 0.5);
+            p_clip.line_segment([v_bl, v_tl], Stroke::new(0.65, line));
+            p_clip.line_segment([v_tl, v_top], Stroke::new(0.65, line));
+            p_clip.line_segment([v_top, v_tr], Stroke::new(0.65, line));
+            col += 1;
+        }
+        row += 1;
+    }
+}
+
+fn paint_preview_guitar_tab(rp: &PreviewPainter, bounds: [f32; 4], line: Color32, margin: Color32) {
+    let [left, top, right, bottom] = bounds;
+    let mid_x = (left + right) * 0.5;
+    let mut staff_y = top + 3.0;
+    while staff_y + 11.0 <= bottom {
+        for s in 0..6 {
+            let ly = staff_y + s as f32 * 2.1;
+            rp.line_segment([pos2(left, ly), pos2(right, ly)], Stroke::new(0.6, line));
+        }
+        let end_y = staff_y + 10.5;
+        rp.line_segment(
+            [pos2(left, staff_y), pos2(left, end_y)],
+            Stroke::new(0.85, margin),
+        );
+        rp.line_segment(
+            [pos2(mid_x, staff_y), pos2(mid_x, end_y)],
+            Stroke::new(0.7, margin),
+        );
+        rp.line_segment(
+            [pos2(right, staff_y), pos2(right, end_y)],
+            Stroke::new(0.85, margin),
+        );
+        staff_y += 18.0;
+    }
+}
+
+fn paint_preview_storyboard(rp: &PreviewPainter, bounds: [f32; 4], line: Color32, margin: Color32) {
+    let [left, top, right, bottom] = bounds;
+    let head_y = top + 5.0;
+    let body_top = head_y + 3.0;
+    rp.line_segment(
+        [pos2(left, head_y), pos2(right, head_y)],
+        Stroke::new(1.0, margin),
+    );
+    let w = right - left;
+    let h = bottom - body_top;
+    let (cols, rows) = if w > h {
+        (3_usize, 2_usize)
+    } else {
+        (2_usize, 3_usize)
+    };
+    let gap = 3.0_f32;
+    let cw = (w - (cols - 1) as f32 * gap) / cols as f32;
+    let rh = (h - (rows - 1) as f32 * gap) / rows as f32;
+    for r in 0..rows {
+        for c in 0..cols {
+            let sx = left + c as f32 * (cw + gap);
+            let sy = body_top + r as f32 * (rh + gap);
+            let fh = (rh * 0.56).min(cw * (9.0 / 16.0)).max(3.0);
+            let frame = Rect::from_min_size(pos2(sx, sy), Vec2::new(cw, fh));
+            rp.rect_stroke(frame, 0.5, Stroke::new(0.8, margin), StrokeKind::Inside);
+            rp.line_segment(
+                [pos2(sx, sy + fh + 2.5), pos2(sx + cw, sy + fh + 2.5)],
+                Stroke::new(0.6, line),
+            );
+            rp.line_segment(
+                [pos2(sx, sy + fh + 5.2), pos2(sx + cw * 0.85, sy + fh + 5.2)],
+                Stroke::new(0.6, line),
+            );
+        }
+    }
+}
+
+fn paint_preview_coordinate_grid(
+    rp: &PreviewPainter,
+    bounds: [f32; 4],
+    line: Color32,
+    margin: Color32,
+) {
+    let [left, top, right, bottom] = bounds;
+    let cx = (left + right) * 0.5;
+    let cy = (top + bottom) * 0.5;
+    let step = 6.2_f32;
+    let mut d = step;
+    while cx - d > left {
+        rp.line_segment(
+            [pos2(cx - d, top), pos2(cx - d, bottom)],
+            Stroke::new(0.55, line),
+        );
+        rp.line_segment(
+            [pos2(cx + d, top), pos2(cx + d, bottom)],
+            Stroke::new(0.55, line),
+        );
+        d += step;
+    }
+    let mut d = step;
+    while cy - d > top {
+        rp.line_segment(
+            [pos2(left, cy - d), pos2(right, cy - d)],
+            Stroke::new(0.55, line),
+        );
+        rp.line_segment(
+            [pos2(left, cy + d), pos2(right, cy + d)],
+            Stroke::new(0.55, line),
+        );
+        d += step;
+    }
+    rp.line_segment([pos2(left, cy), pos2(right, cy)], Stroke::new(1.1, margin));
+    rp.line_segment([pos2(cx, top), pos2(cx, bottom)], Stroke::new(1.1, margin));
 }
 
 /// Commits pending folder/tag drafts and creates a new notebook from `app.view.new_notebook_*`.
@@ -2303,8 +2852,19 @@ mod tests {
 
         // Switching to Paper mode renders categorized paper templates cleanly.
         app.view.new_notebook_step = 1;
-        let paper_joined = run_step_texts(&ctx, &mut app, &mut time_s, true, false, Vec::new());
-        assert_contains_all(&paper_joined, &["Essentials", "Planners"]);
+        let mut paper_joined = run_step_texts(&ctx, &mut app, &mut time_s, true, false, Vec::new());
+        paper_joined.push(' ');
+        paper_joined.push_str(&scroll_gallery_texts(
+            &ctx,
+            &mut app,
+            &mut time_s,
+            true,
+            false,
+        ));
+        assert_contains_all(
+            &paper_joined,
+            &["Essentials", "Writing & Study", "Planners", "Specialty"],
+        );
 
         // Switching back to a preset collapses the inline custom studio cleanly.
         let mut preset_draft = CoverColorDraftState::default();
@@ -2345,7 +2905,19 @@ mod tests {
                 assert_contains_all(&scrolled_settings, &["Custom Color", "Quick cover colors"]);
                 assert_omits_all(&scrolled_settings, &["Studio Palette"]);
             } else {
-                assert_contains_all(&joined_settings, &["Essentials", "Planners"]);
+                let mut paper_settings = joined_settings.clone();
+                paper_settings.push(' ');
+                paper_settings.push_str(&scroll_gallery_texts(
+                    &ctx,
+                    &mut app,
+                    &mut time_s,
+                    false,
+                    true,
+                ));
+                assert_contains_all(
+                    &paper_settings,
+                    &["Essentials", "Writing & Study", "Planners", "Specialty"],
+                );
             }
         }
     }
