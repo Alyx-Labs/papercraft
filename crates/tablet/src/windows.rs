@@ -1781,7 +1781,22 @@ fn normalize_windows_path_for_compare(raw: &str) -> String {
 fn windows_paths_match_ci(a: &Path, b: &Path) -> bool {
     let na = normalize_windows_path_for_compare(&a.to_string_lossy());
     let nb = normalize_windows_path_for_compare(&b.to_string_lossy());
-    !na.is_empty() && na == nb
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na == nb {
+        return true;
+    }
+    // Shell links store resolved long paths, while callers may hold 8.3 short aliases
+    // (such as `C:\Users\RUNNER~1\...`) or relative segments for the same existing file.
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => {
+            let ca = normalize_windows_path_for_compare(&ca.to_string_lossy());
+            let cb = normalize_windows_path_for_compare(&cb.to_string_lossy());
+            !ca.is_empty() && ca == cb
+        }
+        _ => false,
+    }
 }
 
 fn is_msi_installer_icon_cache_path(icon_path: &str) -> bool {
@@ -4357,6 +4372,31 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn windows_paths_match_ci_resolves_equivalent_existing_paths() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("papercraft_path_match_test_{nanos}"));
+        struct DirCleanup(std::path::PathBuf);
+        impl Drop for DirCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = DirCleanup(dir.clone());
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let exe = dir.join("PaperCraft.exe");
+        std::fs::write(&exe, b"").unwrap();
+
+        let dotted = dir.join("sub").join("..").join("papercraft.EXE");
+        assert!(windows_paths_match_ci(&exe, &dotted));
+        assert!(windows_paths_match_ci(&dotted, &exe));
+        assert!(!windows_paths_match_ci(&exe, &dir.join("missing.exe")));
+        assert!(!windows_paths_match_ci(&exe, Path::new("")));
+        assert!(!windows_paths_match_ci(Path::new(""), Path::new("")));
     }
 
     #[test]
