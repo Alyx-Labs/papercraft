@@ -151,6 +151,7 @@ class MainActivity : GameActivity() {
         private val inFlightWritePaths: MutableSet<String> = Collections.synchronizedSet(HashSet())
         private const val SAF_TEMP_SUFFIX = ".pcraft_saf_tmp"
         private const val SAF_BACKUP_SUFFIX = ".pcraft_saf_bak"
+        private val safTreeLock = Any()
         private val pendingNativeLock = Any()
         private val pendingFileResults = ArrayDeque<QueuedFileResult>()
         private val pendingStagedImports = ArrayDeque<QueuedStagedImport>()
@@ -1082,26 +1083,28 @@ class MainActivity : GameActivity() {
         return try {
             val treeUri = Uri.parse(treeUriStr)
             val resolver = applicationContext.contentResolver
-            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
-                ?: return ""
-            val children = safRecoverOrphanedBackups(resolver, treeUri, parentDocId)
+            val children = synchronized(safTreeLock) {
+                val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
+                    ?: return ""
+                safRecoverOrphanedBackups(resolver, treeUri, parentDocId)
+            }
             val sb = StringBuilder()
             for (child in children) {
                 if (!child.isDir &&
-                    (child.name.endsWith(SAF_TEMP_SUFFIX) || child.name.endsWith(SAF_BACKUP_SUFFIX))
+                    (child.name.contains(SAF_TEMP_SUFFIX) || child.name.contains(SAF_BACKUP_SUFFIX))
                 ) {
                     continue
                 }
+                // Column order must match `papercraft_tablet::android_motion::parse_saf_entries_tsv`:
+                // `<is_dir>\t<size>\t<modified_ms>\t<name>`
                 val cleanName = child.name.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
-                sb.append(cleanName)
+                sb.append(if (child.isDir) '1' else '0')
                     .append('\t')
                     .append(child.size)
                     .append('\t')
                     .append(child.lastModified)
                     .append('\t')
-                    .append(if (child.isDir) '1' else '0')
-                    .append('\t')
-                    .append('0')
+                    .append(cleanName)
                     .append('\n')
             }
             sb.toString()
@@ -1119,14 +1122,17 @@ class MainActivity : GameActivity() {
         return try {
             val treeUri = Uri.parse(treeUriStr)
             val resolver = applicationContext.contentResolver
-            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
-                ?: return "NOT_FOUND"
-            val children = safRecoverOrphanedBackups(resolver, treeUri, parentDocId)
-            val target = children.firstOrNull { !it.isDir && it.name == name }
-                ?: return "NOT_FOUND"
+            val inputStream = synchronized(safTreeLock) {
+                val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
+                    ?: return "NOT_FOUND"
+                val children = safRecoverOrphanedBackups(resolver, treeUri, parentDocId)
+                val target = children.firstOrNull { !it.isDir && it.name == name }
+                    ?: return "NOT_FOUND"
+                resolver.openInputStream(target.uri)
+            } ?: return "ERR:Could not open SAF input stream"
             val dstFile = File(dstStagePath)
             dstFile.parentFile?.mkdirs()
-            resolver.openInputStream(target.uri)?.use { input ->
+            inputStream.use { input ->
                 FileOutputStream(dstFile).use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
@@ -1136,7 +1142,7 @@ class MainActivity : GameActivity() {
                     }
                     out.flush()
                 }
-            } ?: return "ERR:Could not open SAF input stream"
+            }
             "OK"
         } catch (t: Throwable) {
             deleteFileQuietly(dstStagePath)
@@ -1167,8 +1173,9 @@ class MainActivity : GameActivity() {
         var tempUri: Uri? = null
         var backupUri: Uri? = null
         return try {
-            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = true)
-                ?: return "ERR:Could not open or create target SAF directory"
+            val parentDocId = synchronized(safTreeLock) {
+                safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = true)
+            } ?: return "ERR:Could not open or create target SAF directory"
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
             val tempName = "$name.tmp.${stageSeq.incrementAndGet()}$SAF_TEMP_SUFFIX"
             val createdTemp = DocumentsContract.createDocument(
@@ -1202,37 +1209,52 @@ class MainActivity : GameActivity() {
                 throw IOException("Incomplete SAF write ($written of $expectedBytes bytes)")
             }
 
-            // Safe SAF swap: move any existing target aside to `.pcraft_saf_bak`, rename the temp
-            // document to the exact target name (verifying no provider auto-renaming), and only
-            // then remove the backup sibling.
-            val existingChildren = safQueryChildren(resolver, treeUri, parentDocId)
-            val backupName = "$name$SAF_BACKUP_SUFFIX"
-            existingChildren
-                .firstOrNull { !it.isDir && it.name == backupName }
-                ?.let { staleBak -> deleteEmptyDocumentQuietly(resolver, staleBak.uri) }
+            // Safe SAF swap under safTreeLock so concurrent listings cannot treat an active
+            // `.pcraft_saf_bak` sibling as an orphaned backup and race the rename.
+            val (reportedLen, finalMod) = synchronized(safTreeLock) {
+                try {
+                    val existingChildren = safQueryChildren(resolver, treeUri, parentDocId)
+                    val backupName = "$name$SAF_BACKUP_SUFFIX"
+                    existingChildren
+                        .firstOrNull { !it.isDir && it.name == backupName }
+                        ?.let { staleBak -> deleteEmptyDocumentQuietly(resolver, staleBak.uri) }
 
-            val existingTarget = existingChildren.firstOrNull { !it.isDir && it.name == name }
-            if (existingTarget != null) {
-                backupUri = DocumentsContract.renameDocument(resolver, existingTarget.uri, backupName)
-                    ?: throw IOException("Could not move existing SAF document aside before overwrite")
+                    val existingTarget = existingChildren.firstOrNull { !it.isDir && it.name == name }
+                    if (existingTarget != null) {
+                        backupUri = DocumentsContract.renameDocument(resolver, existingTarget.uri, backupName)
+                            ?: throw IOException("Could not move existing SAF document aside before overwrite")
+                    }
+
+                    val finalUri = DocumentsContract.renameDocument(resolver, createdTemp, name)
+                        ?: throw IOException("Could not rename staged SAF document to $name")
+                    tempUri = finalUri
+
+                    val actualName = queryDisplayName(resolver, finalUri)
+                    if (actualName != null && actualName != name) {
+                        throw IOException("SAF provider renamed document unexpectedly to $actualName")
+                    }
+
+                    // Commit succeeded; remove backup sibling quietly.
+                    backupUri?.let { bak ->
+                        deleteEmptyDocumentQuietly(resolver, bak)
+                        backupUri = null
+                    }
+                    val (finalLen, mod) = safQuerySingleStamp(resolver, finalUri)
+                    val lenOut = if (finalLen > 0L) finalLen else expectedBytes
+                    Pair(lenOut, mod)
+                } catch (swapErr: Throwable) {
+                    tempUri?.let { deleteEmptyDocumentQuietly(resolver, it) }
+                    tempUri = null
+                    backupUri?.let { bak ->
+                        try {
+                            DocumentsContract.renameDocument(resolver, bak, name)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    backupUri = null
+                    throw swapErr
+                }
             }
-
-            val finalUri = DocumentsContract.renameDocument(resolver, createdTemp, name)
-                ?: throw IOException("Could not rename staged SAF document to $name")
-            tempUri = finalUri
-
-            val actualName = queryDisplayName(resolver, finalUri)
-            if (actualName != null && actualName != name) {
-                throw IOException("SAF provider renamed document unexpectedly to $actualName")
-            }
-
-            // Commit succeeded; remove backup sibling quietly.
-            backupUri?.let { bak ->
-                deleteEmptyDocumentQuietly(resolver, bak)
-                backupUri = null
-            }
-            val (finalLen, finalMod) = safQuerySingleStamp(resolver, finalUri)
-            val reportedLen = if (finalLen > 0L) finalLen else expectedBytes
             "OK:$reportedLen\t$finalMod"
         } catch (t: Throwable) {
             tempUri?.let { deleteEmptyDocumentQuietly(resolver, it) }
@@ -1250,12 +1272,14 @@ class MainActivity : GameActivity() {
         return try {
             val treeUri = Uri.parse(treeUriStr)
             val resolver = applicationContext.contentResolver
-            val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
-                ?: return "NOT_FOUND"
-            val children = safQueryChildren(resolver, treeUri, parentDocId)
-            val target = children.firstOrNull { !it.isDir && it.name == name }
-                ?: return "NOT_FOUND"
-            if (DocumentsContract.deleteDocument(resolver, target.uri)) "OK" else "ERR:Delete rejected"
+            synchronized(safTreeLock) {
+                val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
+                    ?: return "NOT_FOUND"
+                val children = safQueryChildren(resolver, treeUri, parentDocId)
+                val target = children.firstOrNull { !it.isDir && it.name == name }
+                    ?: return "NOT_FOUND"
+                if (DocumentsContract.deleteDocument(resolver, target.uri)) "OK" else "ERR:Delete rejected"
+            }
         } catch (t: Throwable) {
             "ERR:${t.message ?: "Failed deleting SAF file"}"
         }
@@ -1271,54 +1295,63 @@ class MainActivity : GameActivity() {
         return try {
             val treeUri = Uri.parse(treeUriStr)
             val resolver = applicationContext.contentResolver
-            val srcParentId = safResolveSubdirDocId(resolver, treeUri, srcSubdir, createIfMissing = false)
-                ?: return "ERR:Source SAF directory not found"
-            val srcTarget = safQueryChildren(resolver, treeUri, srcParentId)
-                .firstOrNull { !it.isDir && it.name == srcName }
-                ?: return "ERR:Source SAF file not found"
 
             if (srcSubdir.trim().trim('/') == dstSubdir.trim().trim('/')) {
                 if (srcName == dstName) return "OK"
-                val siblings = safQueryChildren(resolver, treeUri, srcParentId)
-                val backupName = "$dstName$SAF_BACKUP_SUFFIX"
-                siblings
-                    .firstOrNull { !it.isDir && it.name == backupName }
-                    ?.let { staleBak -> deleteEmptyDocumentQuietly(resolver, staleBak.uri) }
-                val existingDst = siblings.firstOrNull { !it.isDir && it.name == dstName }
-                var backupUri: Uri? = null
-                if (existingDst != null) {
-                    backupUri = DocumentsContract.renameDocument(resolver, existingDst.uri, backupName)
-                        ?: return "ERR:Could not move existing SAF file aside before rename"
-                }
-                val renamed = DocumentsContract.renameDocument(resolver, srcTarget.uri, dstName)
-                if (renamed == null) {
-                    backupUri?.let { bak ->
+                return synchronized(safTreeLock) {
+                    val srcParentId = safResolveSubdirDocId(resolver, treeUri, srcSubdir, createIfMissing = false)
+                        ?: return "ERR:Source SAF directory not found"
+                    val siblings = safQueryChildren(resolver, treeUri, srcParentId)
+                    val srcTarget = siblings.firstOrNull { !it.isDir && it.name == srcName }
+                        ?: return "ERR:Source SAF file not found"
+                    val backupName = "$dstName$SAF_BACKUP_SUFFIX"
+                    siblings
+                        .firstOrNull { !it.isDir && it.name == backupName }
+                        ?.let { staleBak -> deleteEmptyDocumentQuietly(resolver, staleBak.uri) }
+                    val existingDst = siblings.firstOrNull { !it.isDir && it.name == dstName }
+                    var backupUri: Uri? = null
+                    if (existingDst != null) {
+                        backupUri = DocumentsContract.renameDocument(resolver, existingDst.uri, backupName)
+                            ?: return "ERR:Could not move existing SAF file aside before rename"
+                    }
+                    val renamed = DocumentsContract.renameDocument(resolver, srcTarget.uri, dstName)
+                    if (renamed == null) {
+                        backupUri?.let { bak ->
+                            try {
+                                DocumentsContract.renameDocument(resolver, bak, dstName)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        return "ERR:Could not rename SAF file"
+                    }
+                    val actualName = queryDisplayName(resolver, renamed)
+                    if (actualName != null && actualName != dstName) {
                         try {
-                            DocumentsContract.renameDocument(resolver, bak, dstName)
+                            DocumentsContract.renameDocument(resolver, renamed, srcName)
                         } catch (_: Throwable) {
                         }
-                    }
-                    return "ERR:Could not rename SAF file"
-                }
-                val actualName = queryDisplayName(resolver, renamed)
-                if (actualName != null && actualName != dstName) {
-                    try {
-                        DocumentsContract.renameDocument(resolver, renamed, srcName)
-                    } catch (_: Throwable) {
-                    }
-                    backupUri?.let { bak ->
-                        try {
-                            DocumentsContract.renameDocument(resolver, bak, dstName)
-                        } catch (_: Throwable) {
+                        backupUri?.let { bak ->
+                            try {
+                                DocumentsContract.renameDocument(resolver, bak, dstName)
+                            } catch (_: Throwable) {
+                            }
                         }
+                        return "ERR:SAF provider renamed file unexpectedly to $actualName"
                     }
-                    return "ERR:SAF provider renamed file unexpectedly to $actualName"
+                    backupUri?.let { bak -> deleteEmptyDocumentQuietly(resolver, bak) }
+                    "OK"
                 }
-                backupUri?.let { bak -> deleteEmptyDocumentQuietly(resolver, bak) }
-                return "OK"
             }
 
             // Cross-subdirectory move (e.g. root <-> trash): copy via private stage atomically, then delete source.
+            val srcUri = synchronized(safTreeLock) {
+                val srcParentId = safResolveSubdirDocId(resolver, treeUri, srcSubdir, createIfMissing = false)
+                    ?: return "ERR:Source SAF directory not found"
+                safQueryChildren(resolver, treeUri, srcParentId)
+                    .firstOrNull { !it.isDir && it.name == srcName }
+                    ?.uri
+                    ?: return "ERR:Source SAF file not found"
+            }
             val stageTmp = File(
                 pendingImportsDir(),
                 "saf_move_${stageSeq.incrementAndGet()}_${System.nanoTime()}.bin",
@@ -1332,7 +1365,9 @@ class MainActivity : GameActivity() {
                 if (!writeRes.startsWith("OK:")) {
                     return writeRes
                 }
-                deleteEmptyDocumentQuietly(resolver, srcTarget.uri)
+                synchronized(safTreeLock) {
+                    deleteEmptyDocumentQuietly(resolver, srcUri)
+                }
                 "OK"
             } finally {
                 deleteFileQuietly(stageTmp.absolutePath)

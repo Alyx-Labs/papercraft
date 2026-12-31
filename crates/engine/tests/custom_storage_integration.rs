@@ -876,3 +876,143 @@ fn package_backup_export_and_import_work_across_custom_folder_and_saf_repository
     assert_eq!(re_decoded.notebooks[0].title, "Quantum Notes");
     assert_eq!(re_decoded.trashed_notebooks.len(), 1);
 }
+
+#[test]
+fn saf_library_survives_home_return_backup_roundtrip_single_open_and_trash_rescan() {
+    let guard = temp_dir("saf_home_backup_trash_rescan");
+    let root = guard.0.join("root");
+    let saf_repo = MockSafRepository::new(
+        "content://com.android.externalstorage.documents/tree/primary%3ASafLibrary",
+        "SafLibrary",
+    );
+    let repo_for_factory = saf_repo.clone();
+    let factory: RepositoryFactory = Arc::new(move |loc: &StorageLocation| match loc {
+        StorageLocation::CustomUri { .. } => Ok(Arc::new(repo_for_factory.clone())),
+        other => Err(StorageError::InvalidLocation(format!("{other:?}"))),
+    });
+
+    let mut session = Session::open_desktop_library_with_adapters(
+        root.clone(),
+        Duration::ZERO,
+        None,
+        Some(factory.clone()),
+    );
+    session
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "AndroidOwner" }),
+        )
+        .unwrap();
+    let prepared = session
+        .begin_storage_migration(
+            saf_repo.location().clone(),
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+    let completed = prepared.execute(&mut |_| {}).unwrap();
+    session.finish_storage_migration(completed);
+
+    // 1) Create notebooks, export full backup, and run focus rescan.
+    session
+        .execute("notebook.create", &json!({ "title": "Linear Algebra" }))
+        .unwrap();
+    session
+        .execute("notebook.create", &json!({ "title": "Organic Chem" }))
+        .unwrap();
+    session.save_library().unwrap();
+    let full_backup = session.export_package_bytes().unwrap();
+    assert_eq!(session.rescan_local_library().unwrap().removed, 0);
+    assert!(
+        session
+            .notebooks
+            .iter()
+            .any(|n| n.title == "Linear Algebra")
+    );
+    assert!(session.notebooks.iter().any(|n| n.title == "Organic Chem"));
+
+    // 2) Open an individual `.pcraft` notebook from backup -> immediate focus rescan -> save.
+    let single_bytes = session.save_notebook_bytes().unwrap();
+    session
+        .load_notebook_bytes(&single_bytes, Some("FromBackup.pcraft"), false)
+        .unwrap();
+    assert_eq!(session.rescan_local_library().unwrap().removed, 0);
+    session.sync_active_notebook_slot();
+    session.save_library().unwrap();
+    assert_eq!(session.rescan_local_library().unwrap().removed, 0);
+    assert!(session.notebooks.len() >= 3);
+
+    // 3) Move a notebook to Trash and restore it, verifying rescan keeps Root & Trash consistent.
+    let trash_idx = session
+        .notebooks
+        .iter()
+        .position(|n| n.title == "Organic Chem")
+        .unwrap();
+    session
+        .execute("notebook.delete", &json!({ "index": trash_idx }))
+        .unwrap();
+    assert_eq!(session.rescan_local_library().unwrap().removed, 0);
+    assert_eq!(session.trashed_notebooks.len(), 1);
+    session
+        .execute("notebook.restore", &json!({ "index": 0 }))
+        .unwrap();
+    assert_eq!(session.rescan_local_library().unwrap().removed, 0);
+    assert!(session.notebooks.iter().any(|n| n.title == "Organic Chem"));
+
+    // 4) Restore Full Backup into a fresh SAF profile -> immediate focus rescan -> reopen.
+    let root_restore = guard.0.join("root_restore");
+    let saf_restore = MockSafRepository::new(
+        "content://com.android.externalstorage.documents/tree/primary%3ASafRestore",
+        "SafRestore",
+    );
+    let restore_clone = saf_restore.clone();
+    let restore_factory: RepositoryFactory = Arc::new(move |loc: &StorageLocation| match loc {
+        StorageLocation::CustomUri { .. } => Ok(Arc::new(restore_clone.clone())),
+        other => Err(StorageError::InvalidLocation(format!("{other:?}"))),
+    });
+    let mut restored = Session::open_desktop_library_with_adapters(
+        root_restore.clone(),
+        Duration::ZERO,
+        None,
+        Some(restore_factory.clone()),
+    );
+    restored
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "RestoredUser" }),
+        )
+        .unwrap();
+    let prep_r = restored
+        .begin_storage_migration(
+            saf_restore.location().clone(),
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+    let comp_r = prep_r.execute(&mut |_| {}).unwrap();
+    restored.finish_storage_migration(comp_r);
+
+    restored.import_package_bytes(&full_backup).unwrap();
+    assert_eq!(restored.rescan_local_library().unwrap().removed, 0);
+    assert!(
+        restored
+            .notebooks
+            .iter()
+            .any(|n| n.title == "Linear Algebra")
+    );
+    assert!(restored.notebooks.iter().any(|n| n.title == "Organic Chem"));
+
+    restored.flush_for_exit();
+    drop(restored);
+    let reopened = Session::open_desktop_library_with_adapters(
+        root_restore,
+        Duration::ZERO,
+        None,
+        Some(restore_factory),
+    );
+    assert!(
+        reopened
+            .notebooks
+            .iter()
+            .any(|n| n.title == "Linear Algebra")
+    );
+    assert!(reopened.notebooks.iter().any(|n| n.title == "Organic Chem"));
+}

@@ -323,11 +323,15 @@ pub fn parse_saf_entries_tsv(raw: &str) -> Vec<AndroidSafEntry> {
         let Some(name_raw) = parts.next() else {
             continue;
         };
+        let is_dir = match kind {
+            "1" | "d" | "D" => true,
+            "0" | "f" | "F" => false,
+            _ => continue,
+        };
         let name = name_raw.trim();
-        if name.is_empty() || name.contains('/') || name.contains('\\') {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\t') {
             continue;
         }
-        let is_dir = kind == "1" || kind.eq_ignore_ascii_case("d");
         let size = size_str.parse::<u64>().unwrap_or(0);
         let modified_ms = mod_str.parse::<i64>().unwrap_or(0).max(0);
         out.push(AndroidSafEntry {
@@ -3917,5 +3921,99 @@ mod tests {
             crate::input::FALLBACK_CONTINGENCY_PRESSURE
         );
         assert!(st.take_had_contact_in_frame());
+    }
+
+    #[test]
+    fn parse_saf_entries_tsv_and_stamp_match_android_kotlin_format() {
+        let raw = concat!(
+            "0\t48210\t1730000000123\tnb_1730000000_0001.pcraft\n",
+            "0\t1024\t1730000000456\tstudio_prefs.json\n",
+            "1\t0\t1730000000789\ttrash\n",
+            "0\t910\t-5\tMy Notes (1).pcraft\n",
+            // Malformed legacy swapped columns (`<name>\t<size>\t<mod>\t<is_dir>\t0`) must be rejected.
+            "nb_bad.pcraft\t512\t1730000000000\t0\t0\n",
+            // Path traversal names must be rejected.
+            "0\t10\t100\t../escape.pcraft\n",
+            "0\t10\t100\tsub\\escape.pcraft\n",
+        );
+        let entries = parse_saf_entries_tsv(raw);
+        assert_eq!(
+            entries,
+            vec![
+                AndroidSafEntry {
+                    name: "nb_1730000000_0001.pcraft".to_string(),
+                    size: 48_210,
+                    modified_ms: 1_730_000_000_123,
+                    is_dir: false,
+                },
+                AndroidSafEntry {
+                    name: "studio_prefs.json".to_string(),
+                    size: 1_024,
+                    modified_ms: 1_730_000_000_456,
+                    is_dir: false,
+                },
+                AndroidSafEntry {
+                    name: "trash".to_string(),
+                    size: 0,
+                    modified_ms: 1_730_000_000_789,
+                    is_dir: true,
+                },
+                AndroidSafEntry {
+                    name: "My Notes (1).pcraft".to_string(),
+                    size: 910,
+                    modified_ms: 0,
+                    is_dir: false,
+                },
+            ]
+        );
+        assert_eq!(
+            parse_saf_stamp_tsv("48210\t1730000000123"),
+            Some((48_210, 1_730_000_000_123))
+        );
+        assert_eq!(parse_saf_stamp_tsv("42\t-10"), Some((42, 0)));
+        assert_eq!(parse_saf_stamp_tsv("invalid"), None);
+    }
+
+    #[test]
+    fn parse_saf_entries_tsv_rejects_hostile_and_misaligned_rows() {
+        let raw = concat!(
+            "\n",
+            "f\t128\t1730000000000\tCaderno Português.pcraft\r\n",
+            "D\t0\t1730000000000\ttrash\r\n",
+            // Missing columns.
+            "0\t128\t1730000000000\n",
+            // Whitespace-only filename.
+            "0\t128\t1730000000000\t   \n",
+            // Embedded tab in filename (such as a 5-column payload misaligned into 4 columns).
+            "0\t128\t1730000000000\t0\t0\n",
+            // Unknown kind token.
+            "X\t128\t1730000000000\tnb_unknown_kind.pcraft\n",
+            // Non-numeric size/timestamp still parses name safely when kind is valid.
+            "0\tnotanumber\tbadts\tnb_fallback_meta.pcraft\n",
+        );
+        let entries = parse_saf_entries_tsv(raw);
+        assert_eq!(
+            entries,
+            vec![
+                AndroidSafEntry {
+                    name: "Caderno Português.pcraft".to_string(),
+                    size: 128,
+                    modified_ms: 1_730_000_000_000,
+                    is_dir: false,
+                },
+                AndroidSafEntry {
+                    name: "trash".to_string(),
+                    size: 0,
+                    modified_ms: 1_730_000_000_000,
+                    is_dir: true,
+                },
+                AndroidSafEntry {
+                    name: "nb_fallback_meta.pcraft".to_string(),
+                    size: 0,
+                    modified_ms: 0,
+                    is_dir: false,
+                },
+            ]
+        );
     }
 }

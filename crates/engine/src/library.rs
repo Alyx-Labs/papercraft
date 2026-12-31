@@ -147,6 +147,7 @@ impl AutosaveJob {
 struct PathCoordinatorEntry {
     io_lock: Mutex<()>,
     epoch: AtomicU64,
+    settled_epoch: AtomicU64,
 }
 
 /// Serializes filesystem writes, renames, and deletions per target path and rejects stale
@@ -171,6 +172,22 @@ impl PathIoCoordinator {
         }
     }
 
+    /// Returns `true` when `path` has a scheduled autosave or synchronous write whose latest
+    /// epoch has not yet completed on disk.
+    #[must_use]
+    pub fn has_pending_write(&self, path: &Path) -> bool {
+        let entry = {
+            let guard = self
+                .paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get(path).cloned()
+        };
+        entry.is_some_and(|e| {
+            e.epoch.load(Ordering::Acquire) > e.settled_epoch.load(Ordering::Acquire)
+        })
+    }
+
     /// Advances and returns the monotonic epoch for `path`.
     #[must_use]
     pub fn bump_epoch(&self, path: &Path) -> u64 {
@@ -190,6 +207,9 @@ impl PathIoCoordinator {
     ) -> Result<bool, String> {
         let entry = self.entry_for(path);
         if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            entry
+                .settled_epoch
+                .fetch_max(expected_epoch, Ordering::AcqRel);
             return Ok(false);
         }
         let mut snapshot = doc.clone();
@@ -202,10 +222,16 @@ impl PathIoCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            entry
+                .settled_epoch
+                .fetch_max(expected_epoch, Ordering::AcqRel);
             return Ok(false);
         }
         papercraft_sync::write_bytes_atomic(path, &bytes)
             .map_err(|err| format!("failed to write `{}`: {err}", path.display()))?;
+        entry
+            .settled_epoch
+            .fetch_max(expected_epoch, Ordering::AcqRel);
         Ok(true)
     }
 
@@ -213,7 +239,7 @@ impl PathIoCoordinator {
     /// per-path I/O lock so in-flight background jobs can never clobber it.
     pub fn write_document_sync(&self, path: &Path, doc: &Document) -> Result<(), String> {
         let entry = self.entry_for(path);
-        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = entry.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let mut snapshot = doc.clone();
         snapshot.sync_active_to_pages();
         let bytes = save_document_bytes_fast(&snapshot)
@@ -224,34 +250,42 @@ impl PathIoCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         papercraft_sync::write_bytes_atomic(path, &bytes)
-            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))
+            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))?;
+        entry.settled_epoch.fetch_max(new_epoch, Ordering::AcqRel);
+        Ok(())
     }
 
     /// Synchronously writes pre-encoded bytes to `path` while invalidating older epochs.
     pub fn write_bytes_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
         let entry = self.entry_for(path);
-        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = entry.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let _io_guard = entry
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         papercraft_sync::write_bytes_atomic(path, bytes)
-            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))
+            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))?;
+        entry.settled_epoch.fetch_max(new_epoch, Ordering::AcqRel);
+        Ok(())
     }
 
     /// Synchronously invalidates `path`'s epoch and removes it on disk if present.
     pub fn remove_file_sync(&self, path: &Path) -> std::io::Result<()> {
         let entry = self.entry_for(path);
-        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = entry.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let _io_guard = entry
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match fs::remove_file(path) {
+        let res = match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err),
+        };
+        if res.is_ok() {
+            entry.settled_epoch.fetch_max(new_epoch, Ordering::AcqRel);
         }
+        res
     }
 
     /// Synchronously invalidates both endpoints and renames `src` to `dst` in deadlock-free
@@ -262,8 +296,8 @@ impl PathIoCoordinator {
         }
         let e_src = self.entry_for(src);
         let e_dst = self.entry_for(dst);
-        e_src.epoch.fetch_add(1, Ordering::AcqRel);
-        e_dst.epoch.fetch_add(1, Ordering::AcqRel);
+        let src_epoch = e_src.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        let dst_epoch = e_dst.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let (first, second) = if src <= dst {
             (&e_src, &e_dst)
         } else {
@@ -277,7 +311,12 @@ impl PathIoCoordinator {
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        papercraft_sync::rename_with_retry(src, dst)
+        let res = papercraft_sync::rename_with_retry(src, dst);
+        if res.is_ok() {
+            e_src.settled_epoch.fetch_max(src_epoch, Ordering::AcqRel);
+            e_dst.settled_epoch.fetch_max(dst_epoch, Ordering::AcqRel);
+        }
+        res
     }
 
     /// Writes `doc` atomically into `repo` only if `expected_epoch` is still the latest epoch
@@ -293,6 +332,9 @@ impl PathIoCoordinator {
     ) -> Result<Option<FileDiskStamp>, String> {
         let entry = self.entry_for(key_path);
         if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            entry
+                .settled_epoch
+                .fetch_max(expected_epoch, Ordering::AcqRel);
             return Ok(None);
         }
         let mut snapshot = doc.clone();
@@ -305,11 +347,17 @@ impl PathIoCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            entry
+                .settled_epoch
+                .fetch_max(expected_epoch, Ordering::AcqRel);
             return Ok(None);
         }
         let stamp = repo
             .write_bytes_atomic(area, file_name, &bytes)
             .map_err(|err| format!("failed to write `{file_name}`: {err}"))?;
+        entry
+            .settled_epoch
+            .fetch_max(expected_epoch, Ordering::AcqRel);
         Ok(Some(stamp))
     }
 
@@ -323,7 +371,7 @@ impl PathIoCoordinator {
         doc: &Document,
     ) -> Result<FileDiskStamp, String> {
         let entry = self.entry_for(key_path);
-        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = entry.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let mut snapshot = doc.clone();
         snapshot.sync_active_to_pages();
         let bytes = save_document_bytes_fast(&snapshot)
@@ -333,8 +381,11 @@ impl PathIoCoordinator {
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        repo.write_bytes_atomic(area, file_name, &bytes)
-            .map_err(|err| format!("failed to write `{file_name}`: {err}"))
+        let stamp = repo
+            .write_bytes_atomic(area, file_name, &bytes)
+            .map_err(|err| format!("failed to write `{file_name}`: {err}"))?;
+        entry.settled_epoch.fetch_max(new_epoch, Ordering::AcqRel);
+        Ok(stamp)
     }
 
     /// Synchronously writes pre-encoded bytes to `repo` while invalidating older epochs.
@@ -347,13 +398,16 @@ impl PathIoCoordinator {
         bytes: &[u8],
     ) -> Result<FileDiskStamp, String> {
         let entry = self.entry_for(key_path);
-        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = entry.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let _io_guard = entry
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        repo.write_bytes_atomic(area, file_name, bytes)
-            .map_err(|err| format!("failed to write `{file_name}`: {err}"))
+        let stamp = repo
+            .write_bytes_atomic(area, file_name, bytes)
+            .map_err(|err| format!("failed to write `{file_name}`: {err}"))?;
+        entry.settled_epoch.fetch_max(new_epoch, Ordering::AcqRel);
+        Ok(stamp)
     }
 
     /// Synchronously invalidates `key_path`'s epoch and removes `file_name` from `repo`.
@@ -365,13 +419,15 @@ impl PathIoCoordinator {
         key_path: &Path,
     ) -> Result<(), String> {
         let entry = self.entry_for(key_path);
-        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = entry.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let _io_guard = entry
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         repo.remove_file(area, file_name)
-            .map_err(|err| format!("failed to remove `{file_name}`: {err}"))
+            .map_err(|err| format!("failed to remove `{file_name}`: {err}"))?;
+        entry.settled_epoch.fetch_max(new_epoch, Ordering::AcqRel);
+        Ok(())
     }
 
     /// Synchronously invalidates both endpoints and moves/renames inside `repo`.
@@ -391,8 +447,8 @@ impl PathIoCoordinator {
         }
         let e_src = self.entry_for(src_key);
         let e_dst = self.entry_for(dst_key);
-        e_src.epoch.fetch_add(1, Ordering::AcqRel);
-        e_dst.epoch.fetch_add(1, Ordering::AcqRel);
+        let src_epoch = e_src.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        let dst_epoch = e_dst.epoch.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         let (first, second) = if src_key <= dst_key {
             (&e_src, &e_dst)
         } else {
@@ -407,7 +463,10 @@ impl PathIoCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         repo.rename_file(src_area, src_name, dst_area, dst_name)
-            .map_err(|err| format!("failed to rename `{src_name}` to `{dst_name}`: {err}"))
+            .map_err(|err| format!("failed to rename `{src_name}` to `{dst_name}`: {err}"))?;
+        e_src.settled_epoch.fetch_max(src_epoch, Ordering::AcqRel);
+        e_dst.settled_epoch.fetch_max(dst_epoch, Ordering::AcqRel);
+        Ok(())
     }
 }
 
@@ -415,6 +474,7 @@ impl std::fmt::Debug for PathCoordinatorEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PathCoordinatorEntry")
             .field("epoch", &self.epoch.load(Ordering::Relaxed))
+            .field("settled_epoch", &self.settled_epoch.load(Ordering::Relaxed))
             .finish_non_exhaustive()
     }
 }
@@ -2512,7 +2572,13 @@ impl Session {
             while idx > 0 {
                 idx -= 1;
                 let dirty = self.library.slot_dirty.get(idx).copied().unwrap_or(false);
-                if dirty {
+                let pending_write = self
+                    .library
+                    .slot_files
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| self.library.io_coordinator.has_pending_write(p));
+                if dirty || pending_write {
                     continue;
                 }
                 let missing = self
@@ -2632,7 +2698,13 @@ impl Session {
                     .slot_dirty_hash
                     .get(slot_idx)
                     .copied()
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                || self
+                    .library
+                    .slot_files
+                    .get(slot_idx)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| self.library.io_coordinator.has_pending_write(p));
             if slot_dirty {
                 return;
             }
@@ -5094,5 +5166,114 @@ mod tests {
             std::fs::metadata(&prefs_path).unwrap().len(),
             MAX_PREFS_FILE_BYTES + 1
         );
+    }
+
+    #[test]
+    fn rescan_preserves_notebook_while_background_autosave_is_in_flight() {
+        let guard = temp_lib_dir("rescan_inflight_autosave");
+        let mut session = Session::open_desktop_library(guard.0.clone());
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "Mobile" }),
+            )
+            .unwrap();
+        session.save_library().unwrap();
+
+        session
+            .execute("notebook.create", &json!({ "title": "In-Flight Draft" }))
+            .unwrap();
+        Arc::make_mut(&mut session.doc).title = "In-Flight Draft v2".to_string();
+        session.sync_active_notebook_slot();
+        session.mark_active_dirty();
+        let jobs = session.take_dirty_notebook_snapshots().unwrap();
+        assert_eq!(jobs.len(), 1);
+        let job_path = jobs[0].path.clone();
+        assert!(session.path_io_coordinator().has_pending_write(&job_path));
+
+        // Simulate the file temporarily missing on disk while the background write is in flight.
+        let _ = fs::remove_file(&job_path);
+
+        // Passive focus rescan running before the worker thread finishes writing must NOT drop
+        // the notebook from `self.notebooks`.
+        let report_before = session.rescan_local_library().unwrap();
+        assert_eq!(report_before.removed, 0);
+        assert!(
+            session
+                .notebooks
+                .iter()
+                .any(|n| n.title == "In-Flight Draft v2"),
+            "in-flight autosave slot must survive focus rescan"
+        );
+
+        // Once the background job finishes writing to disk, pending state clears and the file
+        // remains intact across subsequent rescans.
+        let coordinator = session.path_io_coordinator();
+        assert!(jobs[0].execute(&coordinator).unwrap());
+        assert!(!coordinator.has_pending_write(&job_path));
+        let report_after = session.rescan_local_library().unwrap();
+        assert_eq!(report_after.removed, 0);
+        assert!(
+            session
+                .notebooks
+                .iter()
+                .any(|n| n.title == "In-Flight Draft v2")
+        );
+
+        // External deletion after the write has settled is still detected normally.
+        fs::remove_file(&job_path).unwrap();
+        let report_deleted = session.rescan_local_library().unwrap();
+        assert_eq!(report_deleted.removed, 1);
+        assert!(
+            !session
+                .notebooks
+                .iter()
+                .any(|n| n.title == "In-Flight Draft v2")
+        );
+    }
+
+    #[test]
+    fn rescan_after_full_backup_import_preserves_notebooks_and_prefs() {
+        let guard = temp_lib_dir("rescan_after_backup_import");
+        let mut session = Session::open_desktop_library(guard.0.clone());
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "BackupUser" }),
+            )
+            .unwrap();
+
+        let mut nb_a = Document {
+            id: "backup-nb-a".to_string(),
+            title: "Chemistry".to_string(),
+            ..Default::default()
+        };
+        nb_a.sync_active_to_pages();
+        let mut nb_b = Document {
+            id: "backup-nb-b".to_string(),
+            title: "History".to_string(),
+            ..Default::default()
+        };
+        nb_b.sync_active_to_pages();
+
+        let mut prefs = session.prefs.clone();
+        prefs.theme = UiTheme::Dark;
+
+        let pkg = papercraft_format::WorkspacePackage {
+            exported_at_ms: 1_730_000_000_000,
+            source_name: "Backup".to_string(),
+            prefs,
+            notebooks: vec![nb_a, nb_b],
+            trashed_notebooks: Vec::new(),
+        };
+        let summary = session.import_parsed_package(pkg).unwrap();
+        assert_eq!(summary.imported_notebooks, 2);
+
+        // Simulating Android returning focus right after restoring a `.pcraftpkg` backup.
+        let report = session.rescan_local_library().unwrap();
+        assert_eq!(report.removed, 0);
+        assert!(session.notebooks.iter().any(|n| n.title == "Chemistry"));
+        assert!(session.notebooks.iter().any(|n| n.title == "History"));
+        assert_eq!(session.prefs.theme, UiTheme::Dark);
     }
 }

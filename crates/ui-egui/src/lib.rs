@@ -2509,6 +2509,9 @@ impl PaperCraftApp {
         if self.is_blocking_transfer_active() {
             return;
         }
+        if let Some(worker) = self.autosave.as_mut() {
+            let _ = worker.requeue_failures(&mut self.session);
+        }
         match self.session.execute("storage.rescan", &json!({})) {
             Ok(val) => {
                 let added = val["added"].as_u64().unwrap_or(0);
@@ -2565,6 +2568,9 @@ impl PaperCraftApp {
             return;
         }
         self.last_focus_rescan_ui_ms = now_ui_ms;
+        if let Some(worker) = self.autosave.as_mut() {
+            let _ = worker.requeue_failures(&mut self.session);
+        }
         if let Ok(report) = self.session.rescan_local_library()
             && (report.added > 0
                 || report.updated > 0
@@ -14836,6 +14842,7 @@ mod tests {
 
         let mut app = PaperCraftApp::new(session, hooks);
         modal::open(&mut app, modal::ActiveModal::AddAccount);
+        app.view.account.profile_probe_pending = false;
 
         let ctx = egui::Context::default();
         let screen_size = egui::vec2(412.0, 880.0);
@@ -15367,35 +15374,20 @@ mod tests {
 
         let mut app = PaperCraftApp::new(session, hooks);
         modal::open(&mut app, modal::ActiveModal::AddAccount);
+        app.view.account.profile_probe_pending = false;
 
         let ctx = egui::Context::default();
         let screen_size = egui::vec2(412.0, 880.0);
         let mut time_s = 0.0;
         let mut sim = TestEguiWinitImeSim::default();
 
-        let mut shapes = Vec::new();
         for _ in 0..8 {
-            let (_, s) = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
-            shapes = s;
+            let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
         }
 
-        let email_hint = find_lowest_text_rect_matching(&shapes, "you@example.com");
-        let email_points = [
-            (
-                "top_pad",
-                egui::pos2(email_hint.center().x, email_hint.center().y - 16.5),
-            ),
-            (
-                "bottom_pad",
-                egui::pos2(email_hint.center().x, email_hint.center().y + 16.5),
-            ),
-            (
-                "leading_icon",
-                egui::pos2(email_hint.left() - 15.0, email_hint.center().y),
-            ),
-        ];
+        let mut shapes = Vec::new();
 
-        for (label, tap_pos) in email_points {
+        for label in ["top_pad", "bottom_pad", "leading_icon"] {
             // Reset focus and keyboard between shell tap targets.
             ctx.memory_mut(|m| m.stop_text_input());
             ime_bottom.set(0.0);
@@ -15404,6 +15396,12 @@ mod tests {
                 sim.apply(ime);
                 shapes = s;
             }
+            let email_hint = find_lowest_text_rect_matching(&shapes, "you@example.com");
+            let tap_pos = match label {
+                "top_pad" => egui::pos2(email_hint.center().x, email_hint.center().y - 16.5),
+                "bottom_pad" => egui::pos2(email_hint.center().x, email_hint.center().y + 16.5),
+                _ => egui::pos2(email_hint.left() - 15.0, email_hint.center().y),
+            };
             let hides_before = hide_kbd_calls.get();
             let sim_hides_before = sim.hide_soft_input_calls;
             let shows_before = show_kbd_calls.get();
@@ -15464,23 +15462,13 @@ mod tests {
         }
 
         // Verify password input shell padding and leading icon with PointerGone as well.
-        let pw_hint = find_lowest_text_rect_matching(&shapes, "Enter your server password");
-        let pw_points = [
-            (
-                "top_pad",
-                egui::pos2(pw_hint.center().x, pw_hint.center().y - 16.5),
-            ),
-            (
-                "bottom_pad",
-                egui::pos2(pw_hint.center().x, pw_hint.center().y + 16.5),
-            ),
-            (
-                "leading_icon",
-                egui::pos2(pw_hint.left() - 15.0, pw_hint.center().y),
-            ),
-        ];
-
-        for (label, tap_pos) in pw_points {
+        for label in ["top_pad", "bottom_pad", "leading_icon"] {
+            let pw_hint = find_lowest_text_rect_matching(&shapes, "Enter your server password");
+            let tap_pos = match label {
+                "top_pad" => egui::pos2(pw_hint.center().x, pw_hint.center().y - 16.5),
+                "bottom_pad" => egui::pos2(pw_hint.center().x, pw_hint.center().y + 16.5),
+                _ => egui::pos2(pw_hint.left() - 15.0, pw_hint.center().y),
+            };
             let hides_before = hide_kbd_calls.get();
             let sim_hides_before = sim.hide_soft_input_calls;
             let (ime_down, _) = step_ui_screen(
@@ -15498,13 +15486,14 @@ mod tests {
             let pw_id = ctx
                 .memory(|m| m.focused())
                 .unwrap_or_else(|| panic!("password should focus on touch down ({label})"));
-            let (ime_up, _) = step_ui_screen(
+            let (ime_up, s_up) = step_ui_screen(
                 &mut app,
                 &ctx,
                 screen_size,
                 &mut time_s,
                 android_touch_up_events(tap_pos),
             );
+            shapes = s_up;
             sim.apply(ime_up);
             assert_eq!(
                 ctx.memory(|m| m.focused()),
@@ -15770,6 +15759,7 @@ mod tests {
 
         let mut app = PaperCraftApp::new(session, PlatformHooks::default());
         modal::open(&mut app, modal::ActiveModal::AddAccount);
+        app.view.account.profile_probe_pending = false;
 
         let ctx = egui::Context::default();
         let screen_size = egui::vec2(1024.0, 768.0);
@@ -17961,5 +17951,150 @@ mod tests {
 
         let _ = step_ui_screen(&mut app, &ctx, screen_size, &mut time_s, Vec::new());
         assert_eq!(fires.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn return_to_home_after_opening_notebook_and_focus_rescan_keeps_library_populated() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_ui_return_home_rescan_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempCleanup(dir.clone());
+
+        let mut session = Session::open_desktop_library(dir);
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "HomeTester" }),
+            )
+            .unwrap();
+        session
+            .execute("notebook.create", &json!({ "title": "Main Journal" }))
+            .unwrap();
+        session.save_library().unwrap();
+
+        let mut donor = Session::default();
+        Arc::make_mut(&mut donor.doc).title = "Opened From Backup".to_string();
+        let nb_bytes = donor.save_notebook_bytes().unwrap();
+
+        let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+        let ctx = egui::Context::default();
+
+        assert!(app.load_picked_open_file(PickedOpenFile::Bytes {
+            name: "Opened From Backup.pcraft".to_string(),
+            bytes: nb_bytes,
+        }));
+        assert_eq!(app.view.screen, AppScreen::Editor);
+
+        // Simulate Android regaining focus right after the SAF document picker closes.
+        app.maybe_rescan_on_focus(&ctx, 5_000.0);
+        return_to_home(&mut app);
+
+        assert_eq!(app.view.screen, AppScreen::Home);
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|n| n.title == "Main Journal"),
+            "existing library notebook must remain visible on Home"
+        );
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|n| n.title == "Opened From Backup"),
+            "opened notebook must remain in the Library after returning to Home"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn focus_rescan_requeues_failed_background_autosave_before_reconciling() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_ui_failed_autosave_rescan_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempCleanup(dir.clone());
+
+        let mut session = Session::open_desktop_library(dir);
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "AutosaveFail" }),
+            )
+            .unwrap();
+        session.save_library().unwrap();
+        session
+            .execute(
+                "notebook.create",
+                &json!({ "title": "Unsaved After Error" }),
+            )
+            .unwrap();
+        Arc::make_mut(&mut session.doc).title = "Unsaved After Error v2".to_string();
+        session.sync_active_notebook_slot();
+        session.mark_active_dirty();
+        let jobs = session.take_dirty_notebook_snapshots().unwrap();
+        assert_eq!(jobs.len(), 1);
+        let failed_slot = jobs[0].slot_idx;
+        let failed_path = jobs[0].path.clone();
+        let _ = std::fs::remove_file(&failed_path);
+
+        let (tx, _rx) = mpsc::channel::<Vec<AutosaveJob>>();
+        let (failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf, String)>();
+        failed_tx
+            .send((
+                failed_slot,
+                failed_path,
+                "simulated SAF I/O failure".to_string(),
+            ))
+            .unwrap();
+
+        let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+        app.autosave = Some(BackgroundAutosave {
+            tx: Some(tx),
+            failed_rx,
+            completed_ok_count: Arc::new(AtomicU64::new(0)),
+            last_seen_ok: 0,
+            handle: None,
+        });
+
+        let ctx = egui::Context::default();
+        app.maybe_rescan_on_focus(&ctx, 5_000.0);
+
+        assert!(
+            app.session.has_dirty_notebooks(),
+            "failed background autosave must be re-marked dirty before rescan runs"
+        );
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|n| n.title == "Unsaved After Error v2"),
+            "notebook with failed autosave must never be dropped on focus rescan"
+        );
     }
 }

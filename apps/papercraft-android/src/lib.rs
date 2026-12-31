@@ -1353,4 +1353,81 @@ mod tests {
             PickedFolderEvent::Error("denied".to_string())
         );
     }
+
+    #[test]
+    fn main_activity_saf_list_entries_matches_rust_tsv_column_order() {
+        let kotlin =
+            include_str!("../android/app/src/main/java/ink/papercraft/app/MainActivity.kt");
+        let fn_start = kotlin
+            .find("fun safListEntries(")
+            .expect("MainActivity.kt must define safListEntries");
+        let fn_body = &kotlin[fn_start..];
+        let fn_end = fn_body
+            .find("fun safReadFileToStage(")
+            .expect("safReadFileToStage follows safListEntries");
+        let list_fn = &fn_body[..fn_end];
+
+        let pos_is_dir = list_fn
+            .find("append(if (child.isDir) '1' else '0')")
+            .expect("safListEntries must append isDir flag");
+        let pos_size = list_fn
+            .find("append(child.size)")
+            .expect("safListEntries must append child.size");
+        let pos_mod = list_fn
+            .find("append(child.lastModified)")
+            .expect("safListEntries must append child.lastModified");
+        let pos_name = list_fn
+            .find("append(cleanName)")
+            .expect("safListEntries must append cleanName");
+        assert!(
+            pos_is_dir < pos_size && pos_size < pos_mod && pos_mod < pos_name,
+            "safListEntries must emit `<is_dir>\\t<size>\\t<modified_ms>\\t<name>` to match parse_saf_entries_tsv"
+        );
+        assert!(
+            !list_fn.contains("append('0')"),
+            "safListEntries must not emit the legacy 5th column that misaligned parse_saf_entries_tsv"
+        );
+        assert!(
+            list_fn.contains("child.name.contains(SAF_TEMP_SUFFIX)")
+                && list_fn.contains("child.name.contains(SAF_BACKUP_SUFFIX)"),
+            "safListEntries must skip provider-suffixed SAF staging/backup artifacts via contains()"
+        );
+        assert!(
+            kotlin.contains("private val safTreeLock = Any()"),
+            "MainActivity.kt must serialize SAF swaps and recovery under safTreeLock"
+        );
+        for method_sig in [
+            "fun safListEntries(",
+            "fun safReadFileToStage(",
+            "fun safWriteStagedFileAtomic(",
+            "fun safDeleteFile(",
+            "fun safRenameFile(",
+        ] {
+            let start = kotlin.find(method_sig).expect("SAF method must exist");
+            let next_fn = kotlin[start + method_sig.len()..]
+                .find("\n    fun ")
+                .unwrap_or(kotlin.len() - start - method_sig.len());
+            let body = &kotlin[start..start + method_sig.len() + next_fn];
+            assert!(
+                body.contains("synchronized(safTreeLock)"),
+                "{method_sig} must synchronize metadata/swap sections with safTreeLock"
+            );
+        }
+        assert!(
+            kotlin.contains("\"OK:$reportedLen\\t$finalMod\""),
+            "safWriteStagedFileAtomic must emit `OK:<len>\\t<modified_ms>` matching parse_saf_stamp_tsv"
+        );
+
+        let sample_tsv = concat!(
+            "0\t2048\t1730000000000\tnb_1730000000_0001.pcraft\n",
+            "1\t0\t1730000000000\ttrash\n",
+        );
+        let parsed = papercraft_tablet::android_motion::parse_saf_entries_tsv(sample_tsv);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "nb_1730000000_0001.pcraft");
+        assert!(!parsed[0].is_dir);
+        assert_eq!(parsed[0].size, 2048);
+        assert_eq!(parsed[1].name, "trash");
+        assert!(parsed[1].is_dir);
+    }
 }

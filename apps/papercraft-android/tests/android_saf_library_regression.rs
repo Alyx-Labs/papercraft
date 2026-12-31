@@ -1,0 +1,543 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use papercraft_doc::{Document, UiTheme};
+use papercraft_engine::{
+    FileDiskStamp, LocalNotebookRepository, RepositoryArea, RepositoryFactory, RepositoryFileEntry,
+    Session, StorageError, StorageLocation, WorkspacePackage, validate_repo_filename,
+};
+use papercraft_sync::DestinationConflictPolicy;
+use papercraft_tablet::android_motion::{parse_saf_entries_tsv, parse_saf_stamp_tsv};
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(label: &str) -> TempDirGuard {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "papercraft_android_saf_reg_{label}_{}_{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    TempDirGuard(dir)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1_730_000_000_000, |d| d.as_millis() as i64)
+}
+
+type SafEntryMap = HashMap<(RepositoryArea, String), (Vec<u8>, i64)>;
+
+/// Simulated Android SAF `LocalNotebookRepository` that routes directory listings through the
+/// exact Kotlin `MainActivity.safListEntries` TSV wire format -> `parse_saf_entries_tsv`, routes
+/// write stamps through `parse_saf_stamp_tsv`, filters `.pcraft_saf_tmp`/`.pcraft_saf_bak`
+/// artifacts, and implements `exists()` via `list_entries()` just like `AndroidSafRepository`.
+#[derive(Clone)]
+struct WireSimulatedAndroidSafRepo {
+    location: StorageLocation,
+    label: String,
+    files: Arc<Mutex<SafEntryMap>>,
+}
+
+impl WireSimulatedAndroidSafRepo {
+    fn new(uri: &str, label: &str) -> Self {
+        Self {
+            location: StorageLocation::CustomUri {
+                uri: uri.to_string(),
+                display_label: label.to_string(),
+            },
+            label: label.to_string(),
+            files: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn seed_raw_file(&self, area: RepositoryArea, name: &str, bytes: Vec<u8>, modified_ms: i64) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert((area, name.to_string()), (bytes, modified_ms));
+    }
+
+    fn bump_root_timestamps(&self, delta_ms: i64) {
+        let mut guard = self.files.lock().unwrap();
+        for ((area, _), (_, modified_ms)) in guard.iter_mut() {
+            if *area == RepositoryArea::Root {
+                *modified_ms = modified_ms.saturating_add(delta_ms);
+            }
+        }
+    }
+
+    fn build_factory(&self) -> RepositoryFactory {
+        let repo = self.clone();
+        Arc::new(move |loc: &StorageLocation| match loc {
+            StorageLocation::CustomUri { .. } => Ok(Arc::new(repo.clone())),
+            other => Err(StorageError::InvalidLocation(format!(
+                "unsupported test location: {other:?}"
+            ))),
+        })
+    }
+
+    /// Formats entries in the exact TSV wire contract emitted by `MainActivity.kt::safListEntries`:
+    /// `<is_dir>\t<size>\t<lastModified>\t<cleanName>\n`.
+    fn format_kotlin_saf_list_tsv(&self, area: RepositoryArea) -> String {
+        let guard = self.files.lock().unwrap();
+        let mut out = String::new();
+        if area == RepositoryArea::Root {
+            let has_trash = guard
+                .keys()
+                .any(|(entry_area, _)| *entry_area == RepositoryArea::Trash);
+            if has_trash {
+                out.push_str("1\t0\t1730000000000\ttrash\n");
+            }
+        }
+        for ((entry_area, name), (bytes, mod_ms)) in guard.iter() {
+            if *entry_area != area {
+                continue;
+            }
+            if name.contains(".pcraft_saf_tmp") || name.contains(".pcraft_saf_bak") {
+                continue;
+            }
+            let clean_name = name.replace(['\t', '\n', '\r'], " ");
+            out.push_str(&format!("0\t{}\t{}\t{clean_name}\n", bytes.len(), mod_ms));
+        }
+        out
+    }
+}
+
+impl LocalNotebookRepository for WireSimulatedAndroidSafRepo {
+    fn location(&self) -> &StorageLocation {
+        &self.location
+    }
+
+    fn display_location(&self) -> String {
+        self.label.clone()
+    }
+
+    fn fs_path(&self) -> Option<&Path> {
+        None
+    }
+
+    fn verify_writable(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn available_space_bytes(&self) -> Option<u64> {
+        Some(1024 * 1024 * 1024)
+    }
+
+    fn list_entries(&self, area: RepositoryArea) -> Result<Vec<RepositoryFileEntry>, StorageError> {
+        let raw_tsv = self.format_kotlin_saf_list_tsv(area);
+        let parsed = parse_saf_entries_tsv(&raw_tsv);
+        Ok(parsed
+            .into_iter()
+            .map(|e| RepositoryFileEntry {
+                name: e.name,
+                stamp: FileDiskStamp {
+                    len: e.size,
+                    modified_ms: e.modified_ms,
+                },
+                is_dir: e.is_dir,
+                is_symlink: false,
+            })
+            .collect())
+    }
+
+    fn read_bytes(&self, area: RepositoryArea, name: &str) -> Result<Vec<u8>, StorageError> {
+        validate_repo_filename(name)?;
+        self.files
+            .lock()
+            .unwrap()
+            .get(&(area, name.to_string()))
+            .map(|(b, _)| b.clone())
+            .ok_or_else(|| StorageError::NotFound(name.to_string()))
+    }
+
+    fn write_bytes_atomic(
+        &self,
+        area: RepositoryArea,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<FileDiskStamp, StorageError> {
+        validate_repo_filename(name)?;
+        let modified_ms = now_ms();
+        self.files
+            .lock()
+            .unwrap()
+            .insert((area, name.to_string()), (bytes.to_vec(), modified_ms));
+        let wire_stamp = format!("{}\t{modified_ms}", bytes.len());
+        let (len, parsed_mod) = parse_saf_stamp_tsv(&wire_stamp)
+            .ok_or_else(|| StorageError::Io("invalid simulated SAF write stamp".to_string()))?;
+        Ok(FileDiskStamp {
+            len: if len > 0 { len } else { bytes.len() as u64 },
+            modified_ms: parsed_mod,
+        })
+    }
+
+    fn remove_file(&self, area: RepositoryArea, name: &str) -> Result<(), StorageError> {
+        validate_repo_filename(name)?;
+        let _ = self.files.lock().unwrap().remove(&(area, name.to_string()));
+        Ok(())
+    }
+
+    fn exists(&self, area: RepositoryArea, name: &str) -> bool {
+        if validate_repo_filename(name).is_err() {
+            return false;
+        }
+        self.list_entries(area)
+            .is_ok_and(|entries| entries.iter().any(|e| !e.is_dir && e.name == name))
+    }
+
+    fn rename_file(
+        &self,
+        from_area: RepositoryArea,
+        from_name: &str,
+        to_area: RepositoryArea,
+        to_name: &str,
+    ) -> Result<(), StorageError> {
+        validate_repo_filename(from_name)?;
+        validate_repo_filename(to_name)?;
+        let mut guard = self.files.lock().unwrap();
+        let entry = guard
+            .remove(&(from_area, from_name.to_string()))
+            .ok_or_else(|| StorageError::NotFound(from_name.to_string()))?;
+        guard.insert((to_area, to_name.to_string()), entry);
+        Ok(())
+    }
+}
+
+fn make_doc(id: &str, title: &str) -> Document {
+    let mut doc = Document {
+        id: id.to_string(),
+        title: title.to_string(),
+        ..Default::default()
+    };
+    doc.sync_active_to_pages();
+    doc
+}
+
+fn open_saf_migrated_session(
+    root: &Path,
+    saf_repo: &WireSimulatedAndroidSafRepo,
+    nickname: &str,
+) -> Session {
+    let factory = saf_repo.build_factory();
+    let mut session = Session::open_desktop_library_with_adapters(
+        root.to_path_buf(),
+        Duration::ZERO,
+        None,
+        Some(factory),
+    );
+    session.complete_first_access_nickname(nickname).unwrap();
+    let prepared = session
+        .begin_storage_migration(
+            saf_repo.location().clone(),
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+    let completed = prepared.execute(&mut |_| {}).unwrap();
+    session.finish_storage_migration(completed);
+    session
+}
+
+#[test]
+fn saf_library_persists_notebooks_across_focus_rescan_return_home_and_reopen() {
+    let guard = temp_dir("home_reopen");
+    let root = guard.0.join("internal_root");
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3APaperCraft",
+        "PaperCraft",
+    );
+
+    let mut session = open_saf_migrated_session(&root, &saf_repo, "AndroidPhone");
+    let pkg = WorkspacePackage {
+        exported_at_ms: 1_730_000_000_000,
+        source_name: "Seed".to_string(),
+        prefs: session.prefs.clone(),
+        notebooks: vec![
+            make_doc("nb-algebra", "Algebra"),
+            make_doc("nb-biology", "Biology"),
+        ],
+        trashed_notebooks: Vec::new(),
+    };
+    let summary = session.import_parsed_package(pkg).unwrap();
+    assert_eq!(summary.imported_notebooks, 2);
+
+    // Simulating returning to Home + Android Activity focus regain.
+    session.sync_active_notebook_slot();
+    session.save_library().unwrap();
+    let report = session.rescan_local_library().unwrap();
+    assert_eq!(report.removed, 0);
+    assert_eq!(session.notebooks.len(), 2);
+    assert!(session.notebooks.iter().any(|n| n.title == "Algebra"));
+    assert!(session.notebooks.iter().any(|n| n.title == "Biology"));
+
+    // Closing and reopening the app from scratch must reload every notebook from SAF.
+    session.flush_for_exit();
+    drop(session);
+    let reopened = Session::open_desktop_library_with_adapters(
+        root,
+        Duration::ZERO,
+        None,
+        Some(saf_repo.build_factory()),
+    );
+    assert_eq!(reopened.notebooks.len(), 2);
+    assert!(reopened.notebooks.iter().any(|n| n.title == "Algebra"));
+    assert!(reopened.notebooks.iter().any(|n| n.title == "Biology"));
+}
+
+#[test]
+fn saf_library_stays_populated_after_full_backup_export_and_focus_rescan() {
+    let guard = temp_dir("backup_export");
+    let root = guard.0.join("internal_root");
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3ABackupSrc",
+        "BackupSrc",
+    );
+
+    let mut session = open_saf_migrated_session(&root, &saf_repo, "AndroidTablet");
+    let pkg = WorkspacePackage {
+        exported_at_ms: 1_730_000_000_000,
+        source_name: "Seed".to_string(),
+        prefs: session.prefs.clone(),
+        notebooks: vec![
+            make_doc("nb-physics", "Physics"),
+            make_doc("nb-chemistry", "Chemistry"),
+        ],
+        trashed_notebooks: Vec::new(),
+    };
+    session.import_parsed_package(pkg).unwrap();
+
+    // Creating a Full Backup opens Android's SAF CreateDocument picker and triggers focus regain.
+    let backup_bytes = session.export_package_bytes().unwrap();
+    assert!(!backup_bytes.is_empty());
+
+    let report = session.rescan_local_library().unwrap();
+    assert_eq!(report.removed, 0);
+    assert_eq!(session.notebooks.len(), 2);
+    assert!(session.notebooks.iter().any(|n| n.title == "Physics"));
+    assert!(session.notebooks.iter().any(|n| n.title == "Chemistry"));
+}
+
+#[test]
+fn saf_full_backup_restore_keeps_notebooks_and_prefs_after_focus_rescan_and_reopen() {
+    let guard = temp_dir("backup_restore");
+    let root_src = guard.0.join("root_src");
+    let root_dst = guard.0.join("root_dst");
+    let saf_src = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3ASrc",
+        "Src",
+    );
+    let saf_dst = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3ADst",
+        "Dst",
+    );
+
+    let mut src_session = open_saf_migrated_session(&root_src, &saf_src, "SourceDevice");
+    let mut custom_prefs = src_session.prefs.clone();
+    custom_prefs.theme = UiTheme::Dark;
+    custom_prefs.library_folders.push("Lectures".to_string());
+    let seed_pkg = WorkspacePackage {
+        exported_at_ms: 1_730_000_000_000,
+        source_name: "SourceDevice".to_string(),
+        prefs: custom_prefs,
+        notebooks: vec![
+            make_doc("nb-calc", "Calculus"),
+            make_doc("nb-lit", "Literature"),
+        ],
+        trashed_notebooks: Vec::new(),
+    };
+    src_session.import_parsed_package(seed_pkg).unwrap();
+    let backup_bytes = src_session.export_package_bytes().unwrap();
+
+    // Restore Full Backup on a fresh SAF-backed device and immediately rescan on focus regain.
+    let mut dst_session = open_saf_migrated_session(&root_dst, &saf_dst, "TargetDevice");
+    let summary = dst_session.import_package_bytes(&backup_bytes).unwrap();
+    assert_eq!(summary.imported_notebooks, 2);
+
+    let report = dst_session.rescan_local_library().unwrap();
+    assert_eq!(report.removed, 0);
+    assert_eq!(dst_session.prefs.theme, UiTheme::Dark);
+    assert!(
+        dst_session
+            .prefs
+            .library_folders
+            .iter()
+            .any(|f| f == "Lectures")
+    );
+    assert_eq!(dst_session.notebooks.len(), 2);
+    assert!(dst_session.notebooks.iter().any(|n| n.title == "Calculus"));
+    assert!(
+        dst_session
+            .notebooks
+            .iter()
+            .any(|n| n.title == "Literature")
+    );
+
+    // Reopen app to confirm both UI prefs and restored notebooks survived on SAF storage.
+    dst_session.flush_for_exit();
+    drop(dst_session);
+    let reopened = Session::open_desktop_library_with_adapters(
+        root_dst,
+        Duration::ZERO,
+        None,
+        Some(saf_dst.build_factory()),
+    );
+    assert_eq!(reopened.prefs.theme, UiTheme::Dark);
+    assert_eq!(reopened.notebooks.len(), 2);
+    assert!(reopened.notebooks.iter().any(|n| n.title == "Calculus"));
+    assert!(reopened.notebooks.iter().any(|n| n.title == "Literature"));
+}
+
+#[test]
+fn saf_open_single_notebook_from_backup_then_return_home_keeps_library_populated() {
+    let guard = temp_dir("open_single");
+    let root = guard.0.join("internal_root");
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3AOpenSingle",
+        "OpenSingle",
+    );
+
+    // Prepare an exported single `.pcraft` notebook (e.g. from a backup folder).
+    let mut exporter = Session::default();
+    exporter.doc = Arc::new(make_doc("nb-external-backup", "Backup Sketchbook"));
+    let single_nb_bytes = exporter.save_notebook_bytes().unwrap();
+
+    let mut session = open_saf_migrated_session(&root, &saf_repo, "AndroidUser");
+    let seed = WorkspacePackage {
+        exported_at_ms: 1_730_000_000_000,
+        source_name: "Seed".to_string(),
+        prefs: session.prefs.clone(),
+        notebooks: vec![make_doc("nb-existing", "Existing Notes")],
+        trashed_notebooks: Vec::new(),
+    };
+    session.import_parsed_package(seed).unwrap();
+
+    // Open individual `.pcraft` file -> immediate same-frame focus rescan -> save & return Home.
+    let _ = session
+        .load_notebook_bytes(&single_nb_bytes, Some("Backup Sketchbook.pcraft"), false)
+        .unwrap();
+    let focus_report = session.rescan_local_library().unwrap();
+    assert_eq!(focus_report.removed, 0);
+
+    session.sync_active_notebook_slot();
+    session.save_library().unwrap();
+    let home_report = session.rescan_local_library().unwrap();
+    assert_eq!(home_report.removed, 0);
+
+    assert_eq!(session.notebooks.len(), 2);
+    assert!(
+        session
+            .notebooks
+            .iter()
+            .any(|n| n.title == "Existing Notes")
+    );
+    assert!(
+        session
+            .notebooks
+            .iter()
+            .any(|n| n.title == "Backup Sketchbook")
+    );
+}
+
+#[test]
+fn saf_inflight_autosave_and_staging_artifacts_survive_focus_rescan() {
+    let guard = temp_dir("inflight_staging");
+    let root = guard.0.join("internal_root");
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3AStaging",
+        "Staging",
+    );
+
+    // Seed provider-suffixed leftover staging/backup files (as ExternalStorageProvider can leave
+    // behind on interrupted atomic writes).
+    saf_repo.seed_raw_file(
+        RepositoryArea::Root,
+        "nb_stale.pcraft.tmp.1.pcraft_saf_tmp.bin",
+        b"partial-temp".to_vec(),
+        1_730_000_000_000,
+    );
+    saf_repo.seed_raw_file(
+        RepositoryArea::Root,
+        "studio_prefs.json.tmp.2.pcraft_saf_tmp.json",
+        b"{".to_vec(),
+        1_730_000_000_000,
+    );
+    saf_repo.seed_raw_file(
+        RepositoryArea::Root,
+        "nb_old.pcraft.pcraft_saf_bak",
+        b"old-bak".to_vec(),
+        1_730_000_000_000,
+    );
+
+    let mut session = open_saf_migrated_session(&root, &saf_repo, "AndroidAutosave");
+    let pkg = WorkspacePackage {
+        exported_at_ms: 1_730_000_000_000,
+        source_name: "Seed".to_string(),
+        prefs: session.prefs.clone(),
+        notebooks: vec![make_doc("nb-draft", "In-Flight SAF Draft")],
+        trashed_notebooks: Vec::new(),
+    };
+    session.import_parsed_package(pkg).unwrap();
+
+    // Mark active notebook dirty via edit and snapshot it for background autosave without
+    // executing the job yet.
+    Arc::make_mut(&mut session.doc).title = "In-Flight SAF Draft v2".to_string();
+    session.sync_active_notebook_slot();
+    session.mark_active_dirty();
+    let jobs = session.take_dirty_notebook_snapshots().unwrap();
+    assert_eq!(
+        jobs.len(),
+        1,
+        "editing the active notebook must enqueue one in-flight autosave job"
+    );
+    let job = &jobs[0];
+    assert!(session.path_io_coordinator().has_pending_write(&job.path));
+
+    // Simulate SAF reporting a refreshed file stamp while the background write is still pending,
+    // forcing `rescan_local_library` through `reconcile_rescan_notebooks`.
+    saf_repo.bump_root_timestamps(5_000);
+    let report_mid = session.rescan_local_library().unwrap();
+    assert_eq!(report_mid.removed, 0);
+    assert_eq!(report_mid.updated, 0);
+    assert!(
+        session
+            .notebooks
+            .iter()
+            .any(|n| n.title == "In-Flight SAF Draft v2"),
+        "in-flight autosave edits must not be overwritten or dropped by a focus rescan"
+    );
+    let coordinator = session.path_io_coordinator();
+    assert!(job.execute(&coordinator).unwrap());
+    assert!(!coordinator.has_pending_write(&job.path));
+
+    let report_after = session.rescan_local_library().unwrap();
+    assert_eq!(report_after.removed, 0);
+    assert!(
+        session
+            .local_storage_status()
+            .corrupt_notebook_files
+            .is_empty(),
+        "staging artifacts must never be reported as corrupt notebooks"
+    );
+    assert!(
+        session
+            .notebooks
+            .iter()
+            .any(|n| n.title.starts_with("In-Flight SAF Draft"))
+    );
+}
