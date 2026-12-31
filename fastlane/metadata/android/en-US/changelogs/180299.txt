@@ -1,0 +1,3 @@
+Bug Fixes:
+- Notebooks saved in a custom Android storage folder now show up correctly in the Library
+- Refreshing the Library no longer races with pending saves, so recent edits are kept
