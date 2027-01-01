@@ -3392,17 +3392,19 @@ fn cmd_math_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         (None, Some(cx)) => cx - width * 0.5,
         (None, None) => replaced_item
             .as_ref()
-            .map_or((page_w - width) * 0.5, |(_, item)| item.x),
-    }
-    .clamp(0.0, max_x);
+            .map_or(((page_w - width) * 0.5).clamp(0.0, max_x), |(_, item)| {
+                item.x
+            }),
+    };
     let y = match (p.y, p.center_y) {
         (Some(y), _) => y,
         (None, Some(cy)) => cy - height * 0.5,
         (None, None) => replaced_item
             .as_ref()
-            .map_or((page_h - height) * 0.5, |(_, item)| item.y),
-    }
-    .clamp(0.0, max_y);
+            .map_or(((page_h - height) * 0.5).clamp(0.0, max_y), |(_, item)| {
+                item.y
+            }),
+    };
     let px_w = rendered
         .intrinsic_width
         .round()

@@ -2958,6 +2958,25 @@ fn resolve_press_page_for_infinite_flow(
     true
 }
 
+/// Switches the active page in place to the page containing `screen_pos` (or the vertically
+/// nearest page when pressing outside sheet bounds) so drawing, shapes, text, and selection
+/// never lock or block across page borders in Infinite Flow mode.
+fn activate_page_for_infinite_flow_press(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    screen_pos: Pos2,
+) {
+    if !is_infinite_flow_mode(app) {
+        return;
+    }
+    let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+    let target_idx = layout.nearest_page_for_screen_pos(screen_pos, app.view.zoom, app.view.pan);
+    if target_idx != app.session.doc.active_page_index() {
+        commit_pending_text(app);
+        activate_page_in_place(app, ctx, &layout, target_idx);
+    }
+}
+
 fn screen_pos_hits_any_page_if_infinite_flow(app: &PaperCraftApp, screen_pos: Pos2) -> bool {
     if !is_infinite_flow_mode(app) {
         return true;
@@ -2980,16 +2999,6 @@ fn active_page_screen_rect(app: &PaperCraftApp, xf: Affine2) -> Rect {
     )
 }
 
-fn clamp_screen_pos_to_rect(pos: Pos2, rect: Rect) -> Pos2 {
-    if !rect.is_positive() {
-        return pos;
-    }
-    pos2(
-        pos.x.clamp(rect.left(), rect.right()),
-        pos.y.clamp(rect.top(), rect.bottom()),
-    )
-}
-
 fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Response) {
     let infinite_flow = is_infinite_flow_mode(app);
     let read_only_pan_mode =
@@ -2999,6 +3008,9 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
         && !always_finger_pan
         && !app.view.text_editing
         && !app.view.text_insert_mode
+        && !app.view.shape_insert_mode
+        && !app.view.sticky_note_insert_mode
+        && !app.view.insert_space_mode
         && app.session.active_tool != ToolKind::Select
         && app.view.ruler_drag_mode.is_none()
         && !app.stylus.is_pen_in_proximity()
@@ -3623,7 +3635,6 @@ pub(crate) fn finish_active_stroke(app: &mut PaperCraftApp) {
     }
     app.view.active_touch_id = None;
     app.view.active_pointer_stroke = false;
-    app.view.infinite_flow_stroke_clipped_out = false;
     app.view.straighten_reference_point = None;
     app.view.straighten_candidate_since_s = None;
     app.view.ruler_stroke_edge = None;
@@ -3641,7 +3652,6 @@ pub(crate) fn cancel_active_stroke(app: &mut PaperCraftApp) {
     }
     app.view.active_touch_id = None;
     app.view.active_pointer_stroke = false;
-    app.view.infinite_flow_stroke_clipped_out = false;
     app.view.straighten_reference_point = None;
     app.view.straighten_candidate_since_s = None;
     app.view.ruler_stroke_edge = None;
@@ -4024,62 +4034,6 @@ fn begin_stroke_sample(
     }
 }
 
-fn apply_infinite_flow_sample_guard(
-    app: &mut PaperCraftApp,
-    sample: &mut StrokeSample,
-    now_s: f64,
-) -> bool {
-    if !is_infinite_flow_mode(app) {
-        return true;
-    }
-    let w = app.session.doc.width;
-    let h = app.session.doc.height;
-    let pt = sample.point();
-    match app.session.active_tool {
-        ToolKind::Pen(kind) => {
-            if app.view.infinite_flow_stroke_clipped_out {
-                return false;
-            }
-            if crate::canvas_flow::point_inside_page(pt, w, h) {
-                return true;
-            }
-            let straight_mode = app
-                .session
-                .live_stroke
-                .as_ref()
-                .is_some_and(papercraft_engine::LiveStroke::is_single_straight_line)
-                || app.session.is_straight_line_active(kind);
-            if straight_mode {
-                let start_pt = app
-                    .session
-                    .live_stroke
-                    .as_ref()
-                    .and_then(|live| live.raw_points.first())
-                    .map(|s| s.point())
-                    .unwrap_or(pt);
-                let edge_pt = crate::canvas_flow::clip_segment_exit_to_page(start_pt, pt, w, h);
-                sample.x = edge_pt.x;
-                sample.y = edge_pt.y;
-                return true;
-            }
-            let prev_pt = active_last_page_pos(app)
-                .unwrap_or_else(|| crate::canvas_flow::clamp_point_to_page(pt, w, h));
-            let edge_pt = crate::canvas_flow::clip_segment_exit_to_page(prev_pt, pt, w, h);
-            if edge_pt.distance(prev_pt) >= 0.25 {
-                sample.x = edge_pt.x;
-                sample.y = edge_pt.y;
-                app.session.update_live_stroke_deferred(*sample);
-            }
-            let _ = now_s;
-            finish_active_stroke(app);
-            app.view.infinite_flow_stroke_clipped_out = true;
-            false
-        }
-        ToolKind::Eraser => crate::canvas_flow::point_inside_page(pt, w, h),
-        ToolKind::LaserPointer | ToolKind::Select => true,
-    }
-}
-
 fn update_stroke_sample(
     app: &mut PaperCraftApp,
     pos: Pos2,
@@ -4089,7 +4043,7 @@ fn update_stroke_sample(
     now_s: f64,
 ) {
     app.stylus.select(cursor.idx, cursor.total);
-    let mut sample = to_stroke_sample(
+    let sample = to_stroke_sample(
         app,
         pos,
         xf,
@@ -4099,9 +4053,6 @@ fn update_stroke_sample(
     );
     app.stylus.clear_selection();
     cursor.idx += 1;
-    if !apply_infinite_flow_sample_guard(app, &mut sample, now_s) {
-        return;
-    }
     let draw_and_hold_settled = app.session.live_stroke.as_ref().is_some_and(|live| {
         live.recognized_shape.is_some()
             || live.straight_line_locked
@@ -4250,6 +4201,24 @@ fn pointer_press_is_blocked_touch(
     if pointer_press_is_hover_phantom(app) {
         return true;
     }
+    let paired_touch = || {
+        let after = events
+            .get(press_idx + 1..)
+            .and_then(|tail| scan_paired_touch_start(tail.iter(), press_pos));
+        let before = events
+            .get(..press_idx)
+            .and_then(|head| scan_paired_touch_start(head.iter().rev(), press_pos));
+        after.or(before)
+    };
+    if let Some(pan_id) = app.view.finger_pan_touch_id
+        && (paired_touch().is_some_and(|(id, _)| id == pan_id)
+            || app
+                .view
+                .finger_pan_start
+                .is_some_and(|start| pointer_pos_matches_touch(press_pos, start)))
+    {
+        return true;
+    }
     if !app.session.prefs.stylus_only_drawing {
         return false;
     }
@@ -4258,15 +4227,7 @@ fn pointer_press_is_blocked_touch(
     {
         return true;
     }
-    let after = events
-        .get(press_idx + 1..)
-        .and_then(|tail| scan_paired_touch_start(tail.iter(), press_pos));
-    let before = events
-        .get(..press_idx)
-        .and_then(|head| scan_paired_touch_start(head.iter().rev(), press_pos));
-    after
-        .or(before)
-        .is_some_and(|(id, force)| !app.stylus.is_pen_touch(id, force))
+    paired_touch().is_some_and(|(id, force)| !app.stylus.is_pen_touch(id, force))
 }
 
 fn touch_start_claims_stroke(
@@ -4276,7 +4237,8 @@ fn touch_start_claims_stroke(
     id: egui::TouchId,
     force: Option<f32>,
 ) -> bool {
-    !app.stylus.is_ignored_touch(id)
+    app.view.finger_pan_touch_id != Some(id)
+        && !app.stylus.is_ignored_touch(id)
         && !is_non_pen_touch_for_drawing(app, id, force)
         && (force.is_some() || !touch_start_has_paired_pointer(events, start_idx))
 }
@@ -4636,11 +4598,8 @@ fn handle_touch_canvas_event(
                         finish_active_stroke(app);
                     }
                 }
-                app.view.infinite_flow_stroke_clipped_out = false;
-                if app.session.active_tool != ToolKind::LaserPointer
-                    && !resolve_press_page_for_infinite_flow(app, ctx.ui.ctx(), pos)
-                {
-                    return;
+                if app.session.active_tool != ToolKind::LaserPointer {
+                    activate_page_for_infinite_flow_press(app, ctx.ui.ctx(), pos);
                 }
                 let start_xf = page_affine(app);
                 app.view.active_touch_id = Some(id);
@@ -4671,8 +4630,6 @@ fn handle_touch_canvas_event(
                 }
                 evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
                 finish_active_stroke(app);
-            } else {
-                app.view.infinite_flow_stroke_clipped_out = false;
             }
         }
         egui::TouchPhase::Cancel => {
@@ -4694,8 +4651,6 @@ fn handle_touch_canvas_event(
                         app.view.laser_points.truncate(len);
                     }
                 }
-            } else {
-                app.view.infinite_flow_stroke_clipped_out = false;
             }
         }
     }
@@ -4742,11 +4697,8 @@ fn handle_pointer_canvas_event(
                 if has_active_live(app) {
                     finish_active_stroke(app);
                 }
-                app.view.infinite_flow_stroke_clipped_out = false;
-                if app.session.active_tool != ToolKind::LaserPointer
-                    && !resolve_press_page_for_infinite_flow(app, ctx.ui.ctx(), *pos)
-                {
-                    return;
+                if app.session.active_tool != ToolKind::LaserPointer {
+                    activate_page_for_infinite_flow_press(app, ctx.ui.ctx(), *pos);
                 }
                 let start_xf = page_affine(app);
                 app.view.active_pointer_stroke = true;
@@ -4775,17 +4727,13 @@ fn handle_pointer_canvas_event(
             button: egui::PointerButton::Primary,
             pressed: false,
             ..
-        } if app.view.active_touch_id.is_none() => {
-            if app.view.active_pointer_stroke {
-                let end_xf = page_affine(app);
-                if has_active_live(app) && last_live_distance_sq(app, *pos, end_xf) >= 0.0625 {
-                    update_stroke_sample(app, *pos, end_xf, None, cursor, ctx.now_s);
-                }
-                evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
-                finish_active_stroke(app);
-            } else {
-                app.view.infinite_flow_stroke_clipped_out = false;
+        } if app.view.active_touch_id.is_none() && app.view.active_pointer_stroke => {
+            let end_xf = page_affine(app);
+            if has_active_live(app) && last_live_distance_sq(app, *pos, end_xf) >= 0.0625 {
+                update_stroke_sample(app, *pos, end_xf, None, cursor, ctx.now_s);
             }
+            evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
+            finish_active_stroke(app);
         }
         _ => {}
     }
@@ -4867,18 +4815,8 @@ pub(crate) fn insert_sticky_note_at(
         papercraft_doc::MIN_STICKY_NOTE_HEIGHT,
         papercraft_doc::MAX_STICKY_NOTE_HEIGHT,
     );
-    let max_x = (f64::from(app.session.doc.width) - f64::from(card_w)).max(0.0);
-    let max_y = (f64::from(app.session.doc.height) - f64::from(card_h)).max(0.0);
-    let x = if is_infinite_flow_mode(app) {
-        (page_pos.x - f64::from(card_w) * 0.5).clamp(0.0, max_x)
-    } else {
-        (page_pos.x - f64::from(card_w) * 0.5).clamp(-1e6, 1e6)
-    };
-    let y = if is_infinite_flow_mode(app) {
-        (page_pos.y - f64::from(card_h) * 0.5).clamp(0.0, max_y)
-    } else {
-        (page_pos.y - f64::from(card_h) * 0.5).clamp(-1e6, 1e6)
-    };
+    let x = (page_pos.x - f64::from(card_w) * 0.5).clamp(-1e6, 1e6);
+    let y = (page_pos.y - f64::from(card_h) * 0.5).clamp(-1e6, 1e6);
     let sticky = papercraft_doc::StickyNoteStyle {
         color: app.view.sticky_note_color_draft.sanitized(),
         min_height: card_h,
@@ -4940,9 +4878,7 @@ fn handle_sticky_note_canvas_press(
     if has_active_live(app) {
         finish_active_stroke(app);
     }
-    if !resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos) {
-        return;
-    }
+    activate_page_for_infinite_flow_press(app, ui.ctx(), screen_pos);
     let xf = page_affine(app);
     if let Some(index) =
         find_text_item_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, xf)
@@ -5205,9 +5141,7 @@ fn handle_text_canvas_press(
     if !app.view.text_insert_mode {
         return;
     }
-    if !resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos) {
-        return;
-    }
+    activate_page_for_infinite_flow_press(app, ui.ctx(), screen_pos);
     let xf = page_affine(app);
     if let Some(index) =
         find_text_item_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, xf)
@@ -5221,17 +5155,7 @@ fn handle_text_canvas_press(
             .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
         return;
     }
-    let mut page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
-    if is_infinite_flow_mode(app) && page_pos.is_finite() {
-        let max_x = (f64::from(app.session.doc.width)
-            - f64::from(papercraft_doc::MIN_TEXT_BOX_WIDTH))
-        .max(0.0);
-        let max_y = (f64::from(app.session.doc.height)
-            - f64::from(app.view.text_size_draft.max(papercraft_doc::MIN_TEXT_SIZE)))
-        .max(0.0);
-        page_pos.x = page_pos.x.clamp(0.0, max_x);
-        page_pos.y = page_pos.y.clamp(0.0, max_y);
-    }
+    let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
     if page_pos.is_finite() {
         app.view.last_canvas_page_pos = Some([page_pos.x, page_pos.y]);
         app.view.text_insert_position = [page_pos.x, page_pos.y];
@@ -6134,20 +6058,11 @@ fn handle_shape_input(
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(app, ui, resp, screen_pos)
-            && resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos)
         {
+            activate_page_for_infinite_flow_press(app, ui.ctx(), screen_pos);
             let xf = page_affine(app);
-            let raw_page_pos =
+            let page_pos =
                 xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
-            let page_pos = if is_infinite_flow_mode(app) {
-                crate::canvas_flow::clamp_point_to_page(
-                    raw_page_pos,
-                    app.session.doc.width,
-                    app.session.doc.height,
-                )
-            } else {
-                raw_page_pos
-            };
             if page_pos.is_finite() {
                 if has_active_live(app) {
                     finish_active_stroke(app);
@@ -6216,17 +6131,8 @@ fn handle_shape_input(
         })
     };
     if let Some(pos) = end_pos {
-        let raw_page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
-        if raw_page.is_finite() {
-            let page = if is_infinite_flow_mode(app) {
-                crate::canvas_flow::clamp_point_to_page(
-                    raw_page,
-                    app.session.doc.width,
-                    app.session.doc.height,
-                )
-            } else {
-                raw_page
-            };
+        let page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+        if page.is_finite() {
             app.view.shape_drag_end = Some([page.x, page.y]);
         }
         ui.ctx().request_repaint();
@@ -6315,53 +6221,24 @@ fn resolve_shape_release_endpoints(
         (None, _) => (raw_end[0] - start[0]).hypot(raw_end[1] - start[1]),
     };
     let is_quick_tap = app.view.shape_quick_tap_insert && tap_distance_px < 4.0;
-    let (mut resolved_start, mut resolved_end) = if is_quick_tap {
-        quick_tap_shape_box(app, app.view.selected_shape_kind, raw_end)
+    if is_quick_tap {
+        quick_tap_shape_box(app.view.selected_shape_kind, raw_end)
     } else {
         let effective_modifiers = effective_shape_drag_modifiers(app, modifiers);
         let (s, e, _) = resolve_shape_drag_with_snap(app, start, raw_end, effective_modifiers);
         (s, e)
-    };
-    if is_infinite_flow_mode(app) {
-        let s = crate::canvas_flow::clamp_point_to_page(
-            Point::new(resolved_start[0], resolved_start[1]),
-            app.session.doc.width,
-            app.session.doc.height,
-        );
-        let e = crate::canvas_flow::clamp_point_to_page(
-            Point::new(resolved_end[0], resolved_end[1]),
-            app.session.doc.width,
-            app.session.doc.height,
-        );
-        resolved_start = [s.x, s.y];
-        resolved_end = [e.x, e.y];
     }
-    (resolved_start, resolved_end)
 }
 
-fn quick_tap_shape_box(
-    app: &PaperCraftApp,
-    kind: ShapeKind,
-    center: [f64; 2],
-) -> ([f64; 2], [f64; 2]) {
+fn quick_tap_shape_box(kind: ShapeKind, center: [f64; 2]) -> ([f64; 2], [f64; 2]) {
     let (w, h) = match kind {
         ShapeKind::Line | ShapeKind::Arrow => (180.0, 0.0),
         ShapeKind::Rectangle | ShapeKind::Ellipse => (140.0, 140.0),
         ShapeKind::Triangle => (156.0, 136.0),
         ShapeKind::Polygon => (144.0, 144.0),
     };
-    let mut left = center[0] - w * 0.5;
-    let mut top = center[1] - h * 0.5;
-    if is_infinite_flow_mode(app) {
-        let page_w = f64::from(app.session.doc.width);
-        let page_h = f64::from(app.session.doc.height);
-        if w <= page_w {
-            left = left.clamp(0.0, page_w - w);
-        }
-        if h <= page_h {
-            top = top.clamp(0.0, page_h - h);
-        }
-    }
+    let left = center[0] - w * 0.5;
+    let top = center[1] - h * 0.5;
     ([left, top], [left + w, top + h])
 }
 
@@ -6625,20 +6502,11 @@ fn handle_ruler_input(
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(app, ui, resp, screen_pos)
-            && resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos)
         {
+            activate_page_for_infinite_flow_press(app, ui.ctx(), screen_pos);
             let xf = page_affine(app);
-            let raw_page_pos =
+            let page_pos =
                 xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
-            let page_pos = if is_infinite_flow_mode(app) {
-                crate::canvas_flow::clamp_point_to_page(
-                    raw_page_pos,
-                    app.session.doc.width,
-                    app.session.doc.height,
-                )
-            } else {
-                raw_page_pos
-            };
             let handle = ruler_rotation_handle(app);
             let handle_screen = xf.to_screen(handle);
             let handle_dx = f64::from(screen_pos.x) - handle_screen.x;
@@ -6870,15 +6738,7 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
     {
         egui::CursorIcon::ResizeVertical
     } else if app.view.shape_insert_mode || app.view.sticky_note_insert_mode {
-        if is_infinite_flow_mode(app)
-            && ui
-                .input(|i| i.pointer.hover_pos())
-                .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
-        {
-            egui::CursorIcon::Default
-        } else {
-            egui::CursorIcon::Crosshair
-        }
+        egui::CursorIcon::Crosshair
     } else if ui.input(|i| i.modifiers.command)
         && ui
             .input(|i| i.pointer.hover_pos())
@@ -6889,15 +6749,7 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
     {
         egui::CursorIcon::PointingHand
     } else if app.view.text_insert_mode {
-        if is_infinite_flow_mode(app)
-            && ui
-                .input(|i| i.pointer.hover_pos())
-                .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
-        {
-            egui::CursorIcon::Default
-        } else {
-            egui::CursorIcon::Text
-        }
+        egui::CursorIcon::Text
     } else if app.view.text_editing {
         let xf = page_affine(app);
         let inside_editor = ui
@@ -6915,13 +6767,6 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
         } else {
             egui::CursorIcon::Default
         })
-    } else if app.session.active_tool != ToolKind::LaserPointer
-        && is_infinite_flow_mode(app)
-        && ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
-    {
-        egui::CursorIcon::Default
     } else if matches!(app.session.active_tool, ToolKind::Pen(_))
         && !app
             .session
@@ -9352,15 +9197,22 @@ fn handle_selection_press(
     let hitting_active_handle = selection_handle_for_app(app, &painter, xf, pos).is_some();
     if is_infinite_flow_mode(app) && !hitting_active_handle {
         let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
-        let Some(target_idx) = layout.hit_page_at_screen_pos(pos, app.view.zoom, app.view.pan)
-        else {
-            app.view.clear_selection();
-            return false;
-        };
-        if target_idx != app.session.doc.active_page_index() {
-            app.view.clear_selection();
-            activate_page_in_place(app, ui.ctx(), &layout, target_idx);
-            xf = page_affine(app);
+        let active_idx = app.session.doc.active_page_index();
+        let hit_active_obj = object_at_screen_position(app, &painter, pos, xf);
+        let hit_selected_active =
+            hit_active_obj.is_some_and(|obj| app.view.selected_objects.contains(&obj));
+        if !hit_selected_active {
+            let target_idx = match layout.hit_page_at_screen_pos(pos, app.view.zoom, app.view.pan)
+            {
+                Some(idx) => idx,
+                None if hit_active_obj.is_some() => active_idx,
+                None => layout.nearest_page_for_screen_pos(pos, app.view.zoom, app.view.pan),
+            };
+            if target_idx != active_idx {
+                app.view.clear_selection();
+                activate_page_in_place(app, ui.ctx(), &layout, target_idx);
+                xf = page_affine(app);
+            }
         }
     }
     let page_pt = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
@@ -11506,8 +11358,6 @@ fn update_selection_drag(
             } else {
                 (raw_dx, raw_dy)
             };
-            let (target_tx, target_ty) =
-                clamp_move_delta_if_infinite_flow(app, *start_bounds_page, (target_tx, target_ty));
             let step_dx = target_tx - applied_translation[0];
             let step_dy = target_ty - applied_translation[1];
             if (step_dx.abs() > 1e-6 || step_dy.abs() > 1e-6)
@@ -11541,11 +11391,7 @@ fn update_selection_drag(
             record_history,
             ..
         } => {
-            let eff_pos = if is_infinite_flow_mode(app) {
-                clamp_screen_pos_to_rect(pos, active_page_screen_rect(app, xf))
-            } else {
-                pos
-            };
+            let eff_pos = pos;
             *last_pointer = [eff_pos.x, eff_pos.y];
             *last_bypass_snap = bypass_snap;
             let constrained = *proportional || (*resize_x && *resize_y && constrain_held);
@@ -11647,11 +11493,7 @@ fn update_selection_drag(
             last_bypass_snap,
             record_history,
         } => {
-            let eff_pos = if is_infinite_flow_mode(app) {
-                clamp_screen_pos_to_rect(pos, active_page_screen_rect(app, xf))
-            } else {
-                pos
-            };
+            let eff_pos = pos;
             *last_pointer = [eff_pos.x, eff_pos.y];
             *last_bypass_snap = bypass_snap;
             let Some(current) = app.session.doc.texts.get(*index) else {
@@ -16916,13 +16758,6 @@ fn draw_cursor_and_tether(
         return;
     }
 
-    if app.session.active_tool != ToolKind::LaserPointer
-        && !has_active_live(app)
-        && !screen_pos_hits_any_page_if_infinite_flow(app, hover)
-    {
-        return;
-    }
-
     if app.view.shape_insert_mode {
         p.text(
             hover + Vec2::new(7.0, 6.0),
@@ -18546,27 +18381,6 @@ fn activate_page_in_place(
         true
     } else {
         false
-    }
-}
-
-#[inline]
-fn clamp_move_delta_if_infinite_flow(
-    app: &PaperCraftApp,
-    start_bounds_page: Option<[f64; 4]>,
-    delta: (f64, f64),
-) -> (f64, f64) {
-    if is_infinite_flow_mode(app)
-        && let Some(rect) = start_bounds_page.and_then(crate::snap::PageRect::from_array)
-    {
-        let [cx, cy] = crate::canvas_flow::clamp_translation_to_page(
-            [rect.min_x, rect.min_y, rect.width(), rect.height()],
-            [delta.0, delta.1],
-            app.session.doc.width,
-            app.session.doc.height,
-        );
-        (cx, cy)
-    } else {
-        delta
     }
 }
 
@@ -33373,7 +33187,7 @@ mod tests {
     }
 
     #[test]
-    fn infinite_flow_stacks_pages_auto_tracks_scroll_and_blocks_outside_input() {
+    fn infinite_flow_stacks_pages_auto_tracks_scroll_and_records_unclamped_strokes() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         assert_eq!(
@@ -33401,27 +33215,29 @@ mod tests {
         run_editor_frame_with_hooks(&ctx, &mut app, 0.032, Vec::new())
             .drop_without_applying_deltas();
 
-        // Press strictly outside page bounds (left of page 0) must not start a stroke.
-        let outside_pos = pos2(
-            (app.view.pan[0] as f32) - 40.0,
-            (app.view.pan[1] as f32) + 60.0,
-        );
-        assert!(avail.contains(outside_pos));
+        // Drawing from outside page 0 into inside records exact unclamped points (hidden in
+        // Infinite Flow by sheet clipping, then visible intact when Blueprint is activated).
+        let xf0 = page_affine(&app);
+        let out_left_pt = xf0.to_screen(Point::new(-120.0, 150.0));
+        let in_left_pt = xf0.to_screen(Point::new(140.0, 180.0));
+        let scr_out_left = pos2(out_left_pt.x as f32, out_left_pt.y as f32);
+        let scr_in_left = pos2(in_left_pt.x as f32, in_left_pt.y as f32);
+        assert!(avail.contains(scr_out_left));
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
             0.048,
             vec![
-                egui::Event::PointerMoved(outside_pos),
+                egui::Event::PointerMoved(scr_out_left),
                 egui::Event::PointerButton {
-                    pos: outside_pos,
+                    pos: scr_out_left,
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(outside_pos + egui::vec2(20.0, 20.0)),
+                egui::Event::PointerMoved(scr_in_left),
                 egui::Event::PointerButton {
-                    pos: outside_pos + egui::vec2(20.0, 20.0),
+                    pos: scr_in_left,
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,
@@ -33429,10 +33245,25 @@ mod tests {
             ],
         )
         .drop_without_applying_deltas();
-        assert!(app.session.doc.pages[0].strokes.is_empty());
+        assert_eq!(app.session.doc.pages[0].strokes.len(), 1);
+        assert!(app.session.doc.page_has_out_of_bounds_annotations(0));
+        assert!(
+            app.session.doc.strokes[0]
+                .smoothed_points
+                .iter()
+                .any(|s| s.x < -80.0),
+            "stroke started outside page 0 must preserve off-page coordinates without forced magnetization"
+        );
+        assert!(
+            app.session.doc.strokes[0]
+                .smoothed_points
+                .iter()
+                .any(|s| s.x > 100.0),
+            "stroke dragged from outside to inside must continue smoothly into page 0"
+        );
 
-        // Start inside page 0 and drag past the right border: clips cleanly at page boundary.
-        let xf0 = page_affine(&app);
+        // Start inside page 0 and drag past the right border: preserves exact off-page coordinates
+        // without terminating or magnetizing at the edge.
         let in_pt = xf0.to_screen(Point::new(f64::from(app.session.doc.width) - 80.0, 200.0));
         let out_pt = xf0.to_screen(Point::new(f64::from(app.session.doc.width) + 200.0, 220.0));
         let scr_in = pos2(in_pt.x as f32, in_pt.y as f32);
@@ -33459,13 +33290,14 @@ mod tests {
             ],
         )
         .drop_without_applying_deltas();
-        assert_eq!(app.session.doc.strokes.len(), 1);
-        assert!(!app.session.doc.page_has_out_of_bounds_annotations(0));
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        assert!(app.session.doc.page_has_out_of_bounds_annotations(0));
         assert!(
-            app.session.doc.strokes[0]
+            app.session.doc.strokes[1]
                 .smoothed_points
                 .iter()
-                .all(|s| s.x <= f64::from(app.session.doc.width) + 1e-6)
+                .any(|s| s.x > f64::from(app.session.doc.width) + 120.0),
+            "stroke crossing right border in Infinite Flow must not clamp or terminate at page width"
         );
 
         // Scrolling down advances onto page 1 with zero fade veil.
@@ -34362,7 +34194,7 @@ mod tests {
     }
 
     #[test]
-    fn infinite_flow_move_clamp_allows_dragging_past_page_midpoint_to_edge() {
+    fn infinite_flow_allows_dragging_border_and_offpage_texts_without_clamping() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         let page_w = f64::from(app.session.doc.width);
@@ -34371,54 +34203,28 @@ mod tests {
             app.session.prefs.canvas_page_mode,
             papercraft_doc::CanvasPageMode::InfiniteFlow
         );
-        // Bounds stored as PageRect::to_array() = [min_x, min_y, max_x, max_y] where
-        // min_x + max_x > page_w (previously locked/yanked backward when Blueprint was disabled).
-        let rect = crate::snap::PageRect::from_min_max(
-            page_w * 0.45,
-            page_h * 0.45,
-            page_w * 0.75,
-            page_h * 0.60,
-        )
-        .unwrap();
-        let sb = Some(rect.to_array());
-        let (dx, dy) = clamp_move_delta_if_infinite_flow(&app, sb, (100.0, 120.0));
-        assert!((dx - 100.0).abs() < 1e-6, "expected dx=100, got {dx}");
-        assert!((dy - 120.0).abs() < 1e-6, "expected dy=120, got {dy}");
+        app.view.fit_requested = false;
+        app.view.motion.camera_glide = None;
+        app.session.prefs.snap_to_grid = false;
+        app.session.prefs.snap_to_alignment_guides = false;
+        app.view.zoom = 0.5;
+        app.session.zoom = 0.5;
+        app.view.pan = [320.0, 60.0];
 
-        // Dragging beyond the right/bottom edges clamps cleanly at the page border.
-        let (dx_hi, dy_hi) = clamp_move_delta_if_infinite_flow(&app, sb, (page_w, page_h));
-        assert!(
-            ((rect.max_x + dx_hi) - page_w).abs() < 1e-6,
-            "expected right edge clamped to {page_w}, got {}",
-            rect.max_x + dx_hi
-        );
-        assert!(
-            ((rect.max_y + dy_hi) - page_h).abs() < 1e-6,
-            "expected bottom edge clamped to {page_h}, got {}",
-            rect.max_y + dy_hi
-        );
-
-        // Dragging beyond the left/top edges clamps cleanly at 0.0.
-        let (dx_lo, dy_lo) = clamp_move_delta_if_infinite_flow(&app, sb, (-page_w, -page_h));
-        assert!(((rect.min_x + dx_lo) - 0.0).abs() < 1e-6);
-        assert!(((rect.min_y + dy_lo) - 0.0).abs() < 1e-6);
-
-        // End-to-end wide text box drag past midpoint in InfiniteFlow mode.
+        // 1. Place a text box overhanging the left border (e.g. from Blueprint) and drag it slightly
+        // inward by +40pt: must move by +40pt instead of snapping all the way inside x >= 0.
         app.session
             .execute(
                 "text.insert",
                 &serde_json::json!({
-                    "x": page_w * 0.25,
-                    "y": page_h * 0.45,
-                    "text": "tets",
+                    "x": -140.0,
+                    "y": page_h * 0.25,
+                    "text": "Overhanging border text",
                     "size": 16.0,
-                    "max_width": page_w * 0.50,
+                    "max_width": 260.0,
                 }),
             )
             .unwrap();
-        app.view.zoom = 1.0;
-        app.session.zoom = 1.0;
-        app.view.pan = [40.0, 40.0];
         app.session
             .execute("tool.select", &serde_json::json!({ "tool": "Select" }))
             .unwrap();
@@ -34429,9 +34235,9 @@ mod tests {
             .drop_without_applying_deltas();
 
         let xf = page_affine(&app);
-        let grab_pt = xf.to_screen(Point::new(page_w * 0.25 + 20.0, page_h * 0.45 + 10.0));
+        let grab_pt = xf.to_screen(Point::new(20.0, page_h * 0.25 + 10.0));
         let grab = pos2(grab_pt.x as f32, grab_pt.y as f32);
-        let move_right = pos2(grab.x + (page_w * 0.18) as f32, grab.y);
+        let drag_in = pos2(grab.x + 20.0, grab.y); // +40pt in page space at 0.5x zoom
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
@@ -34444,9 +34250,9 @@ mod tests {
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(move_right),
+                egui::Event::PointerMoved(drag_in),
                 egui::Event::PointerButton {
-                    pos: move_right,
+                    pos: drag_in,
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,
@@ -34454,12 +34260,95 @@ mod tests {
             ],
         )
         .drop_without_applying_deltas();
-
-        let moved_x = app.session.doc.texts[0].x;
+        let after_in = app.session.doc.texts[0].x;
         assert!(
-            moved_x > page_w * 0.40,
-            "wide text box should move right past min_x+max_x=page_w limit: start={}, moved_x={moved_x}, page_w={page_w}",
-            page_w * 0.25
+            (after_in - (-100.0)).abs() < 2.0,
+            "dragging overhanging text inward by +40pt must not magnetize to x=0: got {after_in}"
+        );
+
+        // 2. Place a text box near the right border and drag it across the border without locking.
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "x": page_w - 120.0,
+                    "y": page_h * 0.45,
+                    "text": "Edge note",
+                    "size": 16.0,
+                    "max_width": 200.0,
+                }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Text(1));
+        app.view.selected_objects = vec![SelectedObject::Text(1)];
+        app.view.selected_text = Some(1);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.048, Vec::new())
+            .drop_without_applying_deltas();
+
+        let xf2 = page_affine(&app);
+        let grab_edge_pt = xf2.to_screen(Point::new(page_w - 60.0, page_h * 0.45 + 10.0));
+        let grab_edge = pos2(grab_edge_pt.x as f32, grab_edge_pt.y as f32);
+        let drag_past_edge = pos2(grab_edge.x + 80.0, grab_edge.y); // +160pt past right border
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![
+                egui::Event::PointerMoved(grab_edge),
+                egui::Event::PointerButton {
+                    pos: grab_edge,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(drag_past_edge),
+                egui::Event::PointerButton {
+                    pos: drag_past_edge,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let moved_edge_x = app.session.doc.texts[1].x;
+        assert!(
+            (moved_edge_x - (page_w + 40.0)).abs() < 2.0,
+            "border text must drag smoothly across the right edge without locking: got {moved_edge_x}"
+        );
+        assert!(app.session.doc.page_has_out_of_bounds_annotations(0));
+
+        // 3. Clicking with the Text insert tool outside the right border starts inline text at
+        // the exact clicked coordinate instead of clamping inward.
+        app.view.text_insert_mode = true;
+        let outside_click_pt = xf2.to_screen(Point::new(page_w + 80.0, 260.0));
+        let outside_click = pos2(outside_click_pt.x as f32, outside_click_pt.y as f32);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![
+                egui::Event::PointerMoved(outside_click),
+                egui::Event::PointerButton {
+                    pos: outside_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: outside_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.text_editing);
+        assert!(
+            (app.view.text_insert_position[0] - (page_w + 80.0)).abs() < 2.0,
+            "text insert position must not clamp inward in Infinite Flow: got {:?}",
+            app.view.text_insert_position
         );
     }
 

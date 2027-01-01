@@ -885,18 +885,6 @@ impl Session {
         let had_recognized_shape = live.recognized_shape.is_some();
         if let Some(shape) = live.recognized_shape {
             let mut clean = shape.sanitized();
-            if self.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::InfiniteFlow {
-                let w = f64::from(self.doc.width.max(1));
-                let h = f64::from(self.doc.height.max(1));
-                clean.x1 = clean.x1.clamp(0.0, w);
-                clean.y1 = clean.y1.clamp(0.0, h);
-                clean.x2 = clean.x2.clamp(0.0, w);
-                clean.y2 = clean.y2.clamp(0.0, h);
-                for pt in &mut clean.points {
-                    pt.x = pt.x.clamp(0.0, w);
-                    pt.y = pt.y.clamp(0.0, h);
-                }
-            }
             if self.doc.shapes.len() < MAX_PAGE_SHAPES {
                 let before = Arc::clone(&self.doc);
                 let mut next = (*self.doc).clone();
@@ -964,32 +952,20 @@ impl Session {
         };
         let mut smoothed = simplify_committed_spine(&densified, &live.pen);
         let mut raw_points = live.raw_points;
-        if self.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::InfiniteFlow {
-            let w = f64::from(self.doc.width.max(1));
-            let h = f64::from(self.doc.height.max(1));
-            for sample in &mut smoothed {
-                sample.x = if sample.x.is_finite() {
-                    sample.x.clamp(0.0, w)
-                } else {
-                    0.0
-                };
-                sample.y = if sample.y.is_finite() {
-                    sample.y.clamp(0.0, h)
-                } else {
-                    0.0
-                };
+        for sample in &mut smoothed {
+            if !sample.x.is_finite() {
+                sample.x = 0.0;
             }
-            for sample in &mut raw_points {
-                sample.x = if sample.x.is_finite() {
-                    sample.x.clamp(0.0, w)
-                } else {
-                    0.0
-                };
-                sample.y = if sample.y.is_finite() {
-                    sample.y.clamp(0.0, h)
-                } else {
-                    0.0
-                };
+            if !sample.y.is_finite() {
+                sample.y = 0.0;
+            }
+        }
+        for sample in &mut raw_points {
+            if !sample.x.is_finite() {
+                sample.x = 0.0;
+            }
+            if !sample.y.is_finite() {
+                sample.y = 0.0;
             }
         }
         self.straight_line_angle_snap = false;
@@ -4771,6 +4747,48 @@ mod tests {
         )
         .expect("text outside left page boundary must succeed");
         assert_eq!(s.doc.texts[0].x, -110.0);
+    }
+
+    #[test]
+    fn infinite_flow_live_strokes_and_math_preserve_off_page_coordinates() {
+        let mut s = Session::default();
+        assert_eq!(
+            s.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+        let w = f64::from(s.doc.width);
+
+        // Live stroke started outside the left border and crossing past the right border keeps
+        // its exact off-page coordinates on commit (visually clipped in Infinite Flow, revealed in Blueprint).
+        s.begin_live_stroke(StrokeSample::from_xy_pressure(-140.0, 120.0, 0.7));
+        s.update_live_stroke_deferred(StrokeSample::from_xy_pressure(120.0, 130.0, 0.7));
+        s.update_live_stroke_deferred(StrokeSample::from_xy_pressure(w + 180.0, 140.0, 0.7));
+        let finished = s.finish_live_stroke_with_shape();
+        assert!(matches!(finished, Some(FinishedLiveDraw::Stroke(_))));
+        assert_eq!(s.doc.strokes.len(), 1);
+        assert!(s.doc.strokes[0].raw_points.iter().any(|p| p.x < -100.0));
+        assert!(s.doc.strokes[0].raw_points.iter().any(|p| p.x > w + 100.0));
+        assert!(s.doc.strokes[0].smoothed_points.iter().any(|p| p.x < -100.0));
+        assert!(
+            s.doc.strokes[0]
+                .smoothed_points
+                .iter()
+                .any(|p| p.x > w + 100.0)
+        );
+        assert!(s.doc.page_has_out_of_bounds_annotations(0));
+
+        // Explicit math placement outside page bounds is preserved without clamping inward.
+        s.execute(
+            "math.insert",
+            &serde_json::json!({
+                "latex": r"x^2 + 1",
+                "x": -80.0,
+                "y": 240.0,
+            }),
+        )
+        .expect("off-page math insert must succeed");
+        assert_eq!(s.doc.images[0].x, -80.0);
+        assert_eq!(s.doc.images[0].y, 240.0);
     }
 
     #[test]

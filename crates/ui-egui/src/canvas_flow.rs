@@ -1,10 +1,10 @@
-//! Pure layout, hit-testing, camera clamping, and boundary clipping helpers for
-//! Infinite Flow continuous-scroll mode.
+//! Pure layout, hit-testing, and camera clamping helpers for Infinite Flow
+//! continuous-scroll mode.
 
 use std::ops::Range;
 
 use egui::{Pos2, Rect, pos2};
-use papercraft_doc::{Document, GeometricShape, StrokeSample};
+use papercraft_doc::Document;
 use papercraft_geom::{Affine2, Point};
 
 /// Vertical spacing in page points between stacked pages in Infinite Flow mode.
@@ -848,6 +848,46 @@ impl StackedPageLayout {
         rect.contains(screen_pos).then_some(idx)
     }
 
+    /// Returns the page containing `screen_pos`, or the vertically nearest page in the stack
+    /// when `screen_pos` falls in the margin or gap around a page.
+    #[must_use]
+    pub(crate) fn nearest_page_for_screen_pos(
+        &self,
+        screen_pos: Pos2,
+        zoom: f32,
+        pan: [f64; 2],
+    ) -> usize {
+        if self.slots.is_empty() {
+            return 0;
+        }
+        if let Some(hit) = self.hit_page_at_screen_pos(screen_pos, zoom, pan) {
+            return hit;
+        }
+        if !screen_pos.y.is_finite() {
+            return self.active_index.min(self.slots.len() - 1);
+        }
+        let stack_y = self.screen_y_to_stack_y(f64::from(screen_pos.y), zoom, pan);
+        if !stack_y.is_finite() {
+            return self.active_index.min(self.slots.len() - 1);
+        }
+        let idx = self
+            .slots
+            .partition_point(|slot| slot.stack_bottom() < stack_y);
+        if idx >= self.slots.len() {
+            return self.slots.len() - 1;
+        }
+        let curr = self.slots[idx];
+        if stack_y >= curr.stack_y || idx == 0 {
+            return curr.index;
+        }
+        let prev = self.slots[idx - 1];
+        if (stack_y - prev.stack_bottom()).abs() <= (curr.stack_y - stack_y).abs() {
+            prev.index
+        } else {
+            curr.index
+        }
+    }
+
     /// Returns the page covering the viewport's vertical center, or the nearest page across a gap.
     #[must_use]
     pub(crate) fn dominant_page_for_viewport(
@@ -943,148 +983,6 @@ fn sanitize_zoom(zoom: f32) -> f32 {
         zoom
     } else {
         1.0
-    }
-}
-
-#[inline]
-fn page_dims_f64(width: u32, height: u32) -> (f64, f64) {
-    (f64::from(width.max(1)), f64::from(height.max(1)))
-}
-
-#[inline]
-pub(crate) fn point_inside_page(pt: Point, width: u32, height: u32) -> bool {
-    let (w, h) = page_dims_f64(width, height);
-    pt.is_finite() && pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= w && pt.y <= h
-}
-
-#[inline]
-pub(crate) fn clamp_point_to_page(pt: Point, width: u32, height: u32) -> Point {
-    let (w, h) = page_dims_f64(width, height);
-    let x = if pt.x.is_finite() {
-        pt.x.clamp(0.0, w)
-    } else {
-        0.0
-    };
-    let y = if pt.y.is_finite() {
-        pt.y.clamp(0.0, h)
-    } else {
-        0.0
-    };
-    Point::new(x, y)
-}
-
-/// Computes where the directed segment `inside -> outside` exits `[0..width, 0..height]`.
-#[must_use]
-pub(crate) fn clip_segment_exit_to_page(
-    inside: Point,
-    outside: Point,
-    width: u32,
-    height: u32,
-) -> Point {
-    let (w, h) = page_dims_f64(width, height);
-    let a = clamp_point_to_page(inside, width, height);
-    if !outside.is_finite() {
-        return a;
-    }
-    let dx = outside.x - a.x;
-    let dy = outside.y - a.y;
-    let mut t_exit = 1.0_f64;
-
-    if dx > 1e-12 {
-        t_exit = t_exit.min((w - a.x) / dx);
-    } else if dx < -1e-12 {
-        t_exit = t_exit.min((0.0 - a.x) / dx);
-    }
-    if dy > 1e-12 {
-        t_exit = t_exit.min((h - a.y) / dy);
-    } else if dy < -1e-12 {
-        t_exit = t_exit.min((0.0 - a.y) / dy);
-    }
-
-    let t = if t_exit.is_finite() {
-        t_exit.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    clamp_point_to_page(Point::new(a.x + dx * t, a.y + dy * t), width, height)
-}
-
-/// Clamps a drag translation so `start_bounds` stays inside `[0..width, 0..height]` when it fits,
-/// or cannot be dragged further outside any side it already overhangs.
-#[must_use]
-pub(crate) fn clamp_translation_to_page(
-    start_bounds: [f64; 4],
-    raw_delta: [f64; 2],
-    width: u32,
-    height: u32,
-) -> [f64; 2] {
-    let (w, h) = page_dims_f64(width, height);
-    let [bx, by, bw, bh] = start_bounds;
-    if !(bx.is_finite() && by.is_finite() && bw.is_finite() && bh.is_finite()) {
-        return [0.0, 0.0];
-    }
-    let raw_dx = if raw_delta[0].is_finite() {
-        raw_delta[0]
-    } else {
-        0.0
-    };
-    let raw_dy = if raw_delta[1].is_finite() {
-        raw_delta[1]
-    } else {
-        0.0
-    };
-    let dx = clamp_axis_translation(bx, bw.max(0.0), raw_dx, w);
-    let dy = clamp_axis_translation(by, bh.max(0.0), raw_dy, h);
-    [dx, dy]
-}
-
-fn clamp_axis_translation(start: f64, extent: f64, delta: f64, limit: f64) -> f64 {
-    if extent <= limit {
-        let min_d = -start;
-        let max_d = limit - (start + extent);
-        delta.clamp(min_d, max_d)
-    } else {
-        let start_over_lo = (-start).max(0.0);
-        let start_over_hi = ((start + extent) - limit).max(0.0);
-        let min_d = if start_over_lo > 0.0 {
-            -start_over_hi
-        } else {
-            limit - (start + extent)
-        };
-        let max_d = if start_over_hi > 0.0 {
-            start_over_lo
-        } else {
-            -start
-        };
-        if min_d <= max_d {
-            delta.clamp(min_d, max_d)
-        } else {
-            delta.clamp(max_d, min_d)
-        }
-    }
-}
-
-/// Clamps shape endpoints and polygon vertices into `[0..width, 0..height]`.
-#[allow(dead_code)]
-pub(crate) fn clamp_shape_to_page(shape: &mut GeometricShape, width: u32, height: u32) {
-    let p1 = clamp_point_to_page(Point::new(shape.x1, shape.y1), width, height);
-    let p2 = clamp_point_to_page(Point::new(shape.x2, shape.y2), width, height);
-    shape.x1 = p1.x;
-    shape.y1 = p1.y;
-    shape.x2 = p2.x;
-    shape.y2 = p2.y;
-    for pt in &mut shape.points {
-        *pt = clamp_point_to_page(*pt, width, height);
-    }
-}
-
-/// Clamps stroke samples into `[0..width, 0..height]`.
-#[allow(dead_code)]
-pub(crate) fn clamp_stroke_samples_to_page(samples: &mut [StrokeSample], width: u32, height: u32) {
-    for sample in samples {
-        let clamped = clamp_point_to_page(sample.point(), width, height);
-        sample.x = clamped.x;
-        sample.y = clamped.y;
     }
 }
 
@@ -1186,32 +1084,27 @@ mod tests {
     }
 
     #[test]
-    fn clip_segment_exit_hits_exact_page_border() {
-        let right =
-            clip_segment_exit_to_page(Point::new(700.0, 100.0), Point::new(900.0, 200.0), 800, 600);
-        assert!((right.x - 800.0).abs() < 1e-6);
-        assert!((right.y - 150.0).abs() < 1e-6);
+    fn nearest_page_resolves_side_margins_gaps_and_stack_extremes() {
+        let mut doc = Document::new(800, 1000);
+        doc.add_page(None, None).expect("add page 2");
+        doc.add_page(None, None).expect("add page 3");
+        assert!(doc.select_page(0));
+        let layout = StackedPageLayout::from_doc(&doc);
+        let zoom = 1.0_f32;
+        let pan = [100.0, 20.0];
 
-        let top =
-            clip_segment_exit_to_page(Point::new(100.0, 50.0), Point::new(200.0, -50.0), 800, 600);
-        assert!((top.x - 150.0).abs() < 1e-6);
-        assert!((top.y - 0.0).abs() < 1e-6);
+        // Left/right margins alongside page 0 and page 1 map to those pages.
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(20.0, 200.0), zoom, pan), 0);
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(980.0, 200.0), zoom, pan), 0);
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(20.0, 1200.0), zoom, pan), 1);
 
-        let nan_safe = clip_segment_exit_to_page(
-            Point::new(100.0, 50.0),
-            Point::new(f64::NAN, f64::INFINITY),
-            800,
-            600,
-        );
-        assert_eq!(nan_safe, Point::new(100.0, 50.0));
-    }
+        // Gap between page 0 (bottom at 1020) and page 1 (top at 1056) picks closer edge.
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, 1030.0), zoom, pan), 0);
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, 1045.0), zoom, pan), 1);
 
-    #[test]
-    fn clamp_translation_keeps_fitting_selection_inside_page() {
-        let clamped =
-            clamp_translation_to_page([100.0, 100.0, 200.0, 150.0], [900.0, -300.0], 800, 600);
-        assert!((clamped[0] - 500.0).abs() < 1e-6);
-        assert!((clamped[1] - (-100.0)).abs() < 1e-6);
+        // Above first page and below last page clamp cleanly to ends of the stack.
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, -500.0), zoom, pan), 0);
+        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, 9000.0), zoom, pan), 2);
     }
 
     #[test]

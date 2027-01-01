@@ -853,9 +853,9 @@ fn draw_blueprint_mode_button(
         paint_icon(ui.painter(), icon_rect, Icon::Blueprint, blue);
     }
     let tip = if active {
-        "Blueprint Mode (On) — Return to Infinite Flow mode with stacked pages and drawing kept inside page boundaries"
+        "Blueprint Mode (On) — Return to Infinite Flow mode with stacked pages clipped cleanly to each sheet"
     } else {
-        "Blueprint Mode (Off) — Switch from continuous stacked pages to Blueprint mode to write and draw outside page boundaries"
+        "Blueprint Mode (Off) — Expand the canvas beyond page boundaries to view and work on off-page notes"
     };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip)
