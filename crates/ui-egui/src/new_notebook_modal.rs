@@ -56,6 +56,8 @@ const GALLERY_CARD_PAD_X: i8 = 8;
 const GALLERY_CARD_PAD_Y: i8 = 12;
 const GALLERY_THUMB_HEIGHT: f32 = 84.0;
 const GALLERY_THUMB_LABEL_GAP: f32 = 10.0;
+const GALLERY_LABEL_FONT_SIZE: f32 = 11.0;
+const GALLERY_LABEL_MAX_ROWS: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NotebookModalMode {
@@ -2991,6 +2993,12 @@ fn draw_gallery_card(
         crate::motion::lerp_color(style.stroke.color, t.accent, sel_t),
     );
 
+    let font_id = egui::FontId::proportional(GALLERY_LABEL_FONT_SIZE);
+    let line_h = ui
+        .fonts_mut(|f| f.row_height(&font_id))
+        .max(GALLERY_LABEL_FONT_SIZE);
+    let label_slot_h = (line_h * GALLERY_LABEL_MAX_ROWS as f32).ceil();
+
     let frame_resp = egui::Frame::NONE
         .fill(card_fill)
         .corner_radius(10.0)
@@ -3004,15 +3012,31 @@ fn draw_gallery_card(
                     ui.allocate_exact_size(vec2(thumb_w, GALLERY_THUMB_HEIGHT), Sense::hover());
                 paint_thumb(ui, thumb_rect, style.border_color);
                 ui.add_space(GALLERY_THUMB_LABEL_GAP);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(label)
-                            .size(11.0)
-                            .strong()
-                            .color(style.fg_color),
-                    )
-                    .wrap(),
+
+                let label_w = ui.available_width().max(8.0);
+                let mut job = egui::text::LayoutJob::single_section(
+                    label.to_owned(),
+                    egui::TextFormat {
+                        font_id,
+                        color: style.fg_color,
+                        ..Default::default()
+                    },
                 );
+                job.halign = Align::Center;
+                job.wrap.max_width = label_w;
+                job.wrap.max_rows = GALLERY_LABEL_MAX_ROWS;
+                job.wrap.break_anywhere = false;
+                job.wrap.overflow_character = Some('…');
+                let galley = ui.painter().layout_job(job);
+                let (label_rect, _) =
+                    ui.allocate_exact_size(vec2(label_w, label_slot_h), Sense::hover());
+                let text_pos = pos2(
+                    label_rect.center().x,
+                    (label_rect.center().y - galley.size().y * 0.5).max(label_rect.top()),
+                );
+                ui.painter()
+                    .with_clip_rect(label_rect.expand(1.0))
+                    .galley(text_pos, galley, style.fg_color);
             });
         })
         .response;
@@ -4168,6 +4192,112 @@ mod tests {
         assert!(
             (top_pad - f32::from(GALLERY_CARD_PAD_Y)).abs() <= 0.5,
             "expected book top pad {GALLERY_CARD_PAD_Y}, got {top_pad}"
+        );
+    }
+
+    #[test]
+    fn card_grid_keeps_uniform_heights_across_short_multiline_and_truncated_labels_on_mobile() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let labels = [
+            "Spiral Wire",
+            "Japanese Stab Bound",
+            "Field Notes Kraft",
+            "Leather Snap Binder",
+            "Die-Cut Tabbed",
+            "Extremely Long Custom Cover Name That Would Otherwise Stretch Its Card Row",
+        ];
+        let mut rects = Vec::new();
+        let mut thumb_rects = Vec::new();
+        let mut rendered_galley_rows = Vec::new();
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 640.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(338.0);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                rects.clear();
+                thumb_rects.clear();
+                draw_card_grid(ui, &labels, 3, |col_ui, &label| {
+                    let id = col_ui.make_persistent_id(("grid_uniform_mobile_test", label));
+                    let resp = draw_gallery_card(
+                        col_ui,
+                        id,
+                        label,
+                        label,
+                        label == "Japanese Stab Bound",
+                        &t,
+                        |ui, thumb_rect, border_col| {
+                            let book = fit_proportional_rect(thumb_rect, 3, 4);
+                            thumb_rects.push(book);
+                            crate::cover_art::paint_notebook_cover(
+                                ui.painter(),
+                                book,
+                                NotebookCover::ClassicNavy,
+                                border_col,
+                            );
+                        },
+                    );
+                    rects.push(resp.rect);
+                });
+            },
+        );
+        out.textures_delta.clear();
+
+        fn visit_text_rows(shape: &egui::Shape, out: &mut Vec<(String, usize)>) {
+            match shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.job.text.clone(), ts.galley.rows.len()));
+                }
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        visit_text_rows(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            visit_text_rows(&clipped.shape, &mut rendered_galley_rows);
+        }
+
+        assert_eq!(rects.len(), labels.len());
+        let expected_h = rects[0].height();
+        for (i, rect) in rects.iter().enumerate() {
+            assert!(
+                (rect.height() - expected_h).abs() <= 0.5,
+                "card {i} ({}) height {} differed from expected {expected_h}",
+                labels[i],
+                rect.height()
+            );
+        }
+        for row in 0..2 {
+            let base = row * 3;
+            for col in 1..3 {
+                assert!(
+                    (rects[base + col].bottom() - rects[base].bottom()).abs() <= 0.5,
+                    "row {row} col {col} bottom misaligned"
+                );
+                assert!(
+                    (thumb_rects[base + col].top() - thumb_rects[base].top()).abs() <= 0.5,
+                    "row {row} col {col} thumbnail top misaligned"
+                );
+            }
+        }
+        assert!(
+            rendered_galley_rows
+                .iter()
+                .all(|(_, rows)| *rows <= GALLERY_LABEL_MAX_ROWS),
+            "every card label must clamp to at most {GALLERY_LABEL_MAX_ROWS} rows: {rendered_galley_rows:?}"
+        );
+        assert!(
+            rendered_galley_rows
+                .iter()
+                .any(|(text, _)| text.starts_with("Extremely Long")),
+            "expected truncated long label to still be rendered"
         );
     }
 
