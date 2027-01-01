@@ -766,13 +766,23 @@ fn draw_pages_header_top_row(
         draw_page_count_badge(ui, page_count, t);
 
         let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
+        app.view.last_pages_close_rect = None;
+        app.view.last_pages_settings_rect = None;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if show_close
-                && compact_icon_button(ui, Icon::Close, None, false, true, t)
-                    .on_hover_text("Close Pages sidebar")
-                    .clicked()
-            {
-                app.view.pages_sidebar_open = false;
+            if show_close {
+                let close_resp = compact_icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Close Pages sidebar");
+                app.view.last_pages_close_rect = Some(close_resp.rect);
+                if close_resp.clicked() {
+                    app.view.pages_sidebar_open = false;
+                    if app.view.motion.toolbar_auto_hide.reveal <= 0.05 {
+                        app.view.motion.toolbar_auto_hide.suppress_edge_hover_pos = Some(
+                            close_resp
+                                .interact_pointer_pos()
+                                .unwrap_or_else(|| close_resp.rect.center()),
+                        );
+                    }
+                }
             }
             let nb_settings_open = app.view.active_modal == Some(ActiveModal::NotebookSettings);
             let editable = !app.session.is_read_only();
@@ -783,6 +793,7 @@ fn draw_pages_header_top_row(
                     "Notebook settings are disabled in Read-Only mode"
                 });
             settings_btn_rect = settings_resp.rect;
+            app.view.last_pages_settings_rect = Some(settings_resp.rect);
             if settings_resp.clicked() {
                 modal::open(app, ActiveModal::NotebookSettings);
             }

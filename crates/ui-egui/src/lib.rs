@@ -921,7 +921,10 @@ pub struct ViewState {
     pub(crate) last_bottom_hud_rect: Option<egui::Rect>,
     pub(crate) last_canvas_scrollbar_rects: [Option<egui::Rect>; 2],
     pub(crate) last_pages_rect: Option<egui::Rect>,
+    pub(crate) last_pages_close_rect: Option<egui::Rect>,
+    pub(crate) last_pages_settings_rect: Option<egui::Rect>,
     pub(crate) last_inspector_rect: Option<egui::Rect>,
+    pub(crate) last_inspector_close_rect: Option<egui::Rect>,
     pub(crate) first_access_bg_widget_ids: Vec<egui::Id>,
     pub(crate) first_access_scroll_widget_ids: Vec<egui::Id>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
@@ -1217,7 +1220,10 @@ impl Default for ViewState {
             last_bottom_hud_rect: None,
             last_canvas_scrollbar_rects: [None, None],
             last_pages_rect: None,
+            last_pages_close_rect: None,
+            last_pages_settings_rect: None,
             last_inspector_rect: None,
+            last_inspector_close_rect: None,
             first_access_bg_widget_ids: Vec::new(),
             first_access_scroll_widget_ids: Vec::new(),
             desktop_shortcut_feedback: None,
@@ -6882,7 +6888,10 @@ impl PaperCraftApp {
                         self.view.last_tray_rect = None;
                         self.view.last_mobile_tool_dock_rect = None;
                         self.view.last_pages_rect = None;
+                        self.view.last_pages_close_rect = None;
+                        self.view.last_pages_settings_rect = None;
                         self.view.last_inspector_rect = None;
+                        self.view.last_inspector_close_rect = None;
                         self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
                         self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
                         self.view
@@ -6892,6 +6901,7 @@ impl PaperCraftApp {
                         self.view.motion.toolbar_auto_hide.last_avail_rect = egui::Rect::NOTHING;
                         self.view.motion.toolbar_auto_hide.last_edge_click_rects =
                             [egui::Rect::NOTHING; 3];
+                        self.view.motion.toolbar_auto_hide.suppress_edge_hover_pos = None;
                         self.view.motion.toolbar_auto_hide.hover_open = false;
                         self.view.motion.toolbar_auto_hide.activated_by_stylus = false;
                         self.view.motion.toolbar_auto_hide.position_menu_open = false;
@@ -6931,8 +6941,15 @@ impl PaperCraftApp {
                             | papercraft_doc::ToolbarPosition::Bottom => {
                                 let pages_m = pages_sidebar::show_inner(self, ui);
                                 self.view.last_pages_rect = valid_rect(pages_m.panel_rect);
+                                if self.view.last_pages_rect.is_none() {
+                                    self.view.last_pages_close_rect = None;
+                                    self.view.last_pages_settings_rect = None;
+                                }
                                 let inspector_r = inspector::show_inner(self, ui);
                                 self.view.last_inspector_rect = valid_rect(inspector_r);
+                                if self.view.last_inspector_rect.is_none() {
+                                    self.view.last_inspector_close_rect = None;
+                                }
                             }
                             papercraft_doc::ToolbarPosition::Left => {
                                 let drawer_r = show_unified_editor_side_drawer(
@@ -6944,11 +6961,21 @@ impl PaperCraftApp {
                                 match self.view.last_side_drawer {
                                     SideDrawerKind::Pages => {
                                         self.view.last_pages_rect = valid_rect(drawer_r);
+                                        if self.view.last_pages_rect.is_none() {
+                                            self.view.last_pages_close_rect = None;
+                                            self.view.last_pages_settings_rect = None;
+                                        }
                                         self.view.last_inspector_rect = None;
+                                        self.view.last_inspector_close_rect = None;
                                     }
                                     SideDrawerKind::Settings => {
                                         self.view.last_inspector_rect = valid_rect(drawer_r);
+                                        if self.view.last_inspector_rect.is_none() {
+                                            self.view.last_inspector_close_rect = None;
+                                        }
                                         self.view.last_pages_rect = None;
+                                        self.view.last_pages_close_rect = None;
+                                        self.view.last_pages_settings_rect = None;
                                     }
                                 }
                             }
@@ -6962,11 +6989,21 @@ impl PaperCraftApp {
                                 match self.view.last_side_drawer {
                                     SideDrawerKind::Pages => {
                                         self.view.last_pages_rect = valid_rect(drawer_r);
+                                        if self.view.last_pages_rect.is_none() {
+                                            self.view.last_pages_close_rect = None;
+                                            self.view.last_pages_settings_rect = None;
+                                        }
                                         self.view.last_inspector_rect = None;
+                                        self.view.last_inspector_close_rect = None;
                                     }
                                     SideDrawerKind::Settings => {
                                         self.view.last_inspector_rect = valid_rect(drawer_r);
+                                        if self.view.last_inspector_rect.is_none() {
+                                            self.view.last_inspector_close_rect = None;
+                                        }
                                         self.view.last_pages_rect = None;
+                                        self.view.last_pages_close_rect = None;
+                                        self.view.last_pages_settings_rect = None;
                                     }
                                 }
                             }

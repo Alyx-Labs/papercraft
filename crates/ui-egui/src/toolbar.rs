@@ -1359,9 +1359,11 @@ fn sync_read_only_chrome_visibility(app: &mut PaperCraftApp) {
     state.tab_strip_hold = false;
     state.linger_remaining_s = 0.0;
     state.resize_settle_s = 0.0;
+    state.suppress_edge_hover_pos = None;
     state.last_step_time_s = None;
     state.reveal = if static_chrome { 1.0 } else { 0.0 };
     state.last_target_visible = static_chrome;
+    state.last_position = Some(app.session.prefs.toolbar_position);
     state.prev_enabled = !static_chrome;
     state.initialized = true;
 }
@@ -10735,12 +10737,16 @@ fn compute_auto_hide_geometry(
     }
 }
 
+fn point_in_open_drawer(app: &PaperCraftApp, pos: Pos2) -> bool {
+    active_pages_rect(app).is_some_and(|r| r.contains(pos))
+        || active_inspector_rect(app).is_some_and(|r| r.contains(pos))
+}
+
 fn point_in_same_edge_drawer(app: &PaperCraftApp, pos: Pos2) -> bool {
     if !app.session.prefs.toolbar_position.is_vertical() {
         return false;
     }
-    active_pages_rect(app).is_some_and(|r| r.contains(pos))
-        || active_inspector_rect(app).is_some_and(|r| r.contains(pos))
+    point_in_open_drawer(app, pos)
 }
 
 fn point_in_bottom_hud(app: &PaperCraftApp, pos: Pos2) -> bool {
@@ -10749,8 +10755,27 @@ fn point_in_bottom_hud(app: &PaperCraftApp, pos: Pos2) -> bool {
         .is_some_and(|r| rect_is_valid(r) && r.contains(pos))
 }
 
+fn point_in_drawer_header_action(app: &PaperCraftApp, pos: Pos2) -> bool {
+    let contains_pad = |r: Option<egui::Rect>| {
+        r.filter(|r| rect_is_valid(*r))
+            .is_some_and(|r| r.expand(6.0).contains(pos))
+    };
+    (app.view.pages_sidebar_open
+        && (contains_pad(app.view.last_pages_close_rect)
+            || contains_pad(app.view.last_pages_settings_rect)))
+        || (app.view.inspector_open && contains_pad(app.view.last_inspector_close_rect))
+}
+
+fn point_in_reveal_handle(app: &PaperCraftApp, geom: &AutoHideGeometry, pos: Pos2) -> bool {
+    let prev_handle_rect = app.view.motion.toolbar_auto_hide.last_handle_rect;
+    (rect_is_valid(geom.handle_hit_rect) && geom.handle_hit_rect.contains(pos))
+        || (rect_is_valid(prev_handle_rect) && prev_handle_rect.contains(pos))
+}
+
 fn point_in_edge_trigger_exclusion(app: &PaperCraftApp, pos: Pos2) -> bool {
-    point_in_same_edge_drawer(app, pos) || point_in_bottom_hud(app, pos)
+    point_in_same_edge_drawer(app, pos)
+        || point_in_drawer_header_action(app, pos)
+        || point_in_bottom_hud(app, pos)
 }
 
 fn primary_press_origin_in_frame(ctx: &egui::Context) -> Option<Pos2> {
@@ -10777,6 +10802,31 @@ fn primary_press_origin_in_frame(ctx: &egui::Context) -> Option<Pos2> {
                         .press_origin()
                         .or_else(|| i.pointer.interact_pos())
                 })
+                .flatten()
+        })
+    })
+}
+
+fn primary_release_pos_in_frame(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| {
+        let from_event = i.events.iter().find_map(|ev| match ev {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            } => Some(*pos),
+            egui::Event::Touch {
+                phase: egui::TouchPhase::End,
+                pos,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        from_event.or_else(|| {
+            i.pointer
+                .button_released(egui::PointerButton::Primary)
+                .then(|| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
                 .flatten()
         })
     })
@@ -10864,12 +10914,17 @@ fn classify_auto_hide_press(
         return PressAutoHideAction::None;
     };
     let reveal_now = app.view.motion.toolbar_auto_hide.reveal;
+    let in_drawer_action = point_in_drawer_header_action(app, pos);
+    let in_open_drawer = point_in_open_drawer(app, pos);
     let in_edge_or_handle = point_in_auto_hide_edge_trigger(app, geom, pos);
-    if reveal_now < 0.95 && !canvas_busy && in_edge_or_handle {
+    let in_handle = !in_drawer_action
+        && !point_in_edge_trigger_exclusion(app, pos)
+        && point_in_reveal_handle(app, geom, pos);
+    if reveal_now < 0.95 && !canvas_busy && (in_handle || (in_edge_or_handle && !in_open_drawer)) {
         PressAutoHideAction::PinOpen
     } else if point_in_auto_hide_toolbar(app, pos) {
         PressAutoHideAction::RefreshToolbar
-    } else if !point_in_same_edge_drawer(app, pos) && !popover_holds_toolbar && !in_edge_or_handle {
+    } else if !in_open_drawer && !in_drawer_action && !popover_holds_toolbar && !in_edge_or_handle {
         PressAutoHideAction::Dismiss
     } else {
         PressAutoHideAction::None
@@ -11065,6 +11120,34 @@ fn step_toolbar_auto_hide(
             || app.view.motion.toolbar_auto_hide.tab_strip_hold
             || (primary_down && app.view.motion.fullscreen_hold.is_pointer_engaged()));
     let press_pos = primary_press_origin_in_frame(ctx);
+    let release_pos = primary_release_pos_in_frame(ctx);
+    let is_drawer_non_handle = |p: Pos2| {
+        point_in_drawer_header_action(app, p)
+            || (point_in_open_drawer(app, p)
+                && !(app.view.motion.toolbar_auto_hide.reveal < 0.95
+                    && !point_in_edge_trigger_exclusion(app, p)
+                    && point_in_reveal_handle(app, geom, p)))
+    };
+    let press_origin = ctx.input(|i| i.pointer.press_origin());
+    let press_origin_in_drawer = press_origin.is_some_and(is_drawer_non_handle);
+    let drawer_pointer_engaged = press_pos.is_some_and(is_drawer_non_handle)
+        || (primary_down && press_origin_in_drawer)
+        || (release_pos.is_some_and(is_drawer_non_handle)
+            && (press_origin_in_drawer || press_origin.is_none()));
+    let holding_drawer_header_action = press_pos
+        .is_some_and(|p| point_in_drawer_header_action(app, p))
+        || ((primary_down || release_pos.is_some())
+            && press_origin.is_some_and(|p| point_in_drawer_header_action(app, p)));
+    let mut edge_hover_suppressed = false;
+    if let Some(spos) = app.view.motion.toolbar_auto_hide.suppress_edge_hover_pos {
+        if app.view.motion.toolbar_auto_hide.reveal > 0.5
+            || active_pointer_pos.is_none_or(|p| p.distance(spos) > 12.0)
+        {
+            app.view.motion.toolbar_auto_hide.suppress_edge_hover_pos = None;
+        } else {
+            edge_hover_suppressed = true;
+        }
+    }
     let excluded = [mouse_pos, pen_pos]
         .into_iter()
         .flatten()
@@ -11077,10 +11160,11 @@ fn step_toolbar_auto_hide(
         .into_iter()
         .flatten()
         .any(|p| point_in_auto_hide_edge_trigger(app, geom, p));
-    let pointer_in_dismiss_zone = [mouse_pos, pen_pos]
-        .into_iter()
-        .flatten()
-        .any(|p| point_in_auto_hide_dismiss_zone(app, geom, p));
+    let pointer_in_dismiss_zone = !drawer_pointer_engaged
+        && [mouse_pos, pen_pos]
+            .into_iter()
+            .flatten()
+            .any(|p| point_in_auto_hide_dismiss_zone(app, geom, p));
     let press_action = classify_auto_hide_press(
         app,
         geom,
@@ -11094,6 +11178,12 @@ fn step_toolbar_auto_hide(
     state.last_edge_click_rects = geom.edge_triggers();
     init_auto_hide_state_if_needed(state, geom.pos);
 
+    if holding_drawer_header_action && state.reveal > 0.001 && state.reveal < 0.999 {
+        state.last_step_time_s = now_s.is_finite().then_some(now_s);
+        ctx.request_repaint();
+        return state.last_target_visible;
+    }
+
     let resize_settle = step_auto_hide_resize_settle(
         state,
         geom.avail,
@@ -11102,8 +11192,12 @@ fn step_toolbar_auto_hide(
         canvas_drawing_busy,
         !matches!(press_action, PressAutoHideAction::None),
     );
-    let edge_hover_ok =
-        !canvas_busy && !excluded && pointer_in_edge && resize_settle != Some(false);
+    let edge_hover_ok = !canvas_busy
+        && !excluded
+        && !drawer_pointer_engaged
+        && !edge_hover_suppressed
+        && pointer_in_edge
+        && resize_settle != Some(false);
     apply_auto_hide_interaction(
         state,
         &AutoHideInteraction {
@@ -11517,6 +11611,7 @@ fn sync_auto_hide_geometry_for_enabled(
     let state = &mut app.view.motion.toolbar_auto_hide;
     state.last_handle_rect = egui::Rect::NOTHING;
     state.last_edge_click_rects = [egui::Rect::NOTHING; 3];
+    state.suppress_edge_hover_pos = None;
     state.last_toolbar_rect = chrome_rect;
     state.last_secondary_toolbar_rect = egui::Rect::NOTHING;
     state.last_avail_rect = avail;
@@ -11548,6 +11643,7 @@ fn reset_auto_hide_state_for_static(
     state.resize_settle_s = 0.0;
     state.last_handle_rect = egui::Rect::NOTHING;
     state.last_edge_click_rects = [egui::Rect::NOTHING; 3];
+    state.suppress_edge_hover_pos = None;
     state.last_toolbar_rect = chrome_rect;
     state.last_secondary_toolbar_rect = egui::Rect::NOTHING;
     state.last_avail_rect = avail;
@@ -25208,6 +25304,350 @@ mod tests {
                 "{label}: moving pointer down to {down_pos:?} must close auto-hide toolbar"
             );
         }
+    }
+
+    #[test]
+    fn mobile_auto_hide_closing_settings_x_does_not_toggle_toolbar() {
+        for (read_only, start_revealed) in [(false, true), (false, false), (true, false), (true, true)] {
+            let mut app = make_phone_editor_app(390);
+            crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+            if read_only {
+                set_editor_read_only(&mut app, true);
+            } else {
+                app.session
+                    .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+                    .expect("enable auto-hide");
+            }
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = true;
+            app.view.settings_tab = crate::SettingsTab::Appearance;
+
+            let ctx = egui::Context::default();
+            let viewport = Vec2::new(390.0, 844.0);
+            let mut time = 0.1_f64;
+
+            for _ in 0..10 {
+                time += 0.08;
+                let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+            }
+            assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+            if start_revealed {
+                let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+                let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, handle_center, true);
+                for _ in 0..6 {
+                    time += 0.08;
+                    let _ = step_mobile_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.08,
+                        vec![egui::Event::PointerGone],
+                    );
+                }
+                assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.99);
+            }
+
+            let close_rect = app
+                .view
+                .last_inspector_close_rect
+                .expect("settings close button rect must be recorded");
+            // Tap near the top edge of the X button when hidden (overlapping edge_strip + corner pocket).
+            let close_x_pos = egui::pos2(
+                close_rect.center().x,
+                if start_revealed {
+                    close_rect.center().y
+                } else {
+                    close_rect.top() + 3.0
+                },
+            );
+
+            // Tap without trailing PointerGone to confirm stationary hover doesn't pop open the toolbar.
+            let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, close_x_pos, false);
+            assert!(
+                !app.view.inspector_open,
+                "read_only={read_only}, start_revealed={start_revealed}: tapping Settings X at {close_x_pos:?} (close_rect={close_rect:?}) must close Settings"
+            );
+            for _ in 0..6 {
+                time += 0.08;
+                let _ = step_mobile_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(close_x_pos)],
+                );
+            }
+            if start_revealed {
+                assert!(
+                    app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                    "read_only={read_only}, start_revealed=true: tapping Settings X must not collapse the toolbar"
+                );
+            } else {
+                assert!(
+                    app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                    "read_only={read_only}, start_revealed=false: tapping Settings X must not reveal the toolbar (even if pointer lingers at {close_x_pos:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mobile_auto_hide_hovering_and_tapping_drawer_header_actions_does_not_reveal_toolbar() {
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(390.0, 844.0);
+
+        // 1. Mouse hover over Settings X, then click to close.
+        let mut app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = true;
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        let mut time = 0.1_f64;
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        let settings_x = app
+            .view
+            .last_inspector_close_rect
+            .expect("settings close rect");
+        let top_x = egui::pos2(settings_x.center().x, settings_x.top() + 2.0);
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(top_x)],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "hovering Settings X must not reveal auto-hide toolbar"
+        );
+        // Stylus hover over Settings X must also stay hidden.
+        for _ in 0..6 {
+            time += 0.08;
+            app.stylus.set_platform_contact_state(false, None, true);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            app.stylus.apply_platform_stylus_point_events(
+                &mut raw,
+                1.0,
+                &[crate::stylus::PlatformStylusPointEvent::HoverMove {
+                    x_px: top_x.x,
+                    y_px: top_x.y,
+                }],
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "stylus hovering Settings X must not reveal auto-hide toolbar"
+        );
+        app.stylus.set_platform_contact_state(false, None, false);
+
+        // 2. Pages sidebar X button and Notebook Settings gear button.
+        let mut pages_app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut pages_app, ToolbarPosition::Top);
+        pages_app.view.inspector_open = false;
+        pages_app.view.pages_sidebar_open = true;
+        pages_app
+            .session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        let p_ctx = egui::Context::default();
+        let mut p_time = 0.1_f64;
+        for _ in 0..10 {
+            p_time += 0.08;
+            let _ =
+                step_mobile_editor_frame(&p_ctx, &mut pages_app, viewport, p_time, 0.08, Vec::new());
+        }
+        let pages_x = pages_app
+            .view
+            .last_pages_close_rect
+            .expect("pages close rect");
+        let pages_gear = pages_app
+            .view
+            .last_pages_settings_rect
+            .expect("pages settings rect");
+        let gear_top = egui::pos2(pages_gear.center().x, pages_gear.top() + 2.0);
+        for _ in 0..6 {
+            p_time += 0.08;
+            let _ = step_mobile_editor_frame(
+                &p_ctx,
+                &mut pages_app,
+                viewport,
+                p_time,
+                0.08,
+                vec![egui::Event::PointerMoved(gear_top)],
+            );
+        }
+        assert!(
+            pages_app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "hovering Pages Notebook Settings button must not reveal auto-hide toolbar"
+        );
+        let pages_x_top = egui::pos2(pages_x.center().x, pages_x.top() + 2.0);
+        let _ = tap_mobile_point(&p_ctx, &mut pages_app, viewport, &mut p_time, pages_x_top, true);
+        assert!(
+            !pages_app.view.pages_sidebar_open,
+            "tapping Pages X must close Pages sidebar"
+        );
+        assert!(
+            pages_app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "tapping Pages X must not reveal auto-hide toolbar"
+        );
+    }
+
+    #[test]
+    fn mobile_auto_hide_reveal_handle_still_opens_and_mid_anim_x_closes_settings() {
+        let mut app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = true;
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(390.0, 844.0);
+        let mut time = 0.1_f64;
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        // Press the reveal handle at top center -> must start opening immediately even over Settings.
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        time += 0.06;
+        let _ = step_mobile_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.06,
+            vec![
+                egui::Event::PointerMoved(handle_center),
+                egui::Event::PointerButton {
+                    pos: handle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Start,
+                    pos: handle_center,
+                    force: Some(0.5),
+                },
+                egui::Event::PointerButton {
+                    pos: handle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::End,
+                    pos: handle_center,
+                    force: Some(0.0),
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert!(
+            app.view.motion.toolbar_auto_hide.pinned_by_click,
+            "tapping the reveal handle while Settings is open on mobile must pin the toolbar open"
+        );
+        let mid_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        assert!(
+            mid_reveal > 0.01 && mid_reveal < 0.99,
+            "expected mid-animation reveal after first handle frame, got {mid_reveal}"
+        );
+
+        // Press and hold Settings X across multiple frames while toolbar is mid-animation.
+        let close_rect = app
+            .view
+            .last_inspector_close_rect
+            .expect("settings close rect during mid-animation");
+        let close_pos = close_rect.center();
+        time += 0.05;
+        let _ = step_mobile_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(close_pos),
+                egui::Event::PointerButton {
+                    pos: close_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::Start,
+                    pos: close_pos,
+                    force: Some(0.5),
+                },
+            ],
+        );
+        let frozen_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        for _ in 0..3 {
+            time += 0.05;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+            assert!(
+                (app.view.motion.toolbar_auto_hide.reveal - frozen_reveal).abs() <= 0.001,
+                "toolbar reveal must freeze while finger holds Settings X mid-animation (frozen={frozen_reveal}, cur={})",
+                app.view.motion.toolbar_auto_hide.reveal
+            );
+        }
+        time += 0.05;
+        let _ = step_mobile_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.05,
+            vec![
+                egui::Event::PointerButton {
+                    pos: close_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::End,
+                    pos: close_pos,
+                    force: Some(0.0),
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert!(
+            !app.view.inspector_open,
+            "releasing Settings X after mid-animation hold must close Settings"
+        );
     }
 
     #[test]

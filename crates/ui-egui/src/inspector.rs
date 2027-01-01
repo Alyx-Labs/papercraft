@@ -2216,6 +2216,7 @@ pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::U
 
 fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
+    app.view.last_inspector_close_rect = None;
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
@@ -2223,11 +2224,18 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         ui.label(crate::theme::ui_heading("Settings", 17.0, t.text));
         if show_close {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact_icon_button(ui, Icon::Close, None, false, true, t)
-                    .on_hover_text("Close Settings sidebar")
-                    .clicked()
-                {
+                let close_resp = compact_icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Close Settings sidebar");
+                app.view.last_inspector_close_rect = Some(close_resp.rect);
+                if close_resp.clicked() {
                     app.view.inspector_open = false;
+                    if app.view.motion.toolbar_auto_hide.reveal <= 0.05 {
+                        app.view.motion.toolbar_auto_hide.suppress_edge_hover_pos = Some(
+                            close_resp
+                                .interact_pointer_pos()
+                                .unwrap_or_else(|| close_resp.rect.center()),
+                        );
+                    }
                 }
             });
         }
