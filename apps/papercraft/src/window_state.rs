@@ -143,16 +143,20 @@ pub(crate) fn restore_and_attach_window_tracker(
     let Some(window) = cc.winit_window() else {
         return;
     };
-    let restored_state = apply_startup_placement(window, plan);
+    let (restored_state, defer_startup_maximize) = apply_startup_placement(window, plan);
     let Some(ref desktop_root) = plan.desktop_root else {
         return;
     };
 
     let mut tracker = DesktopWindowTracker {
         window: Arc::downgrade(window),
+        egui_ctx: cc.egui_ctx.clone(),
         desktop_root: desktop_root.clone(),
         core: WindowTrackerCore::new(plan.saved_state.clone(), restored_state, plan.file_locked),
         last_sample_at: None,
+        last_observed_key: None,
+        cached_monitor: None,
+        pending_startup_maximize: defer_startup_maximize,
     };
     hooks.sync_window_state = Some(Box::new(move |flush_now| {
         tracker.sync(flush_now);
@@ -296,14 +300,38 @@ fn query_current_window_monitor(window: &winit::window::Window) -> Option<Deskto
     Some(monitor_snapshot_from_tablet(&info))
 }
 
+#[cfg(target_os = "windows")]
+fn current_window_monitor_key(window: &winit::window::Window) -> isize {
+    use winit::platform::windows::MonitorHandleExtWindows as _;
+    if let Some(hwnd) = extract_win32_hwnd(window) {
+        let hm = papercraft_tablet::windows::monitor_handle_for_hwnd(hwnd);
+        if hm != 0 {
+            return hm;
+        }
+    }
+    window.current_monitor().map_or(0, |m| m.hmonitor())
+}
+
+#[cfg(target_os = "macos")]
+fn current_window_monitor_key(window: &winit::window::Window) -> isize {
+    use winit::platform::macos::MonitorHandleExtMacOS as _;
+    window
+        .current_monitor()
+        .map_or(0, |m| m.native_id() as isize)
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn apply_startup_placement(
     window: &winit::window::Window,
     plan: &StartupWindowPlan,
-) -> Option<DesktopWindowState> {
-    let saved = plan.saved_state.as_ref()?;
+) -> (Option<DesktopWindowState>, bool) {
+    let Some(saved) = plan.saved_state.as_ref() else {
+        return (None, false);
+    };
     let monitors = query_live_monitors(Some(window));
-    let resolved = resolve_window_placement(saved, &monitors)?;
+    let Some(resolved) = resolve_window_placement(saved, &monitors) else {
+        return (None, false);
+    };
 
     if resolved.match_reason == MonitorMatchReason::DisconnectedFallback {
         log::info!(
@@ -313,7 +341,7 @@ fn apply_startup_placement(
     }
 
     #[cfg(target_os = "windows")]
-    {
+    let defer_startup_maximize = {
         let pos = winit::dpi::PhysicalPosition::new(
             resolved.outer_x.round() as i32,
             resolved.outer_y.round() as i32,
@@ -329,20 +357,24 @@ fn apply_startup_placement(
         let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(phys_w, phys_h));
         window.set_outer_position(pos);
 
+        // Defer `set_maximized(true)` until the first visible frame when `eframe`'s event loop
+        // is attached: calling `ShowWindow(SW_MAXIMIZE)` on a hidden Win32 window inside
+        // `app_creator` fires `WM_SETFOCUS` before `egui_winit` is listening, leaving
+        // `egui::InputState::focused` stuck at `false`.
         if resolved.mode == DesktopWindowMode::Maximized {
-            let hwnd = extract_win32_hwnd(window);
-            let cloaked = hwnd
-                .filter(|_| window.is_visible() == Some(false))
-                .is_some_and(|h| papercraft_tablet::windows::set_window_cloaked(h, true));
-            window.set_maximized(true);
-            if cloaked && let Some(h) = hwnd {
-                let _ = papercraft_tablet::windows::set_window_cloaked(h, false);
+            if window.is_visible() == Some(false) {
+                true
+            } else {
+                window.set_maximized(true);
+                false
             }
+        } else {
+            false
         }
-    }
+    };
 
     #[cfg(target_os = "macos")]
-    {
+    let defer_startup_maximize = {
         let pos = winit::dpi::LogicalPosition::new(resolved.outer_x, resolved.outer_y);
         let size = winit::dpi::LogicalSize::new(resolved.inner_width, resolved.inner_height);
         window.set_outer_position(pos);
@@ -351,23 +383,27 @@ fn apply_startup_placement(
         if resolved.mode == DesktopWindowMode::Maximized {
             window.set_maximized(true);
         }
-    }
+        false
+    };
 
-    Some(DesktopWindowState {
-        coordinate_space: resolved.coordinate_space,
-        mode: resolved.mode,
-        normal_geometry: DesktopWindowGeometry {
-            outer_x: resolved.outer_x,
-            outer_y: resolved.outer_y,
-            inner_width: resolved.inner_width,
-            inner_height: resolved.inner_height,
-            scale_factor: resolved.target_scale_factor,
-        },
-        last_monitor: Some(resolved.target_monitor),
-        frame_chrome_size: saved.frame_chrome_size,
-        updated_at_ms: saved.updated_at_ms,
-        ..DesktopWindowState::default()
-    })
+    (
+        Some(DesktopWindowState {
+            coordinate_space: resolved.coordinate_space,
+            mode: resolved.mode,
+            normal_geometry: DesktopWindowGeometry {
+                outer_x: resolved.outer_x,
+                outer_y: resolved.outer_y,
+                inner_width: resolved.inner_width,
+                inner_height: resolved.inner_height,
+                scale_factor: resolved.target_scale_factor,
+            },
+            last_monitor: Some(resolved.target_monitor),
+            frame_chrome_size: saved.frame_chrome_size,
+            updated_at_ms: saved.updated_at_ms,
+            ..DesktopWindowState::default()
+        }),
+        defer_startup_maximize,
+    )
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -388,7 +424,24 @@ struct WindowSample {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn sample_live_window(window: &winit::window::Window) -> Option<WindowSample> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ObservedWindowKey {
+    visible: bool,
+    minimized: bool,
+    fullscreen: bool,
+    maximized: bool,
+    outer_x_px: i32,
+    outer_y_px: i32,
+    inner_w_px: u32,
+    inner_h_px: u32,
+    outer_w_px: u32,
+    outer_h_px: u32,
+    scale_bits: u64,
+    monitor_key: isize,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn read_observed_window_key(window: &winit::window::Window) -> Option<ObservedWindowKey> {
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
     let fullscreen = window.fullscreen().is_some();
@@ -402,45 +455,85 @@ fn sample_live_window(window: &winit::window::Window) -> Option<WindowSample> {
     let inner_px = window.inner_size();
     let outer_px = window.outer_size();
     let outer_pos_px = window.outer_position().ok()?;
+    let monitor_key = current_window_monitor_key(window);
+    Some(ObservedWindowKey {
+        visible,
+        minimized,
+        fullscreen,
+        maximized,
+        outer_x_px: outer_pos_px.x,
+        outer_y_px: outer_pos_px.y,
+        inner_w_px: inner_px.width,
+        inner_h_px: inner_px.height,
+        outer_w_px: outer_px.width,
+        outer_h_px: outer_px.height,
+        scale_bits: scale_factor.to_bits(),
+        monitor_key,
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn sample_live_window_from_key(
+    window: &winit::window::Window,
+    key: ObservedWindowKey,
+    cached_monitor: &mut Option<(isize, u64, DesktopMonitorSnapshot)>,
+) -> WindowSample {
+    let scale_factor = f64::from_bits(key.scale_bits);
     let space = WindowCoordinateSpace::native();
 
     let (outer_x, outer_y, frame_chrome_size) = match space {
         WindowCoordinateSpace::PhysicalPixels => {
-            let dw = (f64::from(outer_px.width) - f64::from(inner_px.width)).max(0.0);
-            let dh = (f64::from(outer_px.height) - f64::from(inner_px.height)).max(0.0);
+            let dw = (f64::from(key.outer_w_px) - f64::from(key.inner_w_px)).max(0.0);
+            let dh = (f64::from(key.outer_h_px) - f64::from(key.inner_h_px)).max(0.0);
             (
-                f64::from(outer_pos_px.x),
-                f64::from(outer_pos_px.y),
+                f64::from(key.outer_x_px),
+                f64::from(key.outer_y_px),
                 Some([dw, dh]),
             )
         }
         WindowCoordinateSpace::LogicalPoints => {
             let dw =
-                ((f64::from(outer_px.width) - f64::from(inner_px.width)) / scale_factor).max(0.0);
+                ((f64::from(key.outer_w_px) - f64::from(key.inner_w_px)) / scale_factor).max(0.0);
             let dh =
-                ((f64::from(outer_px.height) - f64::from(inner_px.height)) / scale_factor).max(0.0);
+                ((f64::from(key.outer_h_px) - f64::from(key.inner_h_px)) / scale_factor).max(0.0);
             (
-                f64::from(outer_pos_px.x) / scale_factor,
-                f64::from(outer_pos_px.y) / scale_factor,
+                f64::from(key.outer_x_px) / scale_factor,
+                f64::from(key.outer_y_px) / scale_factor,
                 Some([dw, dh]),
             )
         }
     };
 
-    Some(WindowSample {
-        visible,
-        minimized,
-        fullscreen,
-        maximized,
+    let monitor = if key.monitor_key != 0
+        && let Some((cached_key, cached_scale, ref snap)) = *cached_monitor
+        && cached_key == key.monitor_key
+        && cached_scale == key.scale_bits
+    {
+        Some(snap.clone())
+    } else {
+        let queried = query_current_window_monitor(window);
+        if let Some(ref snap) = queried
+            && key.monitor_key != 0
+        {
+            *cached_monitor = Some((key.monitor_key, key.scale_bits, snap.clone()));
+        }
+        queried
+    };
+
+    WindowSample {
+        visible: key.visible,
+        minimized: key.minimized,
+        fullscreen: key.fullscreen,
+        maximized: key.maximized,
         coordinate_space: space,
         outer_x,
         outer_y,
-        inner_width: f64::from(inner_px.width) / scale_factor,
-        inner_height: f64::from(inner_px.height) / scale_factor,
+        inner_width: f64::from(key.inner_w_px) / scale_factor,
+        inner_height: f64::from(key.inner_h_px) / scale_factor,
         scale_factor,
         frame_chrome_size,
-        monitor: query_current_window_monitor(window),
-    })
+        monitor,
+    }
 }
 
 /// Pure desktop window persistence state machine (tested cross-platform without an OS window).
@@ -573,6 +666,14 @@ impl WindowTrackerCore {
         self.current.clone()
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn is_in_startup_settle(&self, now: Instant) -> bool {
+        self.had_restored_state
+            && self
+                .saw_visible_at
+                .is_none_or(|first| now.saturating_duration_since(first) < STARTUP_SETTLE_GRACE)
+    }
+
     fn mark_persisted(&mut self, state: DesktopWindowState) {
         self.last_persisted = Some(state);
         self.dirty_since = None;
@@ -582,15 +683,33 @@ impl WindowTrackerCore {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 struct DesktopWindowTracker {
     window: Weak<winit::window::Window>,
+    egui_ctx: egui::Context,
     desktop_root: PathBuf,
     core: WindowTrackerCore,
     last_sample_at: Option<Instant>,
+    last_observed_key: Option<ObservedWindowKey>,
+    cached_monitor: Option<(isize, u64, DesktopMonitorSnapshot)>,
+    pending_startup_maximize: bool,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl DesktopWindowTracker {
     fn sync(&mut self, force_flush: bool) {
         let now = Instant::now();
+        if !force_flush
+            && self.pending_startup_maximize
+            && let Some(window) = self.window.upgrade()
+        {
+            if window.is_visible() == Some(false) {
+                self.egui_ctx.request_repaint();
+            } else {
+                self.pending_startup_maximize = false;
+                window.set_maximized(true);
+                self.core.saw_visible_at = Some(now);
+                self.last_observed_key = None;
+            }
+        }
+
         let should_sample = force_flush
             || self
                 .last_sample_at
@@ -598,12 +717,22 @@ impl DesktopWindowTracker {
         if should_sample {
             self.last_sample_at = Some(now);
             if let Some(window) = self.window.upgrade()
-                && let Some(sample) = sample_live_window(&window)
+                && let Some(key) = read_observed_window_key(&window)
             {
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-                self.core.observe(sample, now, now_ms);
+                let settling = self.core.is_in_startup_settle(now);
+                let unchanged_key =
+                    !force_flush && !settling && self.last_observed_key == Some(key);
+                if !unchanged_key {
+                    let sample =
+                        sample_live_window_from_key(&window, key, &mut self.cached_monitor);
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+                    self.core.observe(sample, now, now_ms);
+                    if !self.core.is_in_startup_settle(now) {
+                        self.last_observed_key = Some(key);
+                    }
+                }
             }
         }
 

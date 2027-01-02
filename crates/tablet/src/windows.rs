@@ -4688,6 +4688,19 @@ mod tests {
         assert!(credential_store_secret("", &secret).is_err());
         assert!(credential_store_secret(&target, &[]).is_err());
     }
+
+    #[test]
+    fn monitor_handle_and_display_queries_reject_invalid_hwnds_without_panicking() {
+        assert_eq!(monitor_handle_for_hwnd(0), 0);
+        assert_eq!(monitor_handle_for_hwnd(-1), 0);
+        assert!(display_monitor_info_for_hwnd(0).is_none());
+        assert!(display_monitor_info_for_hwnd(-1).is_none());
+        assert!(display_monitor_info_for_hmonitor(0).is_none());
+        // Calling twice exercises the cached `OnceLock` `GetDpiForMonitor` path cleanly.
+        let first = connected_display_monitors();
+        let second = connected_display_monitors();
+        assert_eq!(first.len(), second.len());
+    }
 }
 
 const CRED_TYPE_GENERIC: u32 = 1;
@@ -4906,26 +4919,45 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> *mut std::ffi::c_void;
     fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut std::ffi::c_void;
     fn GetProcAddress(
         h_module: *mut std::ffi::c_void,
         lp_proc_name: *const u8,
     ) -> *const std::ffi::c_void;
-    fn FreeLibrary(h_lib_module: *mut std::ffi::c_void) -> i32;
 }
 
-struct OwnedWinModule(*mut std::ffi::c_void);
+type GetDpiForMonitorFn =
+    unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut u32, *mut u32) -> i32;
 
-impl Drop for OwnedWinModule {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was returned by `LoadLibraryW` and is freed exactly once.
-            unsafe {
-                let _ = FreeLibrary(self.0);
-            }
-            self.0 = std::ptr::null_mut();
+static GET_DPI_FOR_MONITOR: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
+
+fn cached_get_dpi_for_monitor() -> Option<GetDpiForMonitorFn> {
+    *GET_DPI_FOR_MONITOR.get_or_init(|| {
+        let dll_name: Vec<u16> = OsStr::new("Shcore.dll")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `dll_name` is NUL-terminated UTF-16. Prefer an existing module handle and
+        // otherwise load `Shcore.dll` once for process lifetime so monitor queries never churn
+        // the OS loader lock on the UI thread.
+        let mut module = unsafe { GetModuleHandleW(dll_name.as_ptr()) };
+        if module.is_null() {
+            // SAFETY: `dll_name` is a valid NUL-terminated UTF-16 system DLL name.
+            module = unsafe { LoadLibraryW(dll_name.as_ptr()) };
         }
-    }
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: `c"GetDpiForMonitor"` is a valid NUL-terminated ASCII symbol in `Shcore.dll`.
+        let proc = unsafe { GetProcAddress(module, c"GetDpiForMonitor".as_ptr().cast::<u8>()) };
+        if proc.is_null() {
+            return None;
+        }
+        // SAFETY: `GetDpiForMonitor` in `Shcore.dll` has the exact `extern "system"` ABI of
+        // `GetDpiForMonitorFn`.
+        Some(unsafe { std::mem::transmute::<*const std::ffi::c_void, GetDpiForMonitorFn>(proc) })
+    })
 }
 
 fn decode_utf16_nul_terminated(buf: &[u16]) -> String {
@@ -4934,25 +4966,9 @@ fn decode_utf16_nul_terminated(buf: &[u16]) -> String {
 }
 
 fn query_monitor_scale_factor(hmonitor: *mut std::ffi::c_void) -> f64 {
-    type GetDpiForMonitorFn =
-        unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut u32, *mut u32) -> i32;
-    let dll_name: Vec<u16> = OsStr::new("Shcore.dll")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: `dll_name` is a NUL-terminated UTF-16 DLL name; returned handle is owned by `OwnedWinModule`.
-    let module = unsafe { LoadLibraryW(dll_name.as_ptr()) };
-    if module.is_null() {
+    let Some(get_dpi) = cached_get_dpi_for_monitor() else {
         return 1.0;
-    }
-    let _module_guard = OwnedWinModule(module);
-    // SAFETY: `c"GetDpiForMonitor"` is a valid NUL-terminated ASCII symbol name in `Shcore.dll`.
-    let proc = unsafe { GetProcAddress(module, c"GetDpiForMonitor".as_ptr().cast::<u8>()) };
-    if proc.is_null() {
-        return 1.0;
-    }
-    // SAFETY: `GetDpiForMonitor` in `Shcore.dll` has the exact `extern "system"` signature of `GetDpiForMonitorFn`.
-    let get_dpi: GetDpiForMonitorFn = unsafe { std::mem::transmute(proc) };
+    };
     let mut dpi_x: u32 = 96;
     let mut dpi_y: u32 = 96;
     // SAFETY: `hmonitor` is an active monitor handle and `dpi_x`/`dpi_y` are valid writable out-pointers.
@@ -5101,18 +5117,27 @@ pub fn display_monitor_info_for_hmonitor(hmonitor: isize) -> Option<crate::Displ
     monitor_info_from_hmonitor(handle)
 }
 
-/// Queries display monitor metadata for the monitor nearest to a Win32 `HWND`.
+/// Returns the opaque Win32 `HMONITOR` handle nearest to `hwnd`, or `0` when invalid.
+///
+/// Lightweight enough to poll for monitor changes without querying display device interfaces
+/// or DPI DLLs.
 #[must_use]
-pub fn display_monitor_info_for_hwnd(hwnd: isize) -> Option<crate::DisplayMonitorInfo> {
+pub fn monitor_handle_for_hwnd(hwnd: isize) -> isize {
     if hwnd == 0 {
-        return None;
+        return 0;
     }
     let handle = std::ptr::without_provenance_mut::<std::ffi::c_void>(hwnd as usize);
     // SAFETY: `IsWindow` validates `handle` before querying `MonitorFromWindow`.
     if unsafe { IsWindow(handle) } == 0 {
-        return None;
+        return 0;
     }
     // SAFETY: `handle` is a validated live `HWND`.
-    let hmonitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) };
-    monitor_info_from_hmonitor(hmonitor)
+    unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) as isize }
+}
+
+/// Queries display monitor metadata for the monitor nearest to a Win32 `HWND`.
+#[must_use]
+pub fn display_monitor_info_for_hwnd(hwnd: isize) -> Option<crate::DisplayMonitorInfo> {
+    let hmonitor = monitor_handle_for_hwnd(hwnd);
+    display_monitor_info_for_hmonitor(hmonitor)
 }

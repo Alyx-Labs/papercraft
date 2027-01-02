@@ -6486,23 +6486,11 @@ impl PaperCraftApp {
             .last_persisted_logical_session
             .as_ref()
             .is_some_and(|prev| prev.same_position(&snapshot));
-        if !same_as_persisted {
-            let (page_index, zoom, pan) = snapshot
-                .last_view
-                .as_ref()
-                .map_or((0, None, None), |v| (v.page_index, v.zoom, v.pan));
-            let _ = self.session.execute(
-                "session.setLogicalState",
-                &json!({
-                    "notebook_id": snapshot.last_notebook_id,
-                    "page_index": page_index,
-                    "zoom": zoom,
-                    "pan": pan,
-                    "persist": false,
-                }),
-            );
-            self.local_session_dirty_since_s.get_or_insert(now_s);
+        if same_as_persisted {
+            self.local_session_dirty_since_s = None;
+            return;
         }
+        let dirty_since = *self.local_session_dirty_since_s.get_or_insert(now_s);
         let idle = self.session.live_stroke.is_none()
             && self.session.live_eraser.is_none()
             && !self.view.pan_dragging
@@ -6510,13 +6498,8 @@ impl PaperCraftApp {
             && !self.view.multi_touch_camera.engaged
             && self.view.motion.camera_glide.is_none()
             && !self.view.flow_scroll.is_active();
-        if idle
-            && let Some(dirty_since) = self.local_session_dirty_since_s
-            && (now_s - dirty_since >= 1.2 || now_s < dirty_since)
-        {
-            let _ = self.session.persist_local_session_state();
-            self.last_persisted_logical_session = Some(snapshot);
-            self.local_session_dirty_since_s = None;
+        if idle && (now_s - dirty_since >= 1.2 || now_s < dirty_since) {
+            self.sync_local_logical_session_state(true);
         }
     }
 
@@ -7870,11 +7853,11 @@ impl eframe::App for PaperCraftApp {
         if let Some(prepare) = self.hooks.prepare_platform_input.as_mut() {
             prepare();
         }
-        if raw_input
+        let lost_focus_this_frame = raw_input
             .events
             .iter()
-            .any(|ev| matches!(ev, egui::Event::WindowFocused(false)))
-        {
+            .any(|ev| matches!(ev, egui::Event::WindowFocused(false)));
+        if lost_focus_this_frame {
             if let Some(on_blur) = self.hooks.on_window_focus_lost.as_mut() {
                 on_blur();
             }
@@ -7885,6 +7868,17 @@ impl eframe::App for PaperCraftApp {
             if let Some(sync_win) = self.hooks.sync_window_state.as_mut() {
                 sync_win(true);
             }
+        } else if !raw_input.focused
+            && raw_input
+                .viewports
+                .get(&raw_input.viewport_id)
+                .and_then(|vp| vp.focused)
+                == Some(true)
+        {
+            // Reconcile missed startup/platform `WindowEvent::Focused(true)` events against
+            // winit's authoritative `window.has_focus()` state so drawing and smooth scrolling
+            // never deadlock while the OS window is actively focused.
+            raw_input.focused = true;
         }
         let has_direct_pen_hook = self.hooks.direct_pen_events.is_some();
         let direct_pen_events = self
@@ -18793,5 +18787,138 @@ mod tests {
         app.poll_external_storage_changes(&ctx);
         assert_eq!(app.session.doc.title, "Calculus (Desktop Edit)");
         assert_eq!(app.view.notebook_title_draft, "Calculus (Desktop Edit)");
+    }
+
+    #[test]
+    fn raw_input_hook_reconciles_missed_startup_focus_without_overriding_blur() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+
+        // Missed `WindowEvent::Focused(true)` while OS reports `viewport.focused == Some(true)`.
+        let mut raw = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        if let Some(vp) = raw.viewports.get_mut(&raw.viewport_id) {
+            vp.focused = Some(true);
+        }
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert!(
+            raw.focused,
+            "raw_input_hook must reconcile raw.focused from authoritative viewport.focused == Some(true)"
+        );
+
+        // Same-frame WindowFocused(false) must NOT be overridden even if viewport.focused is stale.
+        let mut raw_blur = egui::RawInput {
+            focused: false,
+            events: vec![egui::Event::WindowFocused(false)],
+            ..Default::default()
+        };
+        if let Some(vp) = raw_blur.viewports.get_mut(&raw_blur.viewport_id) {
+            vp.focused = Some(true);
+        }
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw_blur);
+        assert!(
+            !raw_blur.focused,
+            "WindowFocused(false) in the current frame must take precedence over viewport.focused"
+        );
+
+        // Truly unfocused (`viewport.focused == Some(false)` or `None`) stays unfocused.
+        for vp_state in [Some(false), None] {
+            let mut raw_unfocused = egui::RawInput {
+                focused: false,
+                ..Default::default()
+            };
+            if let Some(vp) = raw_unfocused.viewports.get_mut(&raw_unfocused.viewport_id) {
+                vp.focused = vp_state;
+            }
+            <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw_unfocused);
+            assert!(
+                !raw_unfocused.focused,
+                "truly unfocused viewport ({vp_state:?}) must remain unfocused"
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pump_local_session_persistence_defers_engine_sync_until_scroll_idle_debounce() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "papercraft_local_session_debounce_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("device_root");
+        let synced_dir = base.join("SyncedFolder");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&synced_dir).unwrap();
+        let _cleanup = TempCleanup(base);
+
+        let (session, nb1_id, _nb2_id) =
+            seed_synced_folder_session_for_startup_test(&root, &synced_dir);
+        let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+        let nb1_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.id == nb1_id)
+            .unwrap();
+        open_notebook_in_editor(&mut app, nb1_idx);
+        app.view.fit_requested = false;
+        app.view.pan = [100.0, 200.0];
+        app.sync_local_logical_session_state(true);
+        let saved_pan = |a: &PaperCraftApp| {
+            a.session
+                .local_session_state()
+                .and_then(|s| s.last_view.as_ref())
+                .and_then(|v| v.pan)
+        };
+        assert_eq!(saved_pan(&app), Some([100.0, 200.0]));
+
+        // Simulate rapid per-frame scrolling updates within the debounce window:
+        // engine logical state must NOT be rewritten on every scroll frame.
+        app.view.pan = [100.0, -450.0];
+        app.pump_local_session_persistence(10.0);
+        assert_eq!(
+            saved_pan(&app),
+            Some([100.0, 200.0]),
+            "first scroll frame must only arm debounce without executing session.setLogicalState"
+        );
+        app.view.pan = [100.0, -680.0];
+        app.pump_local_session_persistence(10.5);
+        assert_eq!(
+            saved_pan(&app),
+            Some([100.0, 200.0]),
+            "intermediate scroll frames before 1.2s must not execute per-frame engine commands"
+        );
+
+        // Even after 1.2s, while actively panning, persistence waits until idle.
+        app.view.pan_dragging = true;
+        app.pump_local_session_persistence(12.0);
+        assert_eq!(
+            saved_pan(&app),
+            Some([100.0, 200.0]),
+            "active camera pan must defer logical session persistence until idle"
+        );
+
+        // Once idle past the 1.2s debounce, logical state syncs and persists in one shot.
+        app.view.pan_dragging = false;
+        app.pump_local_session_persistence(12.1);
+        assert_eq!(
+            saved_pan(&app),
+            Some([100.0, -680.0]),
+            "idle debounce expiry must flush the latest pan position once"
+        );
+        assert!(app.local_session_dirty_since_s.is_none());
     }
 }

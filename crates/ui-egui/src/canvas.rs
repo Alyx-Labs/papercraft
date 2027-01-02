@@ -2656,13 +2656,30 @@ fn effective_shape_drag_modifiers(
     modifiers
 }
 
+#[inline]
+fn is_canvas_viewport_focused(i: &egui::InputState) -> bool {
+    if i.events
+        .iter()
+        .any(|ev| matches!(ev, egui::Event::WindowFocused(false)))
+    {
+        return false;
+    }
+    i.focused || i.viewport().focused == Some(true)
+}
+
 fn process_canvas_tap_gesture_frame(
     app: &mut PaperCraftApp,
     ui: &egui::Ui,
     resp: &egui::Response,
 ) -> CanvasTapGestureFrame {
-    let (focused, any_touches, events, now_s) =
-        ui.input(|i| (i.focused, i.any_touches(), i.events.clone(), i.time));
+    let (focused, any_touches, events, now_s) = ui.input(|i| {
+        (
+            is_canvas_viewport_focused(i),
+            i.any_touches(),
+            i.events.clone(),
+            i.time,
+        )
+    });
     let has_touch_events = events
         .iter()
         .any(|ev| matches!(ev, egui::Event::Touch { .. }));
@@ -3272,7 +3289,7 @@ fn handle_pan_and_zoom(
         && app.session.active_tool != ToolKind::LaserPointer
         && resp.dragged_by(egui::PointerButton::Primary);
 
-    if !ui.input(|i| i.focused) {
+    if !ui.input(is_canvas_viewport_focused) {
         app.view.pan_dragging = false;
         clear_finger_pan(app);
         cancel_flow_scroll(app);
@@ -5793,7 +5810,7 @@ fn handle_drawing_input(
         (
             i.key_down(egui::Key::Space),
             i.modifiers.shift,
-            i.focused,
+            is_canvas_viewport_focused(i),
             i.multi_touch().is_some(),
             i.events.clone(),
             i.time,
@@ -6018,8 +6035,13 @@ fn handle_shape_input(
     resp: &egui::Response,
     events: &[egui::Event],
 ) {
-    let (focused, space_held, modifiers) =
-        ui.input(|i| (i.focused, i.key_down(egui::Key::Space), i.modifiers));
+    let (focused, space_held, modifiers) = ui.input(|i| {
+        (
+            is_canvas_viewport_focused(i),
+            i.key_down(egui::Key::Space),
+            i.modifiers,
+        )
+    });
     let stylus_pan_held = !app.view.text_editing && app.stylus.pan_held();
     if !focused
         || space_held
@@ -35719,6 +35741,260 @@ mod tests {
         assert_eq!(
             app.view.pan, origin_pan,
             "canceled newborn finger pan must restore original camera pan"
+        );
+    }
+
+    #[test]
+    fn startup_missed_focus_event_still_allows_mouse_stylus_drawing_and_smooth_scroll() {
+        use std::sync::{Arc, Mutex};
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        for _ in 0..3 {
+            app.session
+                .execute("page.add", &serde_json::json!({}))
+                .unwrap();
+        }
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = true;
+
+        let make_raw =
+            |time: f64, raw_focused: bool, vp_focused: Option<bool>, events: Vec<egui::Event>| {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                    time: Some(time),
+                    predicted_dt: 0.016,
+                    focused: raw_focused,
+                    events,
+                    ..Default::default()
+                };
+                if let Some(vp) = raw.viewports.get_mut(&raw.viewport_id) {
+                    vp.focused = vp_focused;
+                }
+                raw
+            };
+
+        let run_frame = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time: f64,
+                         raw_focused: bool,
+                         vp_focused: Option<bool>,
+                         with_hook: bool,
+                         events: Vec<egui::Event>| {
+            let mut raw = make_raw(time, raw_focused, vp_focused, events);
+            if with_hook {
+                <PaperCraftApp as eframe::App>::raw_input_hook(app, ctx, &mut raw);
+            }
+            ctx.run_ui(raw, |ui| app.show_ui(ui))
+                .drop_without_applying_deltas();
+        };
+
+        // Initial layout frame with missed `WindowEvent::Focused(true)` (`raw.focused == false`)
+        // while OS `window.has_focus()` reports `viewport.focused == Some(true)`.
+        run_frame(&ctx, &mut app, 0.016, false, Some(true), true, Vec::new());
+        let avail = app.view.last_canvas_rect.expect("canvas rect");
+        let start_y = app.view.pan[1];
+
+        // 1. Mouse drawing must work immediately when OS viewport is focused.
+        let xf = page_affine(&app);
+        let p0 = xf.to_screen(Point::new(140.0, 140.0));
+        let p1 = xf.to_screen(Point::new(260.0, 190.0));
+        run_frame(
+            &ctx,
+            &mut app,
+            0.032,
+            false,
+            Some(true),
+            true,
+            vec![
+                egui::Event::PointerMoved(pos2(p0.x as f32, p0.y as f32)),
+                egui::Event::PointerButton {
+                    pos: pos2(p0.x as f32, p0.y as f32),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            0.048,
+            false,
+            Some(true),
+            true,
+            vec![
+                egui::Event::PointerMoved(pos2(p1.x as f32, p1.y as f32)),
+                egui::Event::PointerButton {
+                    pos: pos2(p1.x as f32, p1.y as f32),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            1,
+            "mouse drawing must commit when OS viewport is focused even if raw_input.focused started false"
+        );
+
+        // 2. Direct stylus drawing must also commit under the same missed startup focus state.
+        let pending_pen: Arc<Mutex<Vec<crate::stylus::PlatformDirectPenEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let pen_queue = Arc::clone(&pending_pen);
+        app.hooks.direct_pen_events = Some(Box::new(move || {
+            pen_queue
+                .lock()
+                .map_or_else(|_| Vec::new(), |mut q| std::mem::take(&mut *q))
+        }));
+        let sp0 = xf.to_screen(Point::new(140.0, 260.0));
+        let sp1 = xf.to_screen(Point::new(280.0, 310.0));
+        {
+            let mut q = pending_pen.lock().unwrap();
+            q.push(crate::stylus::PlatformDirectPenEvent::Down {
+                x: sp0.x as f32,
+                y: sp0.y as f32,
+            });
+            q.push(crate::stylus::PlatformDirectPenEvent::Move {
+                x: sp1.x as f32,
+                y: sp1.y as f32,
+            });
+            q.push(crate::stylus::PlatformDirectPenEvent::Up {
+                x: sp1.x as f32,
+                y: sp1.y as f32,
+            });
+        }
+        run_frame(&ctx, &mut app, 0.080, false, Some(true), true, Vec::new());
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            2,
+            "direct stylus stroke must commit when OS viewport is focused even if raw_input.focused started false"
+        );
+        app.hooks.direct_pen_events = None;
+
+        // 3. Infinite Flow mouse-wheel scroll must glide the full distance across frames
+        // instead of canceling flow_scroll every frame when raw_input.focused started false.
+        run_frame(
+            &ctx,
+            &mut app,
+            0.100,
+            false,
+            Some(true),
+            true,
+            vec![
+                egui::Event::PointerMoved(avail.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            app.view.flow_scroll.is_active(),
+            "smooth scroll momentum must stay active after wheel notch"
+        );
+        for step in 1..=35 {
+            run_frame(
+                &ctx,
+                &mut app,
+                0.100 + step as f64 * 0.016,
+                false,
+                Some(true),
+                true,
+                Vec::new(),
+            );
+        }
+        let expected_total = -3.0 * crate::canvas_flow::FlowScrollPhysics::WHEEL_LINE_PX;
+        assert!(
+            (app.view.pan[1] - (start_y + expected_total)).abs() < 1.5,
+            "smooth scroll must complete full glide: expected={}, actual={}",
+            start_y + expected_total,
+            app.view.pan[1]
+        );
+
+        // 4. Defense-in-depth without raw_input_hook: truly unfocused viewport blocks drawing
+        // and cancels active flow_scroll immediately.
+        let before_unfocused = app.session.doc.strokes.len();
+        let u0 = page_affine(&app).to_screen(Point::new(160.0, 220.0));
+        let u1 = page_affine(&app).to_screen(Point::new(260.0, 250.0));
+        run_frame(
+            &ctx,
+            &mut app,
+            0.800,
+            false,
+            Some(false),
+            false,
+            vec![
+                egui::Event::PointerMoved(pos2(u0.x as f32, u0.y as f32)),
+                egui::Event::PointerButton {
+                    pos: pos2(u0.x as f32, u0.y as f32),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            0.816,
+            false,
+            Some(false),
+            false,
+            vec![
+                egui::Event::PointerMoved(pos2(u1.x as f32, u1.y as f32)),
+                egui::Event::PointerButton {
+                    pos: pos2(u1.x as f32, u1.y as f32),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            app.session.doc.strokes.len(),
+            before_unfocused,
+            "truly unfocused window must still block canvas drawing"
+        );
+
+        // 5. Same-frame WindowFocused(false) takes precedence even if viewport.focused is stale.
+        run_frame(
+            &ctx,
+            &mut app,
+            0.900,
+            true,
+            Some(true),
+            false,
+            vec![
+                egui::Event::PointerMoved(avail.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -2.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(app.view.flow_scroll.is_active());
+        run_frame(
+            &ctx,
+            &mut app,
+            0.916,
+            false,
+            Some(true),
+            false,
+            vec![egui::Event::WindowFocused(false)],
+        );
+        assert!(
+            !app.view.flow_scroll.is_active(),
+            "WindowFocused(false) must cancel active flow_scroll even if viewport.focused is stale"
         );
     }
 }
