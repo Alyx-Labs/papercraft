@@ -6103,8 +6103,7 @@ fn handle_shape_input(
         {
             activate_page_for_infinite_flow_press(app, ui.ctx(), screen_pos);
             let xf = page_affine(app);
-            let page_pos =
-                xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+            let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
             if page_pos.is_finite() {
                 if has_active_live(app) {
                     finish_active_stroke(app);
@@ -6547,8 +6546,7 @@ fn handle_ruler_input(
         {
             activate_page_for_infinite_flow_press(app, ui.ctx(), screen_pos);
             let xf = page_affine(app);
-            let page_pos =
-                xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+            let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
             let handle = ruler_rotation_handle(app);
             let handle_screen = xf.to_screen(handle);
             let handle_dx = f64::from(screen_pos.x) - handle_screen.x;
@@ -9244,8 +9242,7 @@ fn handle_selection_press(
         let hit_selected_active =
             hit_active_obj.is_some_and(|obj| app.view.selected_objects.contains(&obj));
         if !hit_selected_active {
-            let target_idx = match layout.hit_page_at_screen_pos(pos, app.view.zoom, app.view.pan)
-            {
+            let target_idx = match layout.hit_page_at_screen_pos(pos, app.view.zoom, app.view.pan) {
                 Some(idx) => idx,
                 None if hit_active_obj.is_some() => active_idx,
                 None => layout.nearest_page_for_screen_pos(pos, app.view.zoom, app.view.pan),

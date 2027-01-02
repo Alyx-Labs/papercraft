@@ -25309,7 +25309,9 @@ mod tests {
 
     #[test]
     fn mobile_auto_hide_closing_settings_x_does_not_toggle_toolbar() {
-        for (read_only, start_revealed) in [(false, true), (false, false), (true, false), (true, true)] {
+        for (read_only, start_revealed) in
+            [(false, true), (false, false), (true, false), (true, true)]
+        {
             let mut app = make_phone_editor_app(390);
             crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
             if read_only {
@@ -25473,8 +25475,14 @@ mod tests {
         let mut p_time = 0.1_f64;
         for _ in 0..10 {
             p_time += 0.08;
-            let _ =
-                step_mobile_editor_frame(&p_ctx, &mut pages_app, viewport, p_time, 0.08, Vec::new());
+            let _ = step_mobile_editor_frame(
+                &p_ctx,
+                &mut pages_app,
+                viewport,
+                p_time,
+                0.08,
+                Vec::new(),
+            );
         }
         let pages_x = pages_app
             .view
@@ -25501,7 +25509,14 @@ mod tests {
             "hovering Pages Notebook Settings button must not reveal auto-hide toolbar"
         );
         let pages_x_top = egui::pos2(pages_x.center().x, pages_x.top() + 2.0);
-        let _ = tap_mobile_point(&p_ctx, &mut pages_app, viewport, &mut p_time, pages_x_top, true);
+        let _ = tap_mobile_point(
+            &p_ctx,
+            &mut pages_app,
+            viewport,
+            &mut p_time,
+            pages_x_top,
+            true,
+        );
         assert!(
             !pages_app.view.pages_sidebar_open,
             "tapping Pages X must close Pages sidebar"

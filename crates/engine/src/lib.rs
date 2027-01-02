@@ -4779,7 +4779,12 @@ mod tests {
         assert_eq!(s.doc.strokes.len(), 1);
         assert!(s.doc.strokes[0].raw_points.iter().any(|p| p.x < -100.0));
         assert!(s.doc.strokes[0].raw_points.iter().any(|p| p.x > w + 100.0));
-        assert!(s.doc.strokes[0].smoothed_points.iter().any(|p| p.x < -100.0));
+        assert!(
+            s.doc.strokes[0]
+                .smoothed_points
+                .iter()
+                .any(|p| p.x < -100.0)
+        );
         assert!(
             s.doc.strokes[0]
                 .smoothed_points

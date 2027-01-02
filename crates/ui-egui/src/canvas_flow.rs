@@ -1094,17 +1094,38 @@ mod tests {
         let pan = [100.0, 20.0];
 
         // Left/right margins alongside page 0 and page 1 map to those pages.
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(20.0, 200.0), zoom, pan), 0);
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(980.0, 200.0), zoom, pan), 0);
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(20.0, 1200.0), zoom, pan), 1);
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(20.0, 200.0), zoom, pan),
+            0
+        );
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(980.0, 200.0), zoom, pan),
+            0
+        );
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(20.0, 1200.0), zoom, pan),
+            1
+        );
 
         // Gap between page 0 (bottom at 1020) and page 1 (top at 1056) picks closer edge.
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, 1030.0), zoom, pan), 0);
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, 1045.0), zoom, pan), 1);
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(500.0, 1030.0), zoom, pan),
+            0
+        );
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(500.0, 1045.0), zoom, pan),
+            1
+        );
 
         // Above first page and below last page clamp cleanly to ends of the stack.
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, -500.0), zoom, pan), 0);
-        assert_eq!(layout.nearest_page_for_screen_pos(pos2(500.0, 9000.0), zoom, pan), 2);
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(500.0, -500.0), zoom, pan),
+            0
+        );
+        assert_eq!(
+            layout.nearest_page_for_screen_pos(pos2(500.0, 9000.0), zoom, pan),
+            2
+        );
     }
 
     #[test]

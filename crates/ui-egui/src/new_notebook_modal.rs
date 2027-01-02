@@ -3034,9 +3034,11 @@ fn draw_gallery_card(
                     label_rect.center().x,
                     (label_rect.center().y - galley.size().y * 0.5).max(label_rect.top()),
                 );
-                ui.painter()
-                    .with_clip_rect(label_rect.expand(1.0))
-                    .galley(text_pos, galley, style.fg_color);
+                ui.painter().with_clip_rect(label_rect.expand(1.0)).galley(
+                    text_pos,
+                    galley,
+                    style.fg_color,
+                );
             });
         })
         .response;
