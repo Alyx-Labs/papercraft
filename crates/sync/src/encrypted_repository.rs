@@ -140,6 +140,10 @@ impl LocalNotebookRepository for EncryptedNotebookRepository {
         self.inner.available_space_bytes()
     }
 
+    fn refresh_before_open(&self) {
+        self.inner.refresh_before_open();
+    }
+
     fn list_entries(&self, area: RepositoryArea) -> Result<Vec<RepositoryFileEntry>, StorageError> {
         let raw_entries = self.inner.list_entries(area)?;
         let mut enc_logical_lower: HashSet<String> = HashSet::new();

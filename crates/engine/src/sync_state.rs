@@ -522,6 +522,9 @@ impl Session {
         root_locked: bool,
         root_reason: Option<String>,
     ) -> (Self, bool, StoreLoadOutcome<SyncManifest>) {
+        // Ask remote/virtual document providers (e.g. Android SAF cloud trees) to refresh
+        // cached directory metadata before reading manifest, preferences, and notebooks on launch.
+        repo.refresh_before_open();
         let manifest_outcome = load_manifest_checked_from_repo(repo.as_ref());
         let preferred_manifest = match &manifest_outcome {
             StoreLoadOutcome::Loaded(m) => Some(m),

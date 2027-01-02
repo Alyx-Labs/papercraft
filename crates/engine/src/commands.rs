@@ -9902,7 +9902,7 @@ fn cmd_storage_status(session: &Session) -> Result<Value, EngineError> {
 
 fn cmd_storage_rescan(session: &mut Session, id: &str) -> Result<Value, EngineError> {
     let report = session
-        .rescan_local_library()
+        .rescan_local_library_external(true)
         .map_err(|reason| invalid(id, reason))?;
     Ok(json!({
         "added": report.added,

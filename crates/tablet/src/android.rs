@@ -38,6 +38,7 @@ struct AndroidPlatformState {
     fullscreen: bool,
     pending_back_presses: u32,
     pending_lifecycle_flush: bool,
+    pending_external_storage_rescan: bool,
     lifecycle_flush_seq: u64,
     completed_lifecycle_flush_seq: u64,
     connected_devices: Vec<ConnectedPenDevice>,
@@ -302,6 +303,21 @@ extern "system" fn native_on_lifecycle_flush<'local>(
                     |g| g.completed_lifecycle_flush_seq != target,
                 );
             }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_external_storage_changed<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.pending_external_storage_rescan = true;
+            }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -636,6 +652,14 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     jni_str!("nativeOnLifecycleFlush"),
                     jni_str!("()V"),
                     native_on_lifecycle_flush as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "()V", and `native_on_external_storage_changed` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnExternalStorageChanged"),
+                    jni_str!("()V"),
+                    native_on_external_storage_changed as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "(Ljava/lang/String;Ljava/lang/String;Z)V", and `native_on_file_staged_opened` ABI match MainActivity.kt.
@@ -981,6 +1005,15 @@ pub fn mark_lifecycle_flush_complete() {
     }
 }
 
+/// Returns `true` when Android observed an external SAF folder change or resumed into a
+/// SAF-backed library and requests a live rescan.
+pub fn take_external_storage_changed() -> bool {
+    state_lock()
+        .lock()
+        .map(|mut g| std::mem::take(&mut g.pending_external_storage_rescan))
+        .unwrap_or(false)
+}
+
 pub fn poll_file_events() -> Vec<AndroidFileEvent> {
     state_lock()
         .lock()
@@ -1039,6 +1072,31 @@ pub fn saf_verify_tree_access(tree_uri: &str) -> Result<(), String> {
     } else {
         Err(err_str)
     }
+}
+
+/// Asks Android's SAF document provider to refresh cached directory metadata for `tree_uri`
+/// (with bounded timeout) and ensures live `ContentObserver` notifications are active.
+pub fn saf_refresh_tree(tree_uri: &str) -> bool {
+    let Some(vm) = JAVA_VM.get() else {
+        return false;
+    };
+    let Some(activity) = current_activity() else {
+        return false;
+    };
+    vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let j_uri = env.new_string(tree_uri)?;
+        let val = env.call_method(
+            activity.as_obj(),
+            jni_str!("safRefreshTree"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::from(&j_uri)],
+        )?;
+        match val {
+            JValueOwned::Bool(ok) => Ok(ok),
+            _ => Ok(false),
+        }
+    })
+    .unwrap_or(false)
 }
 
 pub fn saf_available_bytes(tree_uri: &str) -> Option<u64> {

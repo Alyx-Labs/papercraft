@@ -465,6 +465,10 @@ mod android_entry {
             papercraft_tablet::android::saf_available_bytes(&self.tree_uri)
         }
 
+        fn refresh_before_open(&self) {
+            let _ = papercraft_tablet::android::saf_refresh_tree(&self.tree_uri);
+        }
+
         fn list_entries(
             &self,
             area: RepositoryArea,
@@ -835,6 +839,9 @@ mod android_entry {
                     .map(map_folder_event)
                     .collect()
             })),
+            poll_external_storage_changed: Some(Box::new(
+                papercraft_tablet::android::take_external_storage_changed,
+            )),
             storage_folder_picker_supported: true,
             ..PlatformHooks::default()
         }
@@ -1429,5 +1436,15 @@ mod tests {
         assert_eq!(parsed[0].size, 2048);
         assert_eq!(parsed[1].name, "trash");
         assert!(parsed[1].is_dir);
+
+        // Verify Android SAF startup refresh, EXTRA_LOADING wait, ContentObserver, and cleanup.
+        assert!(kotlin.contains("fun safRefreshTree(treeUriStr: String): Boolean"));
+        assert!(kotlin.contains("DocumentsContract.EXTRA_LOADING"));
+        assert!(kotlin.contains("DocumentsContract.Document.FLAG_SUPPORTS_REFRESH"));
+        assert!(kotlin.contains("resolver.refresh(rootUri"));
+        assert!(kotlin.contains("registerContentObserver("));
+        assert!(kotlin.contains("nativeOnExternalStorageChanged()"));
+        assert!(kotlin.contains("safTriggerAsyncResumeRefresh("));
+        assert!(kotlin.contains("safClearTreeObserver()"));
     }
 }

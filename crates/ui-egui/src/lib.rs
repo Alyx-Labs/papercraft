@@ -1623,6 +1623,7 @@ pub type FirstFrameCallbackFn = Box<dyn FnOnce()>;
 pub type WindowStateSyncFn = Box<dyn FnMut(bool)>;
 pub type PickFolderFn = Box<dyn FnMut(Option<&std::path::Path>) -> Option<PickedFolderEvent>>;
 pub type PollFolderEventsFn = Box<dyn FnMut() -> Vec<PickedFolderEvent>>;
+pub type PollExternalStorageChangedFn = Box<dyn FnMut() -> bool>;
 pub type OpenFolderFn = Box<dyn FnMut(&std::path::Path)>;
 
 #[derive(Default)]
@@ -1700,6 +1701,7 @@ pub struct PlatformHooks {
     pub sync_window_state: Option<WindowStateSyncFn>,
     pub pick_folder: Option<PickFolderFn>,
     pub poll_folder_events: Option<PollFolderEventsFn>,
+    pub poll_external_storage_changed: Option<PollExternalStorageChangedFn>,
     pub open_folder_in_file_manager: Option<OpenFolderFn>,
     pub storage_folder_picker_supported: bool,
 }
@@ -2192,6 +2194,7 @@ pub struct PaperCraftApp {
     last_system_back_enabled: Option<bool>,
     pub(crate) blocking_transfer: Option<transfer_overlay::BlockingTransferState>,
     last_focus_rescan_ui_ms: f64,
+    pending_external_storage_rescan: bool,
     last_persisted_logical_session: Option<papercraft_engine::LogicalSessionState>,
     local_session_dirty_since_s: Option<f64>,
     pub(crate) pending_e2ee_startup_session_restore: bool,
@@ -2341,6 +2344,7 @@ impl PaperCraftApp {
             last_system_back_enabled: None,
             blocking_transfer: None,
             last_focus_rescan_ui_ms: -10_000.0,
+            pending_external_storage_rescan: false,
             last_persisted_logical_session: None,
             local_session_dirty_since_s: None,
             pending_e2ee_startup_session_restore,
@@ -2595,13 +2599,50 @@ impl PaperCraftApp {
                 || report.removed > 0
                 || report.prefs_reloaded)
         {
-            self.mesh_cache.clear();
-            self.image_textures.clear();
-            sync_view_to_active_notebook(self);
-            tab_strip::sync_open_tabs(self);
-            theme::apply_prefs_visuals(ctx, &self.session.prefs);
-            ctx.request_repaint();
+            self.apply_rescan_ui_refresh(ctx);
         }
+    }
+
+    pub(crate) fn poll_external_storage_changes(&mut self, ctx: &egui::Context) {
+        if self
+            .hooks
+            .poll_external_storage_changed
+            .as_mut()
+            .is_some_and(|poll| poll())
+        {
+            self.pending_external_storage_rescan = true;
+        }
+        if !self.pending_external_storage_rescan
+            || self.is_blocking_transfer_active()
+            || !self
+                .session
+                .account_storage_summary()
+                .is_desktop_or_mobile_fs
+            || !can_apply_live_document_updates_now(self)
+        {
+            return;
+        }
+        self.pending_external_storage_rescan = false;
+        if let Some(worker) = self.autosave.as_mut() {
+            let _ = worker.requeue_failures(&mut self.session);
+        }
+        if let Ok(report) = self.session.rescan_local_library_external(false)
+            && (report.added > 0
+                || report.updated > 0
+                || report.removed > 0
+                || report.prefs_reloaded)
+        {
+            self.apply_rescan_ui_refresh(ctx);
+        }
+    }
+
+    fn apply_rescan_ui_refresh(&mut self, ctx: &egui::Context) {
+        self.mesh_cache.clear();
+        self.image_textures.clear();
+        sync_view_to_active_notebook(self);
+        tab_strip::sync_open_tabs(self);
+        theme::apply_prefs_visuals(ctx, &self.session.prefs);
+        ctx.request_repaint();
     }
 
     pub(crate) fn import_package_from_picked(&mut self, picked: PickedOpenFile) -> bool {
@@ -6956,6 +6997,7 @@ impl PaperCraftApp {
         let now_ms = now_s * 1000.0;
         transfer_overlay::poll_blocking_transfer(self, &ctx, &events, now_ms);
         self.poll_folder_picker_events(&ctx);
+        self.poll_external_storage_changes(&ctx);
         let transfer_blocking = self.is_blocking_transfer_active();
         if !transfer_blocking && now_s - self.view.last_trash_cleanup_s >= 60.0 {
             let _ = self
@@ -18678,5 +18720,78 @@ mod tests {
             PlatformHooks::default(),
         );
         assert_eq!(after_close_app.view.screen, AppScreen::Home);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn external_storage_change_hook_rescans_and_refreshes_active_notebook_without_restart() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "papercraft_ui_ext_storage_rescan_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("device_root");
+        let synced_dir = base.join("SyncedFolder");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&synced_dir).unwrap();
+        let _cleanup = TempCleanup(base);
+
+        let (session, nb1_id, _nb2_id) =
+            seed_synced_folder_session_for_startup_test(&root, &synced_dir);
+        let signal = Arc::new(AtomicBool::new(false));
+        let signal_hook = Arc::clone(&signal);
+        let hooks = PlatformHooks {
+            poll_external_storage_changed: Some(Box::new(move || {
+                signal_hook.swap(false, Ordering::SeqCst)
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let nb1_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.id == nb1_id)
+            .unwrap();
+        open_notebook_in_editor(&mut app, nb1_idx);
+        app.session.save_library().unwrap();
+        app.view.active_modal = None;
+        assert_eq!(app.session.doc.title, "Calculus");
+
+        // Externally update Calculus on disk (simulating a desktop change arriving after launch).
+        {
+            let mut external = Session::open_library(synced_dir.clone());
+            let ext_idx = external
+                .notebooks
+                .iter()
+                .position(|d| d.id == nb1_id)
+                .unwrap();
+            external
+                .execute(
+                    "notebook.rename",
+                    &json!({ "index": ext_idx, "title": "Calculus (Desktop Edit)" }),
+                )
+                .unwrap();
+            external.save_library().unwrap();
+        }
+
+        // Fire the platform external-storage-changed hook -> UI rescans & updates live without restart.
+        let ctx = egui::Context::default();
+        signal.store(true, Ordering::SeqCst);
+        app.poll_external_storage_changes(&ctx);
+        assert_eq!(app.session.doc.title, "Calculus (Desktop Edit)");
+        assert_eq!(app.view.notebook_title_draft, "Calculus (Desktop Edit)");
     }
 }

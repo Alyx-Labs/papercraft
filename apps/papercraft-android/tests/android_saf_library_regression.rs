@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +53,8 @@ struct WireSimulatedAndroidSafRepo {
     location: StorageLocation,
     label: String,
     files: Arc<Mutex<SafEntryMap>>,
+    pending_remote_snapshot: Arc<Mutex<Option<SafEntryMap>>>,
+    refresh_calls: Arc<AtomicUsize>,
 }
 
 impl WireSimulatedAndroidSafRepo {
@@ -63,7 +66,17 @@ impl WireSimulatedAndroidSafRepo {
             },
             label: label.to_string(),
             files: Arc::new(Mutex::new(HashMap::new())),
+            pending_remote_snapshot: Arc::new(Mutex::new(None)),
+            refresh_calls: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    fn stage_remote_updates_until_refresh(&self, remote_files: SafEntryMap) {
+        *self.pending_remote_snapshot.lock().unwrap() = Some(remote_files);
+    }
+
+    fn refresh_call_count(&self) -> usize {
+        self.refresh_calls.load(Ordering::SeqCst)
     }
 
     fn seed_raw_file(&self, area: RepositoryArea, name: &str, bytes: Vec<u8>, modified_ms: i64) {
@@ -138,6 +151,13 @@ impl LocalNotebookRepository for WireSimulatedAndroidSafRepo {
 
     fn available_space_bytes(&self) -> Option<u64> {
         Some(1024 * 1024 * 1024)
+    }
+
+    fn refresh_before_open(&self) {
+        self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(remote) = self.pending_remote_snapshot.lock().unwrap().take() {
+            *self.files.lock().unwrap() = remote;
+        }
     }
 
     fn list_entries(&self, area: RepositoryArea) -> Result<Vec<RepositoryFileEntry>, StorageError> {
@@ -677,4 +697,219 @@ fn android_saf_local_session_stays_in_private_storage_and_restores_across_restar
         }
     );
     assert!(fallback.notebooks.iter().any(|d| d.id == nb_b_id));
+}
+
+#[test]
+fn saf_startup_refresh_reflects_external_desktop_updates_on_first_open() {
+    use papercraft_doc::{InkStroke, PenSettings, StrokeSample};
+
+    let guard = temp_dir("startup_refresh_first_open");
+    let internal_root = guard.0.join("android_internal");
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.example.cloud.documents/tree/shared%3APaperCraft",
+        "Shared Cloud Folder",
+    );
+
+    // 1. Initial Android session creates one notebook in the custom SAF folder and closes.
+    let mut session = open_saf_migrated_session(&internal_root, &saf_repo, "TabletUser");
+    let seed_doc = make_doc("nb-lecture-1", "Lecture Notes");
+    session
+        .import_parsed_package(WorkspacePackage {
+            exported_at_ms: 1_730_000_000_000,
+            source_name: "Seed".to_string(),
+            prefs: session.prefs.clone(),
+            notebooks: vec![seed_doc],
+            trashed_notebooks: Vec::new(),
+        })
+        .unwrap();
+    session.save_library().unwrap();
+    session.save_prefs().unwrap();
+    session.flush_for_exit();
+    drop(session);
+
+    // 2. Simulate desktop editing `Lecture Notes` (adding a stroke + updating title),
+    //    creating a brand-new notebook `Lab Report`, and changing theme in `studio_prefs.json`
+    //    inside a separate synced view of the folder while Android's SAF cache stays stale.
+    let remote_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.example.cloud.documents/tree/shared%3APaperCraft",
+        "Desktop Synced View",
+    );
+    *remote_repo.files.lock().unwrap() = saf_repo.files.lock().unwrap().clone();
+    let mut desktop_session = Session::open_library_repository(Arc::new(remote_repo.clone()));
+    let nb_idx = desktop_session
+        .notebooks
+        .iter()
+        .position(|d| d.id == "nb-lecture-1")
+        .expect("seeded notebook present on desktop");
+    {
+        let mut updated = (*desktop_session.notebooks[nb_idx]).clone();
+        updated.title = "Lecture Notes (Updated on Desktop)".to_string();
+        let sid = updated.alloc_stroke_id();
+        let pts = vec![
+            StrokeSample::from_xy_pressure(10.0, 20.0, 0.7),
+            StrokeSample::from_xy_pressure(120.0, 80.0, 0.8),
+        ];
+        updated.strokes.push(Arc::new(InkStroke::new(
+            sid,
+            PenSettings::default(),
+            pts.clone(),
+            pts,
+        )));
+        updated.updated_at_ms = now_ms().saturating_add(60_000);
+        updated.sync_active_to_pages();
+        desktop_session.notebooks[nb_idx] = Arc::new(updated);
+        if nb_idx == desktop_session.active_notebook {
+            desktop_session.doc = Arc::clone(&desktop_session.notebooks[nb_idx]);
+        }
+        desktop_session.mark_active_dirty();
+    }
+    let mut desktop_new = make_doc("nb-desktop-new", "Lab Report");
+    desktop_new.updated_at_ms = now_ms().saturating_add(65_000);
+    desktop_session
+        .import_parsed_package(WorkspacePackage {
+            exported_at_ms: 1_730_000_065_000,
+            source_name: "DesktopAdd".to_string(),
+            prefs: desktop_session.prefs.clone(),
+            notebooks: vec![desktop_new],
+            trashed_notebooks: Vec::new(),
+        })
+        .unwrap();
+    desktop_session.prefs.theme = UiTheme::Dark;
+    desktop_session.save_library().unwrap();
+    desktop_session.save_prefs().unwrap();
+    remote_repo.bump_root_timestamps(65_000);
+
+    // Hold the fresh remote snapshot behind `refresh_before_open()`, leaving Android's cache stale.
+    let remote_snapshot = remote_repo.files.lock().unwrap().clone();
+    saf_repo.stage_remote_updates_until_refresh(remote_snapshot);
+    let refreshes_before = saf_repo.refresh_call_count();
+
+    // 3. First launch on Android must refresh the SAF provider BEFORE reading and immediately
+    //    display all desktop changes without requiring a second restart.
+    let first_open = Session::open_desktop_library_with_adapters(
+        internal_root,
+        Duration::ZERO,
+        None,
+        Some(saf_repo.build_factory()),
+    );
+    assert!(
+        saf_repo.refresh_call_count() > refreshes_before,
+        "Android startup must ask the SAF provider to refresh cached folder metadata before reading"
+    );
+    assert_eq!(first_open.prefs.theme, UiTheme::Dark);
+    let loaded_nb1 = first_open
+        .notebooks
+        .iter()
+        .find(|d| d.id == "nb-lecture-1")
+        .expect("updated desktop notebook must be present on first open");
+    assert_eq!(loaded_nb1.title, "Lecture Notes (Updated on Desktop)");
+    assert_eq!(loaded_nb1.pages[0].strokes.len(), 1);
+    assert!(
+        first_open
+            .notebooks
+            .iter()
+            .any(|d| d.id == "nb-desktop-new" && d.title == "Lab Report"),
+        "newly added desktop notebook must appear on first open"
+    );
+}
+
+#[test]
+fn saf_async_provider_update_after_first_open_refreshes_live_without_restart() {
+    let guard = temp_dir("async_provider_update");
+    let internal_root = guard.0.join("android_internal");
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.example.cloud.documents/tree/shared%3APaperCraftSlow",
+        "Slow Cloud Folder",
+    );
+
+    let mut session = open_saf_migrated_session(&internal_root, &saf_repo, "SlowProviderUser");
+    session
+        .import_parsed_package(WorkspacePackage {
+            exported_at_ms: 1_730_000_000_000,
+            source_name: "Seed".to_string(),
+            prefs: session.prefs.clone(),
+            notebooks: vec![make_doc("nb-draft-1", "Draft 1")],
+            trashed_notebooks: Vec::new(),
+        })
+        .unwrap();
+    session.save_library().unwrap();
+    session.flush_for_exit();
+    drop(session);
+
+    // Simulate a provider that omits `COLUMN_LAST_MODIFIED` (`modified_ms = 0`) on initial open.
+    {
+        let mut guard = saf_repo.files.lock().unwrap();
+        for ((area, _), (_, mod_ms)) in guard.iter_mut() {
+            if *area == RepositoryArea::Root {
+                *mod_ms = 0;
+            }
+        }
+    }
+
+    let mut first_open = Session::open_desktop_library_with_adapters(
+        internal_root,
+        Duration::ZERO,
+        None,
+        Some(saf_repo.build_factory()),
+    );
+    assert_eq!(first_open.doc.title, "Draft 1");
+
+    // Provider finishes async background sync after startup (still with `modified_ms = 0`),
+    // delivering desktop edits to `Draft 1` -> `Draft 2` plus a newly added notebook.
+    let remote_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.example.cloud.documents/tree/shared%3APaperCraftSlow",
+        "Desktop Synced View",
+    );
+    *remote_repo.files.lock().unwrap() = saf_repo.files.lock().unwrap().clone();
+    let mut desktop_session = Session::open_library_repository(Arc::new(remote_repo.clone()));
+    let nb_idx = desktop_session
+        .notebooks
+        .iter()
+        .position(|d| d.id == "nb-draft-1")
+        .unwrap();
+    {
+        let mut updated = (*desktop_session.notebooks[nb_idx]).clone();
+        updated.title = "Draft 2".to_string();
+        updated.updated_at_ms = now_ms().saturating_add(10_000);
+        updated.sync_active_to_pages();
+        desktop_session.notebooks[nb_idx] = Arc::new(updated);
+        if nb_idx == desktop_session.active_notebook {
+            desktop_session.doc = Arc::clone(&desktop_session.notebooks[nb_idx]);
+        }
+        desktop_session.mark_active_dirty();
+    }
+    let mut added_doc = make_doc("nb-async-new", "Async Desktop Note");
+    added_doc.updated_at_ms = now_ms().saturating_add(20_000);
+    desktop_session
+        .import_parsed_package(WorkspacePackage {
+            exported_at_ms: 1_730_000_020_000,
+            source_name: "DesktopAsyncAdd".to_string(),
+            prefs: desktop_session.prefs.clone(),
+            notebooks: vec![added_doc],
+            trashed_notebooks: Vec::new(),
+        })
+        .unwrap();
+    desktop_session.save_library().unwrap();
+
+    {
+        let mut fresh = remote_repo.files.lock().unwrap().clone();
+        for ((area, _), (_, mod_ms)) in fresh.iter_mut() {
+            if *area == RepositoryArea::Root {
+                *mod_ms = 0;
+            }
+        }
+        *saf_repo.files.lock().unwrap() = fresh;
+    }
+
+    // External storage change notification triggers live rescan without restarting the app.
+    let report = first_open.rescan_local_library_external(false).unwrap();
+    assert_eq!(report.updated, 1);
+    assert_eq!(report.added, 1);
+    assert_eq!(first_open.doc.title, "Draft 2");
+    assert!(
+        first_open
+            .notebooks
+            .iter()
+            .any(|d| d.id == "nb-async-new" && d.title == "Async Desktop Note")
+    );
 }

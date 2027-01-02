@@ -2460,12 +2460,34 @@ impl Session {
     /// externally added, updated, or recovered `.pcraft` files without overwriting newer or dirty
     /// in-memory edits and without emitting false cloud tombstones.
     pub fn rescan_local_library(&mut self) -> Result<RescanReport, String> {
+        self.rescan_local_library_inner(false, false)
+    }
+
+    /// Rescans the active account repository in response to an external storage provider
+    /// notification or explicit reload request. When `refresh_provider` is `true`, first asks
+    /// remote/virtual providers to refresh cached metadata. Files whose provider omits
+    /// modification timestamps (`modified_ms == 0`) are re-verified by content hash.
+    pub fn rescan_local_library_external(
+        &mut self,
+        refresh_provider: bool,
+    ) -> Result<RescanReport, String> {
+        self.rescan_local_library_inner(refresh_provider, true)
+    }
+
+    fn rescan_local_library_inner(
+        &mut self,
+        refresh_provider: bool,
+        recheck_unstamped: bool,
+    ) -> Result<RescanReport, String> {
         if self.library.write_frozen || self.live_stroke.is_some() || self.live_eraser.is_some() {
             return Ok(RescanReport::default());
         }
         let Some(repo) = self.library.repo.clone() else {
             return Ok(RescanReport::default());
         };
+        if refresh_provider {
+            repo.refresh_before_open();
+        }
         let entries = match repo.list_entries(RepositoryArea::Root) {
             Ok(entries) => entries,
             Err(err) => {
@@ -2502,13 +2524,26 @@ impl Session {
                 .storage_status
                 .newer_version_notebook_files
                 .is_empty();
-        let prefs_changed = current_prefs_stamp != self.library.known_prefs_stamp;
-        if !had_corrupt && !prefs_changed && current_stamps == self.library.known_file_stamps {
+        let prefs_changed = current_prefs_stamp != self.library.known_prefs_stamp
+            || (recheck_unstamped
+                && current_prefs_stamp.is_some_and(|stamp| stamp.modified_ms == 0));
+        let has_unstamped_notebook =
+            recheck_unstamped && current_stamps.values().any(|s| s.modified_ms == 0);
+        if !had_corrupt
+            && !prefs_changed
+            && !has_unstamped_notebook
+            && current_stamps == self.library.known_file_stamps
+        {
             return Ok(RescanReport::default());
         }
 
         let mut report = RescanReport::default();
-        self.reconcile_rescan_notebooks(repo.as_ref(), &current_stamps, &mut report);
+        self.reconcile_rescan_notebooks(
+            repo.as_ref(),
+            &current_stamps,
+            recheck_unstamped,
+            &mut report,
+        );
         if prefs_changed {
             self.reconcile_rescan_prefs(repo.as_ref(), current_prefs_stamp, &mut report);
         }
@@ -2525,6 +2560,7 @@ impl Session {
         &mut self,
         repo: &dyn LocalNotebookRepository,
         current_stamps: &HashMap<String, FileDiskStamp>,
+        recheck_unstamped: bool,
         report: &mut RescanReport,
     ) {
         let mut sorted_names: Vec<String> = current_stamps.keys().cloned().collect();
@@ -2546,7 +2582,9 @@ impl Session {
                     .newer_version_notebook_files
                     .iter()
                     .any(|f| f == &name);
+            let stamp_reliable = !recheck_unstamped || stamp.modified_ms != 0;
             let unchanged_known = !was_corrupt
+                && stamp_reliable
                 && self.library.known_file_stamps.get(&name) == Some(&stamp)
                 && self.find_slot_by_filename(&name).is_some();
             if unchanged_known {
@@ -2693,12 +2731,13 @@ impl Session {
                 .get(slot_idx)
                 .copied()
                 .unwrap_or(false)
-                || self
-                    .sync
-                    .slot_dirty_hash
-                    .get(slot_idx)
-                    .copied()
-                    .unwrap_or(false)
+                || (self.is_viewing_cloud()
+                    && self
+                        .sync
+                        .slot_dirty_hash
+                        .get(slot_idx)
+                        .copied()
+                        .unwrap_or(false))
                 || self
                     .library
                     .slot_files

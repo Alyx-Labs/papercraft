@@ -19,6 +19,7 @@
     public void performDefaultSystemBack();
     public void openFolderPicker();
     public java.lang.String safVerifyTreeAccess(java.lang.String);
+    public boolean safRefreshTree(java.lang.String);
     public long safAvailableBytes(java.lang.String);
     public java.lang.String safListEntries(java.lang.String, java.lang.String);
     public java.lang.String safReadFileToStage(java.lang.String, java.lang.String, java.lang.String, java.lang.String);

@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.database.ContentObserver
+import android.database.Cursor
 import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Build
@@ -56,8 +58,12 @@ import java.io.IOException
 import java.io.OutputStream
 import java.security.KeyStore
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -151,7 +157,16 @@ class MainActivity : GameActivity() {
         private val inFlightWritePaths: MutableSet<String> = Collections.synchronizedSet(HashSet())
         private const val SAF_TEMP_SUFFIX = ".pcraft_saf_tmp"
         private const val SAF_BACKUP_SUFFIX = ".pcraft_saf_bak"
+        private const val SAF_LOCAL_EXTERNAL_AUTHORITY = "com.android.externalstorage.documents"
+        private const val SAF_LOCAL_DOWNLOADS_AUTHORITY = "com.android.providers.downloads.documents"
+        private const val SAF_STARTUP_REFRESH_TIMEOUT_MS = 2_500L
+        private const val SAF_FOLLOWUP_RECHECK_DELAY_MS = 1_800L
+        private const val SAF_RESUME_DEBOUNCE_MS = 1_500L
         private val safTreeLock = Any()
+        private val safRefreshExecutor: ScheduledExecutorService =
+            Executors.newSingleThreadScheduledExecutor()
+        private val safTimeoutExecutor: ScheduledExecutorService =
+            Executors.newSingleThreadScheduledExecutor()
         private val pendingNativeLock = Any()
         private val pendingFileResults = ArrayDeque<QueuedFileResult>()
         private val pendingStagedImports = ArrayDeque<QueuedStagedImport>()
@@ -315,6 +330,24 @@ class MainActivity : GameActivity() {
     private var pendingExternalUri: Uri? = null
 
     @Volatile
+    private var pendingExternalStorageChanged: Boolean = false
+
+    private val safObserverLock = Any()
+
+    @Volatile
+    private var observedSafTreeUri: String? = null
+
+    @Volatile
+    private var lastSafRefreshUptimeMs: Long = 0L
+
+    private var safContentObserver: ContentObserver? = null
+    private val observedSafUris = HashSet<Uri>()
+    private var lastObservedSafFingerprint: String? = null
+    private var pendingSafFollowup: ScheduledFuture<*>? = null
+    private val safObserverGeneration = AtomicLong(0L)
+    private val safObserverNotifiedGen = AtomicLong(0L)
+
+    @Volatile
     private var activeImeSessionGen: Long = 0L
 
     private var suppressTextInputCallback: Boolean = false
@@ -462,6 +495,8 @@ class MainActivity : GameActivity() {
 
     private external fun nativeOnLifecycleFlush()
 
+    private external fun nativeOnExternalStorageChanged()
+
     private external fun nativeOnFileStagedOpened(
         name: String,
         stagedPath: String,
@@ -580,6 +615,13 @@ class MainActivity : GameActivity() {
         if (fullscreenEnabled) {
             applyFullscreenState()
         }
+        val activeTree = observedSafTreeUri
+        if (rustBridgeReady && !activityDestroyed && activeTree != null) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSafRefreshUptimeMs >= SAF_RESUME_DEBOUNCE_MS) {
+                safTriggerAsyncResumeRefresh(activeTree)
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -617,6 +659,8 @@ class MainActivity : GameActivity() {
             activeInstance = null
         }
         pendingExternalUri = null
+        pendingExternalStorageChanged = false
+        safClearTreeObserver()
         unregisterStylusActionReceiver()
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
         im?.unregisterInputDeviceListener(inputListener)
@@ -749,6 +793,10 @@ class MainActivity : GameActivity() {
         pendingExternalUri = null
         if (deferredUri != null) {
             dispatchExternalUri(deferredUri)
+        }
+        if (pendingExternalStorageChanged) {
+            pendingExternalStorageChanged = false
+            safeNativeCall { nativeOnExternalStorageChanged() }
         }
         runOnUiThread {
             val ins = lastInsetsDp
@@ -916,11 +964,187 @@ class MainActivity : GameActivity() {
             get() = mime == DocumentsContract.Document.MIME_TYPE_DIR
     }
 
+    private data class SafChildrenQueryResult(
+        val children: List<SafChildDoc>,
+        val loading: Boolean,
+        val notificationUri: Uri?,
+    )
+
     private fun safTreeRootDocId(treeUri: Uri): String {
         return DocumentsContract.getTreeDocumentId(treeUri)
     }
 
-    private fun safQueryChildren(resolver: ContentResolver, treeUri: Uri, parentDocId: String): List<SafChildDoc> {
+    private fun notifyExternalStorageChanged() {
+        if (activityDestroyed) return
+        if (rustBridgeReady) {
+            safeNativeCall { nativeOnExternalStorageChanged() }
+        } else {
+            pendingExternalStorageChanged = true
+        }
+    }
+
+    private fun safIsLikelyRemoteProvider(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        rootUri: Uri,
+    ): Boolean {
+        val authority = treeUri.authority?.lowercase() ?: ""
+        if (authority.isNotEmpty() &&
+            authority != SAF_LOCAL_EXTERNAL_AUTHORITY &&
+            authority != SAF_LOCAL_DOWNLOADS_AUTHORITY
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                resolver.query(
+                    rootUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                        if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) {
+                            val flags = cursor.getInt(flagsIdx)
+                            if ((flags and DocumentsContract.Document.FLAG_SUPPORTS_REFRESH) != 0) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return false
+    }
+
+    private fun safEnsureTreeObserved(treeUri: Uri, extraNotifyUris: List<Uri> = emptyList()) {
+        if (activityDestroyed) return
+        val resolver = applicationContext.contentResolver
+        val treeStr = treeUri.toString()
+        val rootDocId = try {
+            safTreeRootDocId(treeUri)
+        } catch (_: Throwable) {
+            return
+        }
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+        val desired = ArrayList<Uri>(2 + extraNotifyUris.size)
+        desired.add(childrenUri)
+        desired.add(rootUri)
+        for (extra in extraNotifyUris) {
+            if (!desired.contains(extra)) {
+                desired.add(extra)
+            }
+        }
+
+        synchronized(safObserverLock) {
+            if (activityDestroyed) return
+            val treeChanged = observedSafTreeUri != treeStr
+            if (treeChanged) {
+                pendingSafFollowup?.cancel(false)
+                pendingSafFollowup = null
+                safContentObserver?.let { prev ->
+                    try {
+                        resolver.unregisterContentObserver(prev)
+                    } catch (_: Throwable) {
+                    }
+                }
+                safContentObserver = null
+                observedSafUris.clear()
+                observedSafTreeUri = treeStr
+                lastObservedSafFingerprint = null
+                safObserverGeneration.incrementAndGet()
+            }
+            val currentGen = safObserverGeneration.get()
+            val observer = safContentObserver ?: object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean) {
+                    if (activityDestroyed) return
+                    safObserverNotifiedGen.set(currentGen)
+                    notifyExternalStorageChanged()
+                }
+            }.also { safContentObserver = it }
+            for (target in desired) {
+                if (observedSafUris.contains(target)) continue
+                try {
+                    resolver.registerContentObserver(target, true, observer)
+                    observedSafUris.add(target)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun safClearTreeObserver() {
+        val resolver = try {
+            applicationContext.contentResolver
+        } catch (_: Throwable) {
+            null
+        }
+        synchronized(safObserverLock) {
+            pendingSafFollowup?.cancel(false)
+            pendingSafFollowup = null
+            safContentObserver?.let { obs ->
+                try {
+                    resolver?.unregisterContentObserver(obs)
+                } catch (_: Throwable) {
+                }
+            }
+            safContentObserver = null
+            observedSafUris.clear()
+            observedSafTreeUri = null
+            lastObservedSafFingerprint = null
+            safObserverGeneration.incrementAndGet()
+        }
+    }
+
+    private fun safComputeFingerprint(children: List<SafChildDoc>): String {
+        val relevant = children
+            .filter { child ->
+                !child.isDir &&
+                    !child.name.contains(SAF_TEMP_SUFFIX) &&
+                    !child.name.contains(SAF_BACKUP_SUFFIX)
+            }
+            .sortedBy { it.name }
+        val sb = StringBuilder(relevant.size * 48)
+        for (child in relevant) {
+            sb.append(child.name)
+                .append('|')
+                .append(child.size)
+                .append('|')
+                .append(child.lastModified)
+                .append('\n')
+        }
+        return sb.toString()
+    }
+
+    private fun safReadChildrenFromCursor(treeUri: Uri, cursor: Cursor): List<SafChildDoc> {
+        val out = ArrayList<SafChildDoc>()
+        val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+        val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+        val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        while (cursor.moveToNext()) {
+            val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
+            val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+            if (docId.isNullOrBlank() || name.isNullOrBlank()) continue
+            val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
+            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+            val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            out.add(SafChildDoc(docId, uri, name, mime, size, mod))
+        }
+        return out
+    }
+
+    private fun safQueryChildrenWithMeta(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        parentDocId: String,
+    ): SafChildrenQueryResult {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -929,25 +1153,267 @@ class MainActivity : GameActivity() {
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
-        val out = ArrayList<SafChildDoc>()
         resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-            val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-            while (cursor.moveToNext()) {
-                val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
-                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                if (docId.isNullOrBlank() || name.isNullOrBlank()) continue
-                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
-                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
-                val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
-                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                out.add(SafChildDoc(docId, uri, name, mime, size, mod))
+            val loading = try {
+                cursor.extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
+            } catch (_: Throwable) {
+                false
+            }
+            val notifyUri = try {
+                cursor.notificationUri
+            } catch (_: Throwable) {
+                null
+            }
+            return SafChildrenQueryResult(
+                children = safReadChildrenFromCursor(treeUri, cursor),
+                loading = loading,
+                notificationUri = notifyUri,
+            )
+        }
+        return SafChildrenQueryResult(emptyList(), loading = false, notificationUri = null)
+    }
+
+    private fun safAwaitLoadingCursor(
+        resolver: ContentResolver,
+        childrenUri: Uri,
+        cursor: Cursor,
+        deadlineMs: Long,
+    ): Boolean {
+        val remainingMs = deadlineMs - SystemClock.uptimeMillis()
+        if (remainingMs <= 0L) return false
+        val latch = CountDownLatch(1)
+        val waitObserver = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) {
+                latch.countDown()
             }
         }
-        return out
+        val registeredUris = ArrayList<Uri>(2)
+        var registeredOnCursor = false
+        try {
+            try {
+                cursor.registerContentObserver(waitObserver)
+                registeredOnCursor = true
+            } catch (_: Throwable) {
+            }
+            val notifyUri = try {
+                cursor.notificationUri
+            } catch (_: Throwable) {
+                null
+            }
+            val candidates = if (notifyUri != null && notifyUri != childrenUri) {
+                listOf(childrenUri, notifyUri)
+            } else {
+                listOf(childrenUri)
+            }
+            for (u in candidates) {
+                try {
+                    resolver.registerContentObserver(u, true, waitObserver)
+                    registeredUris.add(u)
+                } catch (_: Throwable) {
+                }
+            }
+            return try {
+                latch.await(
+                    remainingMs.coerceAtMost(SAF_STARTUP_REFRESH_TIMEOUT_MS),
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        } finally {
+            if (registeredOnCursor) {
+                try {
+                    cursor.unregisterContentObserver(waitObserver)
+                } catch (_: Throwable) {
+                }
+            }
+            if (registeredUris.isNotEmpty()) {
+                try {
+                    resolver.unregisterContentObserver(waitObserver)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun safRefreshProviderWithBudget(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        rootDocId: String,
+        deadlineMs: Long,
+    ): Pair<Boolean, SafChildrenQueryResult> {
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+        var refreshSupported = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val remainingMs = deadlineMs - SystemClock.uptimeMillis()
+            if (remainingMs > 0L) {
+                val cancelSignal = CancellationSignal()
+                val timeoutTask = try {
+                    safTimeoutExecutor.schedule(
+                        { cancelSignal.cancel() },
+                        remainingMs.coerceAtMost(SAF_STARTUP_REFRESH_TIMEOUT_MS),
+                        TimeUnit.MILLISECONDS,
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+                try {
+                    refreshSupported = resolver.refresh(rootUri, null, cancelSignal)
+                } catch (_: Throwable) {
+                } finally {
+                    timeoutTask?.cancel(false)
+                }
+            }
+        }
+
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        var latest = SafChildrenQueryResult(emptyList(), loading = false, notificationUri = null)
+        for (attempt in 0 until 3) {
+            var shouldRetry = false
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val loading = try {
+                    cursor.extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
+                } catch (_: Throwable) {
+                    false
+                }
+                val notifyUri = try {
+                    cursor.notificationUri
+                } catch (_: Throwable) {
+                    null
+                }
+                if (notifyUri != null) {
+                    safEnsureTreeObserved(treeUri, listOf(notifyUri))
+                }
+                val children = safReadChildrenFromCursor(treeUri, cursor)
+                latest = SafChildrenQueryResult(children, loading, notifyUri)
+                if (loading && attempt < 2 && SystemClock.uptimeMillis() < deadlineMs) {
+                    shouldRetry = safAwaitLoadingCursor(resolver, childrenUri, cursor, deadlineMs)
+                }
+            }
+            if (!shouldRetry) break
+        }
+        return Pair(refreshSupported, latest)
+    }
+
+    private fun safScheduleFollowupRecheck(
+        treeUri: Uri,
+        rootDocId: String,
+        expectedGen: Long,
+        baselineFingerprint: String,
+    ) {
+        synchronized(safObserverLock) {
+            if (activityDestroyed || safObserverGeneration.get() != expectedGen) return
+            pendingSafFollowup?.cancel(false)
+            pendingSafFollowup = try {
+                safRefreshExecutor.schedule(
+                    {
+                        if (activityDestroyed) return@schedule
+                        if (safObserverGeneration.get() != expectedGen) return@schedule
+                        if (safObserverNotifiedGen.get() == expectedGen) return@schedule
+                        try {
+                            val resolver = applicationContext.contentResolver
+                            val fresh = safQueryChildrenWithMeta(resolver, treeUri, rootDocId)
+                            fresh.notificationUri?.let {
+                                safEnsureTreeObserved(treeUri, listOf(it))
+                            }
+                            val nextFp = safComputeFingerprint(fresh.children)
+                            if (nextFp != baselineFingerprint) {
+                                synchronized(safObserverLock) {
+                                    if (safObserverGeneration.get() == expectedGen) {
+                                        lastObservedSafFingerprint = nextFp
+                                    }
+                                }
+                                notifyExternalStorageChanged()
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    },
+                    SAF_FOLLOWUP_RECHECK_DELAY_MS,
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    private fun safTriggerAsyncResumeRefresh(treeUriStr: String) {
+        lastSafRefreshUptimeMs = SystemClock.uptimeMillis()
+        try {
+            safRefreshExecutor.execute {
+                if (activityDestroyed) return@execute
+                try {
+                    val treeUri = Uri.parse(treeUriStr)
+                    val resolver = applicationContext.contentResolver
+                    if (!safHasPersistedRwPermission(resolver, treeUri)) return@execute
+                    val rootDocId = safTreeRootDocId(treeUri)
+                    val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+                    safEnsureTreeObserved(treeUri)
+                    if (safIsLikelyRemoteProvider(resolver, treeUri, rootUri)) {
+                        val deadlineMs = SystemClock.uptimeMillis() + SAF_STARTUP_REFRESH_TIMEOUT_MS
+                        val (_, latest) = safRefreshProviderWithBudget(
+                            resolver,
+                            treeUri,
+                            rootDocId,
+                            deadlineMs,
+                        )
+                        synchronized(safObserverLock) {
+                            lastObservedSafFingerprint = safComputeFingerprint(latest.children)
+                        }
+                    }
+                    notifyExternalStorageChanged()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun safRefreshTree(treeUriStr: String): Boolean {
+        return try {
+            val treeUri = Uri.parse(treeUriStr)
+            val resolver = applicationContext.contentResolver
+            if (!safHasPersistedRwPermission(resolver, treeUri)) {
+                return false
+            }
+            val rootDocId = safTreeRootDocId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            safEnsureTreeObserved(treeUri)
+            lastSafRefreshUptimeMs = SystemClock.uptimeMillis()
+            if (!safIsLikelyRemoteProvider(resolver, treeUri, rootUri)) {
+                return false
+            }
+            val deadlineMs = SystemClock.uptimeMillis() + SAF_STARTUP_REFRESH_TIMEOUT_MS
+            val (refreshSupported, latest) = safRefreshProviderWithBudget(
+                resolver,
+                treeUri,
+                rootDocId,
+                deadlineMs,
+            )
+            val fp = safComputeFingerprint(latest.children)
+            val gen = synchronized(safObserverLock) {
+                lastObservedSafFingerprint = fp
+                safObserverGeneration.get()
+            }
+            if (latest.loading || !refreshSupported) {
+                safScheduleFollowupRecheck(treeUri, rootDocId, gen, fp)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun safQueryChildren(resolver: ContentResolver, treeUri: Uri, parentDocId: String): List<SafChildDoc> {
+        return safQueryChildrenWithMeta(resolver, treeUri, parentDocId).children
     }
 
     private fun safResolveSubdirDocId(
@@ -1083,6 +1549,7 @@ class MainActivity : GameActivity() {
         return try {
             val treeUri = Uri.parse(treeUriStr)
             val resolver = applicationContext.contentResolver
+            safEnsureTreeObserved(treeUri)
             val children = synchronized(safTreeLock) {
                 val parentDocId = safResolveSubdirDocId(resolver, treeUri, subdir, createIfMissing = false)
                     ?: return ""

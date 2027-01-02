@@ -132,6 +132,11 @@ pub trait LocalNotebookRepository: Send + Sync {
     ) -> Result<(), StorageError>;
     fn exists(&self, area: RepositoryArea, name: &str) -> bool;
 
+    /// Gives virtual or cloud-backed document providers (such as Android SAF document trees)
+    /// an opportunity to synchronize cached folder metadata before initial startup reads or
+    /// explicit reloads. Local OS filesystems inherit this no-op.
+    fn refresh_before_open(&self) {}
+
     fn sweep_stale_temp_files(&self, _area: RepositoryArea) {}
 
     fn key_context(&self) -> Option<&crate::crypto::AccountKeyContext> {
