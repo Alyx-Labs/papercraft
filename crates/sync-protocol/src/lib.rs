@@ -77,7 +77,9 @@ pub use compatibility::ServerCompatibilityStatus;
 /// v20 adds optional per-device logical session state sync (last opened notebook ID and view
 /// position) via additive `session_state` push/pull payloads and E2EE ciphertext envelopes,
 /// which older v19 servers would silently ignore on push.
-pub const PROTOCOL_VERSION: u32 = 20;
+/// v21 adds `UserStudioConfig::pressure_sensitivity_enabled` so older v20 servers cannot silently
+/// drop the pressure sensitivity preference when re-serializing `studio_prefs`.
+pub const PROTOCOL_VERSION: u32 = 21;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -1917,6 +1919,18 @@ mod tests {
         let sys_default_hash = canonical_prefs_hash(&sys_default_prefs);
         assert_ne!(base_prefs_hash, sys_default_hash);
         assert_ne!(mono_default_hash, sys_default_hash);
+    }
+
+    #[test]
+    fn canonical_prefs_hash_tracks_pressure_sensitivity() {
+        let base_prefs = UserStudioConfig::default();
+        assert!(base_prefs.pressure_sensitivity_enabled);
+        let base_hash = canonical_prefs_hash(&base_prefs);
+
+        let mut uniform_prefs = base_prefs;
+        uniform_prefs.pressure_sensitivity_enabled = false;
+        let uniform_hash = canonical_prefs_hash(&uniform_prefs);
+        assert_ne!(base_hash, uniform_hash);
     }
 
     #[test]

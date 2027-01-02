@@ -6336,6 +6336,7 @@ pub(crate) fn merge_studio_prefs(
         target.draw_and_hold_enabled = incoming.draw_and_hold_enabled;
         target.draw_and_hold_delay_ms = incoming.draw_and_hold_delay_ms;
         target.scribble_to_erase_enabled = incoming.scribble_to_erase_enabled;
+        target.pressure_sensitivity_enabled = incoming.pressure_sensitivity_enabled;
         target.pen_pointer_style = incoming.pen_pointer_style;
         target.pen_pointer_scale = incoming.pen_pointer_scale;
         target.hide_pointer_while_writing = incoming.hide_pointer_while_writing;

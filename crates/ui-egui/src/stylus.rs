@@ -610,6 +610,40 @@ impl Stylus {
             || self.direct_pen_contact_active
     }
 
+    /// Returns `(pressure, is_active)` for live UI pressure telemetry.
+    ///
+    /// Returns `(0.0, false)` whenever no stylus contact pressure is active (idle, mouse input,
+    /// hover-only proximity, or after pen lift) so indicators show a calm idle state rather than
+    /// the stroke-fallback pressure `1.0`.
+    #[must_use]
+    pub fn live_pressure_telemetry(&self) -> (f32, bool) {
+        if self.lifted || !self.telemetry.hardware_active || self.is_pen_hovering_without_contact()
+        {
+            return (0.0, false);
+        }
+        let contact_active = if self.platform_pen_contact_available {
+            self.is_pen_in_contact()
+                || self.platform_had_contact_in_frame
+                || self.touch_force.is_some()
+        } else {
+            true
+        };
+        if !contact_active {
+            return (0.0, false);
+        }
+        let raw = self.telemetry.pressure;
+        let clean = if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if clean > 0.0 {
+            (clean, true)
+        } else {
+            (0.0, false)
+        }
+    }
+
     #[must_use]
     pub fn is_pen_hovering_without_contact(&self) -> bool {
         (self.platform_pen_contact_available || self.platform_pen_identity_available)
@@ -6806,5 +6840,77 @@ mod tests {
             stylus.set_pointer_device_kind(allowed);
             assert!(!stylus.is_touch_pointer_blocked_for_drawing());
         }
+    }
+
+    #[test]
+    fn live_pressure_telemetry_tracks_active_contact_and_idle_cleanly() {
+        let mut stylus = Stylus::default();
+        // Idle state must report 0% inactive rather than fallback stroke pressure 1.0.
+        assert_eq!(stylus.live_pressure_telemetry(), (0.0, false));
+
+        // Hardware feed sample without platform contact hook reports active pressure.
+        stylus.feed.push(Some(PenSample {
+            pressure: 0.62,
+            ..Default::default()
+        }));
+        stylus.update_for_frame(1, &[], 1000.0);
+        let (p, active) = stylus.live_pressure_telemetry();
+        assert!(active);
+        assert!((p - 0.62).abs() < 1e-5);
+
+        // When platform contact hook is available, hover without contact must stay calm idle.
+        stylus.pen_in_proximity = true;
+        stylus.set_platform_contact_state_with_frame(false, Some(7), true, false);
+        assert_eq!(stylus.live_pressure_telemetry(), (0.0, false));
+
+        // Active contact reports live pressure; lifting drops immediately back to idle.
+        stylus.feed.push(Some(PenSample {
+            pressure: 0.74,
+            ..Default::default()
+        }));
+        stylus.set_platform_contact_state_with_frame(true, None, true, true);
+        stylus.update_for_frame(2, &[], 1016.0);
+        let (p_contact, active_contact) = stylus.live_pressure_telemetry();
+        assert!(active_contact);
+        assert!((p_contact - 0.74).abs() < 1e-5);
+
+        stylus.set_platform_contact_state_with_frame(false, None, true, false);
+        assert_eq!(stylus.live_pressure_telemetry(), (0.0, false));
+
+        // Touch pen lift clears telemetry on the exact lift frame.
+        let mut touch_stylus = Stylus::default();
+        touch_stylus.update_for_frame(
+            1,
+            &[egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(9),
+                phase: egui::TouchPhase::Start,
+                pos: egui::pos2(100.0, 100.0),
+                force: Some(0.55),
+            }],
+            2000.0,
+        );
+        let (p_touch, active_touch) = touch_stylus.live_pressure_telemetry();
+        assert!(active_touch);
+        assert!((p_touch - 0.55).abs() < 1e-5);
+
+        touch_stylus.update_for_frame(
+            2,
+            &[egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(9),
+                phase: egui::TouchPhase::End,
+                pos: egui::pos2(100.0, 100.0),
+                force: Some(0.0),
+            }],
+            2016.0,
+        );
+        assert_eq!(touch_stylus.live_pressure_telemetry(), (0.0, false));
+
+        // Hostile NaN telemetry is sanitized safely to idle 0%.
+        touch_stylus.telemetry.hardware_active = true;
+        touch_stylus.telemetry.pressure = f32::NAN;
+        touch_stylus.lifted = false;
+        assert_eq!(touch_stylus.live_pressure_telemetry(), (0.0, false));
     }
 }

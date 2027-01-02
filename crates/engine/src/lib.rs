@@ -483,7 +483,12 @@ impl Session {
         if self.is_read_only() {
             return;
         }
-        let pen = self.active_pen().sanitized();
+        let mut pen = self.active_pen().sanitized();
+        if !self.prefs.pressure_sensitivity_enabled {
+            pen.pressure_enabled = false;
+            pen.start_taper_px = 0.0;
+            pen.end_taper_px = 0.0;
+        }
         let straight_line = self.is_straight_line_active(pen.kind);
         let s = sample.sanitized();
         let mut stab = StrokeStabilizer::new(&pen.smoothing, self.zoom);
@@ -5160,6 +5165,139 @@ mod tests {
         assert_eq!(redone["redone"], true);
         assert_eq!(s.doc.strokes.len(), 1);
         assert!(s.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn pen_set_pressure_sensitivity_command_and_uniform_stroke_widths() {
+        let mut s = Session::default();
+        let initial_modified = s.doc.updated_at_ms;
+        assert!(s.prefs.pressure_sensitivity_enabled);
+
+        assert!(
+            s.execute("pen.setPressureSensitivity", &serde_json::json!({}))
+                .is_err()
+        );
+        let res_off = s
+            .execute(
+                "pen.setPressureSensitivity",
+                &serde_json::json!({ "enabled": false, "persist": false }),
+            )
+            .unwrap();
+        assert_eq!(res_off["enabled"], false);
+        assert!(!s.prefs.pressure_sensitivity_enabled);
+        assert!(!s.sync.prefs_dirty_pending);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+
+        // Draw varying-pressure strokes across all writing pens while pressure sensitivity is off.
+        let pressures = [0.10_f32, 0.35, 0.95, 0.25, 0.85, 0.15];
+        for kind in [
+            PenKind::BallPen,
+            PenKind::FountainPen,
+            PenKind::BrushPen,
+            PenKind::Pencil,
+        ] {
+            let preset_before = s.pen(kind).clone();
+            assert!(preset_before.pressure_enabled);
+            s.active_tool = ToolKind::Pen(kind);
+            s.last_pen_kind = kind;
+
+            let samples: Vec<StrokeSample> = pressures
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| StrokeSample {
+                    x: 80.0 + (i as f64) * 28.0,
+                    y: 160.0 + (kind.index() as f64) * 40.0,
+                    pressure: p,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    rotation: 0.0,
+                    time_ms: 1000.0 + (i as f64) * 16.0,
+                })
+                .collect();
+            s.begin_live_stroke(samples[0]);
+            for &sample in &samples[1..] {
+                s.update_live_stroke(sample);
+            }
+            let id = s.finish_live_stroke().expect("uniform stroke committed");
+            let stroke = s
+                .doc
+                .strokes
+                .iter()
+                .find(|st| st.id == id)
+                .expect("committed stroke present");
+            assert!(
+                !stroke.pen.pressure_enabled,
+                "{kind:?} stroke must disable pressure dynamics when global toggle is off"
+            );
+            assert_eq!(
+                s.pen(kind),
+                &preset_before,
+                "{kind:?} underlying pen preset must remain unmodified"
+            );
+
+            let spine = papercraft_paint::evaluate_spine(&stroke.pen, &stroke.smoothed_points);
+            assert!(!spine.is_empty());
+            let expected_radius = (preset_before.size * 0.5).max(0.2);
+            for node in &spine {
+                assert!(
+                    (node.radius - expected_radius).abs() < 1e-4,
+                    "{kind:?} expected uniform radius {expected_radius}, got {}",
+                    node.radius
+                );
+            }
+        }
+
+        // Re-enable pressure sensitivity via reset and confirm BallPen & FountainPen vary width again.
+        let res_reset = s
+            .execute(
+                "pen.setPressureSensitivity",
+                &serde_json::json!({ "reset": true }),
+            )
+            .unwrap();
+        assert_eq!(res_reset["enabled"], true);
+        assert!(s.prefs.pressure_sensitivity_enabled);
+
+        for kind in [PenKind::BallPen, PenKind::FountainPen] {
+            s.active_tool = ToolKind::Pen(kind);
+            s.last_pen_kind = kind;
+            let samples: Vec<StrokeSample> = pressures
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| StrokeSample {
+                    x: 80.0 + (i as f64) * 28.0,
+                    y: 420.0 + (kind.index() as f64) * 40.0,
+                    pressure: p,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    rotation: 0.0,
+                    time_ms: 2000.0 + (i as f64) * 16.0,
+                })
+                .collect();
+            s.begin_live_stroke(samples[0]);
+            for &sample in &samples[1..] {
+                s.update_live_stroke(sample);
+            }
+            let id = s
+                .finish_live_stroke()
+                .expect("pressure-sensitive stroke committed");
+            let stroke = s
+                .doc
+                .strokes
+                .iter()
+                .find(|st| st.id == id)
+                .expect("committed stroke present");
+            assert!(stroke.pen.pressure_enabled);
+            let spine = papercraft_paint::evaluate_spine(&stroke.pen, &stroke.smoothed_points);
+            let min_r = spine.iter().map(|n| n.radius).fold(f32::INFINITY, f32::min);
+            let max_r = spine
+                .iter()
+                .map(|n| n.radius)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_r - min_r > 0.20,
+                "{kind:?} should vary stroke radius with pressure when enabled (min={min_r}, max={max_r})"
+            );
+        }
     }
 
     #[test]

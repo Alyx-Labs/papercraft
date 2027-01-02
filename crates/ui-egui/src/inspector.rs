@@ -182,6 +182,147 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
     });
 }
 
+fn draw_minimal_pressure_telemetry(
+    ui: &mut egui::Ui,
+    reading: (f32, bool),
+    sensitivity_enabled: bool,
+    t: &Tokens,
+) {
+    let (raw_pressure, is_active) = reading;
+    let target_level = if is_active && raw_pressure.is_finite() {
+        raw_pressure.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pct = (target_level * 100.0).round().clamp(0.0, 100.0) as u8;
+    let bar_id = ui.make_persistent_id("settings_pressure_telemetry_bar");
+    let anim_time = if is_active { 0.03 } else { 0.12 };
+    let display_level = ui
+        .ctx()
+        .animate_value_with_time(bar_id, target_level, anim_time)
+        .clamp(0.0, 1.0);
+
+    let track_bg = if sensitivity_enabled {
+        t.panel_bg
+    } else {
+        t.panel_bg.gamma_multiply(0.75)
+    };
+    let track_border = if sensitivity_enabled {
+        t.hairline()
+    } else {
+        t.hairline().gamma_multiply(0.7)
+    };
+    let fill_color = if !sensitivity_enabled {
+        t.text_muted.gamma_multiply(0.40)
+    } else if is_active {
+        t.accent
+    } else {
+        t.accent.gamma_multiply(0.45)
+    };
+    let readout_color = if !sensitivity_enabled {
+        t.text_muted.gamma_multiply(0.60)
+    } else if is_active {
+        t.text
+    } else {
+        t.text_muted.gamma_multiply(0.75)
+    };
+    let tooltip = if sensitivity_enabled {
+        "Live stylus pressure"
+    } else {
+        "Live stylus pressure (sensitivity off)"
+    };
+
+    let row_w = ui.available_width().max(64.0);
+    let readout_w = 34.0;
+    let gap = 8.0;
+    let bar_w = (row_w - readout_w - gap).max(24.0);
+    let row_h = 16.0;
+
+    ui.horizontal(|ui| {
+        ui.set_width(row_w);
+        ui.spacing_mut().item_spacing.x = gap;
+
+        let (bar_slot, bar_resp) = ui.allocate_exact_size(Vec2::new(bar_w, row_h), Sense::hover());
+        let track_h = 5.0;
+        let track_rect = Rect::from_min_max(
+            pos2(bar_slot.left(), bar_slot.center().y - track_h * 0.5),
+            pos2(bar_slot.right(), bar_slot.center().y + track_h * 0.5),
+        );
+        let corner = CornerRadius::same(3);
+        let painter = ui.painter();
+        painter.rect_filled(track_rect, corner, track_bg);
+        painter.rect_stroke(
+            track_rect,
+            corner,
+            Stroke::new(1.0, track_border),
+            StrokeKind::Inside,
+        );
+        if display_level > 0.005 {
+            let fill_w = (track_rect.width() * display_level).clamp(track_h, track_rect.width());
+            let fill_rect = Rect::from_min_max(
+                track_rect.min,
+                pos2(track_rect.left() + fill_w, track_rect.max.y),
+            );
+            painter.rect_filled(fill_rect, corner, fill_color);
+        }
+        let _ = bar_resp.on_hover_text(tooltip);
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(readout_w, row_h),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let lbl = ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{pct}%"))
+                            .size(11.0)
+                            .monospace()
+                            .color(readout_color),
+                    )
+                    .selectable(false),
+                );
+                let _ = lbl.on_hover_text(tooltip);
+            },
+        );
+    });
+}
+
+fn draw_pressure_sensitivity_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            Icon::Pressure,
+            "Pressure",
+            "Vary stroke width with stylus pressure, or turn off for uniform lines.",
+            t,
+        );
+
+        let mut pressure_enabled = app.session.prefs.pressure_sensitivity_enabled;
+        let switch_resp = toggle_switch_row(
+            ui,
+            "settings_pressure_sensitivity_switch",
+            "Pressure sensitivity",
+            "Adjust stroke thickness and shading based on stylus pressure. Turn off for consistent stroke width regardless of pressure.",
+            &mut pressure_enabled,
+            t,
+        );
+        if switch_resp.changed() {
+            let _ = app.session.execute(
+                "pen.setPressureSensitivity",
+                &json!({ "enabled": pressure_enabled }),
+            );
+        }
+
+        ui.add_space(6.0);
+        draw_minimal_pressure_telemetry(
+            ui,
+            app.stylus.live_pressure_telemetry(),
+            pressure_enabled,
+            t,
+        );
+    });
+}
+
 const POINTER_TILE_CORNER_RADIUS: u8 = 10;
 const POINTER_TILE_BORDER_WIDTH: f32 = 1.0;
 const POINTER_TILE_STROKE_PAD: i8 = 1;
@@ -2556,6 +2697,8 @@ pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                     } else {
                         draw_stylus_disconnected_card(ui, t);
                     }
+                    ui.add_space(8.0);
+                    draw_pressure_sensitivity_card(app, ui, t);
                 }
                 SettingsTab::Appearance => {
                     draw_appearance_tab_contents(app, ui, t);
@@ -4351,6 +4494,110 @@ mod tests {
         let _ =
             auto_contrast_ui_tests::click_at(&ctx, &mut app, switch_rect_off.center(), &mut time_s);
         assert!(app.session.prefs.scribble_to_erase_enabled);
+    }
+
+    #[test]
+    fn pressure_sensitivity_card_renders_at_bottom_toggles_and_shows_live_telemetry() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Pen;
+        assert!(app.session.prefs.pressure_sensitivity_enabled);
+        assert!(
+            app.session
+                .pen(papercraft_doc::PenKind::BallPen)
+                .pressure_enabled
+        );
+
+        let tall_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 1600.0),
+            )),
+            ..Default::default()
+        };
+        let click_tall =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: egui::Pos2, time_s: &mut f64| {
+                let mut down = tall_input();
+                down.events.push(egui::Event::PointerMoved(pos));
+                down.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+                let mut up = tall_input();
+                up.events.push(egui::Event::PointerMoved(pos));
+                up.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s);
+                auto_contrast_ui_tests::run_editor_frame(ctx, app, tall_input(), time_s)
+            };
+
+        let mut time_s = 1.0_f64;
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+
+        let stylus_card_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Stylus detection")
+                .expect("Stylus detection card should render above Pressure card");
+        let switch_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Pressure sensitivity")
+                .expect("Pressure sensitivity switch should render at bottom of Pen tab");
+        assert!(
+            switch_rect.top() > stylus_card_rect.bottom(),
+            "Pressure sensitivity card must render at the bottom below stylus settings"
+        );
+        // Idle state displays 0%.
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "0%").is_some(),
+            "Idle pressure telemetry should render 0%"
+        );
+
+        // Live stylus pressure updates the numeric readout.
+        app.stylus.feed.push(Some(crate::stylus::PenSample {
+            pressure: 0.68,
+            ..Default::default()
+        }));
+        let shapes_active =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_active, "68%").is_some(),
+            "Live stylus pressure should render updated percentage readout"
+        );
+
+        // Clicking toggle disables pressure sensitivity without mutating underlying pen presets.
+        let switch_rect_active = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes_active,
+            "Pressure sensitivity",
+        )
+        .expect("Pressure sensitivity switch should stay visible with connected stylus");
+        let shapes_off = click_tall(&ctx, &mut app, switch_rect_active.center(), &mut time_s);
+        assert!(!app.session.prefs.pressure_sensitivity_enabled);
+        assert!(
+            app.session
+                .pen(papercraft_doc::PenKind::BallPen)
+                .pressure_enabled
+        );
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_off, "0%").is_some(),
+            "Muted idle readout should render cleanly when pressure sensitivity is off"
+        );
+
+        // Clicking again re-enables pressure sensitivity.
+        let switch_rect_off =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_off, "Pressure sensitivity")
+                .expect("Pressure sensitivity switch should stay visible when off");
+        let _ = click_tall(&ctx, &mut app, switch_rect_off.center(), &mut time_s);
+        assert!(app.session.prefs.pressure_sensitivity_enabled);
     }
 
     #[test]

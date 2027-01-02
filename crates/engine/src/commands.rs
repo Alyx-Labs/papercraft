@@ -632,6 +632,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Enable or disable erasing existing ink by scribbling over it with a pen tool",
     },
     CommandSpec {
+        id: "pen.setPressureSensitivity",
+        label: "Set Pressure Sensitivity",
+        description: "Enable or disable stylus pressure sensitivity so writing pens use uniform stroke width when off",
+    },
+    CommandSpec {
         id: "pen.setPointerStyle",
         label: "Set Pen Pointer Style",
         description: "Choose the canvas pointer style, size scale, and hide-while-writing behavior for writing pens",
@@ -1836,6 +1841,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "stylus.setInputMode" => cmd_stylus_set_input_mode(session, id, params),
         "pen.setDrawAndHold" => cmd_pen_set_draw_and_hold(session, id, params),
         "pen.setScribbleToErase" => cmd_pen_set_scribble_to_erase(session, id, params),
+        "pen.setPressureSensitivity" => cmd_pen_set_pressure_sensitivity(session, id, params),
         "pen.setPointerStyle" => cmd_pen_set_pointer_style(session, id, params),
         "canvas.setSnapSettings" => cmd_canvas_set_snap_settings(session, id, params),
         "canvas.setPageMode" => cmd_canvas_set_page_mode(session, id, params),
@@ -1873,6 +1879,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             | "theme.deleteInfinitePreset" => session.is_sync_theme_enabled(),
             "pen.setDrawAndHold"
             | "pen.setScribbleToErase"
+            | "pen.setPressureSensitivity"
             | "pen.setPointerStyle"
             | "palette.setWildcard"
             | "palette.setColor"
@@ -1905,6 +1912,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "stylus.setInputMode"
                 || id == "pen.setDrawAndHold"
                 || id == "pen.setScribbleToErase"
+                || id == "pen.setPressureSensitivity"
                 || id == "pen.setPointerStyle"
                 || id == "canvas.setSnapSettings"
                 || id == "canvas.setPageMode"
@@ -1933,6 +1941,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "stylus.setInputMode"
                     | "pen.setDrawAndHold"
                     | "pen.setScribbleToErase"
+                    | "pen.setPressureSensitivity"
                     | "pen.setPointerStyle"
                     | "canvas.setSnapSettings"
                     | "canvas.setPageMode"
@@ -9265,6 +9274,44 @@ fn cmd_pen_set_scribble_to_erase(
     session.bump_revision();
     Ok(json!({
         "enabled": session.prefs.scribble_to_erase_enabled,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetPressureSensitivityParams {
+    enabled: Option<bool>,
+    #[serde(default)]
+    reset: bool,
+    persist: Option<bool>,
+}
+
+fn cmd_pen_set_pressure_sensitivity(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetPressureSensitivityParams = parse_params(id, params)?;
+    if !p.reset && p.enabled.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `enabled` or `reset: true`",
+        ));
+    }
+    if p.reset {
+        session.prefs.pressure_sensitivity_enabled = true;
+    }
+    if let Some(enabled) = p.enabled {
+        session.prefs.pressure_sensitivity_enabled = enabled;
+    }
+    if !session.prefs.pressure_sensitivity_enabled {
+        session.set_live_stroke_constant_width();
+    }
+    if p.persist.unwrap_or(true) {
+        session.persist_prefs_best_effort();
+    }
+    session.bump_revision();
+    Ok(json!({
+        "enabled": session.prefs.pressure_sensitivity_enabled,
     }))
 }
 

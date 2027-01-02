@@ -12629,6 +12629,10 @@ fn default_scribble_to_erase_enabled() -> bool {
     true
 }
 
+fn default_pressure_sensitivity_enabled() -> bool {
+    true
+}
+
 fn default_pen_pointer_scale() -> f32 {
     UserStudioConfig::DEFAULT_PEN_POINTER_SCALE
 }
@@ -12956,6 +12960,8 @@ pub struct UserStudioConfig {
     pub draw_and_hold_delay_ms: u16,
     #[serde(default = "default_scribble_to_erase_enabled")]
     pub scribble_to_erase_enabled: bool,
+    #[serde(default = "default_pressure_sensitivity_enabled")]
+    pub pressure_sensitivity_enabled: bool,
     #[serde(default)]
     pub pen_pointer_style: PenPointerStyle,
     #[serde(default = "default_pen_pointer_scale")]
@@ -13024,6 +13030,7 @@ impl Default for UserStudioConfig {
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
             draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
             scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
+            pressure_sensitivity_enabled: default_pressure_sensitivity_enabled(),
             pen_pointer_style: PenPointerStyle::default(),
             pen_pointer_scale: Self::DEFAULT_PEN_POINTER_SCALE,
             hide_pointer_while_writing: false,
@@ -13632,6 +13639,7 @@ impl UserStudioConfig {
                 self.draw_and_hold_delay_ms,
             ),
             scribble_to_erase_enabled: self.scribble_to_erase_enabled,
+            pressure_sensitivity_enabled: self.pressure_sensitivity_enabled,
             pen_pointer_style: self.pen_pointer_style,
             pen_pointer_scale: Self::sanitize_pen_pointer_scale(self.pen_pointer_scale),
             hide_pointer_while_writing: self.hide_pointer_while_writing,
@@ -16334,6 +16342,22 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize studio config");
         assert!(!decoded.scribble_to_erase_enabled);
         assert!(!decoded.sanitized().scribble_to_erase_enabled);
+    }
+
+    #[test]
+    fn pressure_sensitivity_defaults_true_and_roundtrips() {
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(legacy.pressure_sensitivity_enabled);
+
+        let custom = UserStudioConfig {
+            pressure_sensitivity_enabled: false,
+            ..UserStudioConfig::default()
+        };
+        let encoded = serde_json::to_string(&custom).expect("serialize studio config");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize studio config");
+        assert!(!decoded.pressure_sensitivity_enabled);
+        assert!(!decoded.sanitized().pressure_sensitivity_enabled);
     }
 
     #[test]

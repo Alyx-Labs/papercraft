@@ -16688,11 +16688,12 @@ fn draw_pen_cursor(
     t: &Tokens,
 ) {
     let pen = app.session.active_pen();
-    let pressure_active = app
-        .session
-        .live_stroke
-        .as_ref()
-        .map_or(pen.pressure_enabled, |live| live.pen.pressure_enabled);
+    let pressure_active = app.session.prefs.pressure_sensitivity_enabled
+        && app
+            .session
+            .live_stroke
+            .as_ref()
+            .map_or(pen.pressure_enabled, |live| live.pen.pressure_enabled);
     let cur_p = if has_active_live(app) && pressure_active {
         app.stylus.sample().map_or(1.0, |s| s.pressure)
     } else {
