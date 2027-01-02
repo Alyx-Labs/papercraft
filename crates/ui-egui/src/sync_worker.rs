@@ -1600,6 +1600,154 @@ pub(crate) fn complete_sign_out(app: &mut PaperCraftApp, ctx: &egui::Context) {
     crate::modal::open(app, next_modal);
 }
 
+/// Resets in-flight sync/watch workers targeting a previous server URL after an active cloud
+/// account is rebound to `new_url`, persists Web storage, and triggers an immediate sync.
+pub(crate) fn finish_active_server_url_rebind(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    new_url: &str,
+) {
+    app.sync_worker.bump_session_generation();
+    app.sync_worker.pending_outcome = None;
+    app.sync_worker.startup_sync_queued = false;
+    app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
+    app.view.account.disconnect_notice = None;
+    app.flush_web_storage(true);
+
+    let probe = app.view.account.probe_for(new_url);
+    if !probe.is_connected()
+        && let Ok(norm) = papercraft_sync_protocol::normalize_server_url(new_url)
+    {
+        let checking = crate::account_modal::ServerProbeState::Checking {
+            server_url: norm.clone(),
+        };
+        app.view
+            .account
+            .server_probes
+            .insert(norm.clone(), checking.clone());
+        if crate::account_modal::urls_match(&app.view.account.server_url, &norm) {
+            app.view.account.probe = checking;
+        }
+        let _ = dispatch_command(
+            app,
+            Some(ctx),
+            SyncWorkerCommand::TestConnection { server_url: norm },
+        );
+    }
+
+    if let Some(compat) = app.view.account.compatibility_for(new_url)
+        && compat.is_blocked()
+    {
+        app.session.record_sync_failure(false, compat.to_string());
+        app.sync_worker.next_retry_delay_ms = 60_000.0;
+        return;
+    }
+    if app.session.is_viewing_cloud()
+        && !app.session.is_session_expired()
+        && !app.session.is_cloud_e2ee_locked()
+    {
+        trigger_manual_sync(app, ctx);
+    }
+}
+
+fn maybe_auto_rebind_matching_server_on_health_ok(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    server_url: &str,
+    observed_server_id: Option<&str>,
+) -> bool {
+    if !app.session.is_viewing_cloud()
+        || app.is_blocking_transfer_active()
+        || app.session.is_local_storage_locked()
+        || matches!(
+            app.view.active_modal,
+            Some(
+                crate::modal::ActiveModal::AddAccount
+                    | crate::modal::ActiveModal::SelectLocalAccount
+                    | crate::modal::ActiveModal::ConvertLocalAccount
+            )
+        )
+    {
+        return false;
+    }
+    let Some(obs_sid) = observed_server_id.and_then(papercraft_sync_protocol::sanitize_server_id)
+    else {
+        return false;
+    };
+    let Some(active) = app.session.active_account_session().cloned() else {
+        return false;
+    };
+    if crate::account_modal::urls_match(&active.server_url, server_url) {
+        return false;
+    }
+    if !crate::account_modal::urls_match(app.session.preferred_server_url(), server_url) {
+        return false;
+    }
+    let Some(active_sid) = active
+        .server_id
+        .as_deref()
+        .and_then(papercraft_sync_protocol::sanitize_server_id)
+    else {
+        return false;
+    };
+    if active_sid != obs_sid {
+        return false;
+    }
+    if let Some(compat) = app.view.account.compatibility_for(server_url)
+        && compat.is_blocked()
+    {
+        return false;
+    }
+    let params = serde_json::json!({
+        "url": server_url,
+        "observed_server_id": obs_sid,
+    });
+    let Ok(val) = app.session.execute("sync.setServerUrl", &params) else {
+        return false;
+    };
+    let rebound = val
+        .get("reboundActiveAccount")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if !rebound {
+        return false;
+    }
+    let norm = val
+        .get("serverUrl")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(server_url)
+        .to_string();
+    app.view.account.server_url = norm.clone();
+    app.view
+        .account
+        .sync_identity_from_session(app.session.active_account_session());
+    app.view.account.error_message = None;
+    app.view.account.clear_pending_forget_server();
+    app.view.account.status_message = Some(format!("Reconnected to Paper Craft Sync at {norm}."));
+    finish_active_server_url_rebind(app, ctx, &norm);
+    true
+}
+
+fn handle_health_ok_event(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    server_url: String,
+    info: ServerInfoResponse,
+) {
+    let observed_server_id = info.server_id.clone();
+    app.session.set_network_offline_state(false);
+    app.view.account.apply_health_ok(server_url.clone(), info);
+    record_observed_server_id_from_info(app, &server_url, observed_server_id.as_deref());
+    if !maybe_auto_rebind_matching_server_on_health_ok(
+        app,
+        ctx,
+        &server_url,
+        observed_server_id.as_deref(),
+    ) {
+        handle_health_ok_reconnect(app, ctx, &server_url);
+    }
+}
+
 fn handle_health_ok_reconnect(app: &mut PaperCraftApp, ctx: &egui::Context, server_url: &str) {
     let matches_active = app
         .session
@@ -1963,11 +2111,7 @@ pub(crate) fn apply_worker_event(
     }
     match evt {
         SyncWorkerEvent::HealthOk { server_url, info } => {
-            let observed_server_id = info.server_id.clone();
-            app.session.set_network_offline_state(false);
-            app.view.account.apply_health_ok(server_url.clone(), info);
-            record_observed_server_id_from_info(app, &server_url, observed_server_id.as_deref());
-            handle_health_ok_reconnect(app, ctx, &server_url);
+            handle_health_ok_event(app, ctx, server_url, info);
         }
         SyncWorkerEvent::HealthErr {
             server_url,
@@ -5109,5 +5253,98 @@ mod tests {
             assert!((app.session.pen(papercraft_doc::PenKind::BrushPen).size - 8.0).abs() < 1e-4);
         }
         assert_eq!(sync_dispatches.load(Ordering::Relaxed), syncs_after_push);
+    }
+
+    #[test]
+    fn health_ok_for_preferred_url_with_matching_server_id_auto_rebinds_and_syncs() {
+        let old_url = "http://10.176.235.10:8787";
+        let new_url = "http://10.227.126.20:8787";
+        let dispatched: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let dispatched_clone = Arc::clone(&dispatched);
+
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if let SyncWorkerCommand::SyncNow { session, .. } = cmd {
+                    dispatched_clone.lock().unwrap().push(session.server_url);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::open_web_cache(None), hooks);
+        let mut auth = make_test_auth("u-autorebind", "auto@example.com", "auto", "Auto");
+        auth.server_url = old_url.to_string();
+        auth.server_id = Some("srv-laptop".to_string());
+        let pull = SyncPullResponse {
+            server_cursor: 2,
+            user: auth.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+            e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
+            e2ee_key_bundle: None,
+        };
+        app.session.enter_online_server_session(auth, pull);
+        app.session
+            .execute(
+                "notebook.create",
+                &serde_json::json!({ "title": "Queued Note" }),
+            )
+            .unwrap();
+        app.session.set_server_url_preference(new_url).unwrap();
+        app.session.record_sync_failure(
+            true,
+            "Server is currently unreachable. Verify it is running and reachable over your LAN or VPN."
+                .to_string(),
+        );
+        app.session.set_sync_in_flight(true);
+
+        let ctx = egui::Context::default();
+        let make_info = |sid: &str| ServerInfoResponse {
+            status: "ok".to_string(),
+            service: "papercraft-server".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol_version: papercraft_sync_protocol::PROTOCOL_VERSION,
+            registration_open: true,
+            storage_engine: "redb".to_string(),
+            max_notebook_bytes: 128 * 1024 * 1024,
+            local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+            server_id: Some(sid.to_string()),
+        };
+
+        // 1. Different server_id must NEVER auto-rebind.
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::HealthOk {
+                server_url: new_url.to_string(),
+                info: make_info("srv-other-host"),
+            },
+        );
+        assert_eq!(
+            app.session.active_account_session().unwrap().server_url,
+            old_url
+        );
+        assert!(dispatched.lock().unwrap().is_empty());
+
+        // 2. Matching server_id for preferred_server_url auto-rebinds and immediately syncs.
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::HealthOk {
+                server_url: new_url.to_string(),
+                info: make_info("srv-laptop"),
+            },
+        );
+        assert_eq!(
+            app.session.active_account_session().unwrap().server_url,
+            new_url
+        );
+        assert!(app.session.sync_status_summary().last_error.is_none());
+        assert_eq!(
+            dispatched.lock().unwrap().as_slice(),
+            &[new_url.to_string()]
+        );
     }
 }

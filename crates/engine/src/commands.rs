@@ -9419,6 +9419,10 @@ fn cmd_selection_set_lock_proportions(
 #[derive(Deserialize)]
 struct SetServerUrlParams {
     url: String,
+    #[serde(default, alias = "observedServerId")]
+    observed_server_id: Option<String>,
+    #[serde(default, alias = "preferenceOnly")]
+    preference_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -9463,10 +9467,24 @@ fn cmd_sync_set_server_url(
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: SetServerUrlParams = parse_params(id, params)?;
-    let normalized = session
-        .set_server_url_preference(&p.url)
+    if p.preference_only {
+        let normalized = session
+            .set_server_url_preference(&p.url)
+            .map_err(|reason| invalid(id, reason))?;
+        return Ok(json!({
+            "serverUrl": normalized,
+            "previousServerUrl": Value::Null,
+            "reboundActiveAccount": false,
+        }));
+    }
+    let outcome = session
+        .rebind_active_account_server_url(&p.url, p.observed_server_id.as_deref())
         .map_err(|reason| invalid(id, reason))?;
-    Ok(json!({ "serverUrl": normalized }))
+    Ok(json!({
+        "serverUrl": outcome.server_url,
+        "previousServerUrl": outcome.previous_server_url,
+        "reboundActiveAccount": outcome.rebound_active_account,
+    }))
 }
 
 fn cmd_sync_set_preference_sync(

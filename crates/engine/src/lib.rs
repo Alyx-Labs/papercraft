@@ -61,7 +61,7 @@ pub use storage_migration::{
     AccountStorageSummary, CompletedStorageMigration, PreparedPackageExport,
     PreparedStorageMigration, RepositoryFactory, StoragePrecheck, decode_package_bytes_for_import,
 };
-pub use sync_state::WorkspaceLockHandoff;
+pub use sync_state::{RebindServerUrlOutcome, WorkspaceLockHandoff};
 
 use std::collections::HashSet;
 use std::sync::Arc;

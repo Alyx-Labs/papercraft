@@ -18,15 +18,15 @@ use papercraft_sync::{
     SYNC_MANIFEST_FILE, StorageError, StorageLocation, StoreLoadOutcome, SyncBatch,
     SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary, SyncedAppearancePrefs,
     SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION, WorkspaceLockOutcome,
-    can_safely_delete_account_dir, can_safely_delete_managed_dir, compute_document_page_elements,
-    default_device_name, effective_notice_revision, is_duplicate_remembered_account,
-    load_global_state_checked, load_manifest_checked_from_repo, merge_documents_three_way,
-    outcome_from_full_pull, profile_library_dir, rename_with_retry, resolve_account_library_dir,
-    sanitize_account_dir_segment, sanitize_cached_sessions, sanitize_client_id,
-    sanitize_profile_nickname, sanitize_release_version, sanitize_remembered_accounts,
-    save_global_state, save_manifest, save_manifest_to_repo, server_urls_equivalent,
-    strip_conflict_copy_suffix, try_acquire_workspace_lock, try_acquire_workspace_lock_with_wait,
-    unlock_workspace_lock_file,
+    account_library_dir_for_server, can_safely_delete_account_dir, can_safely_delete_managed_dir,
+    compute_document_page_elements, default_device_name, effective_notice_revision,
+    is_duplicate_remembered_account, load_global_state_checked, load_manifest_checked_from_repo,
+    merge_documents_three_way, outcome_from_full_pull, profile_library_dir, rename_with_retry,
+    resolve_account_library_dir, sanitize_account_dir_segment, sanitize_cached_sessions,
+    sanitize_client_id, sanitize_profile_nickname, sanitize_release_version,
+    sanitize_remembered_accounts, save_global_state, save_manifest, save_manifest_to_repo,
+    server_urls_equivalent, strip_conflict_copy_suffix, try_acquire_workspace_lock,
+    try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -37,6 +37,7 @@ use papercraft_sync_protocol::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::e2ee::keystore_id_for_session;
 use crate::library::{
     LIBRARY_MARKER_FILE, LibraryInitMode, LibraryState, LocalStorageStatus, STUDIO_PREFS_FILE,
     TrashedNotebook, count_ncraft_files_in_dir, seed_starter_library_prefs, starter_documents,
@@ -61,6 +62,14 @@ const WORKSPACE_BUSY_LOCK_REASON: &str = "Another PaperCraft window is currently
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkspaceLockHandoff {
     had_lock: bool,
+}
+
+/// Result of updating the configured server URL (and rebinding any active cloud session).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebindServerUrlOutcome {
+    pub server_url: String,
+    pub previous_server_url: Option<String>,
+    pub rebound_active_account: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2183,6 +2192,445 @@ impl Session {
         self.sync_persist_global_state();
         self.capture_active_web_delta_into_pending(true);
         Ok(normalized)
+    }
+
+    /// Updates the configured server URL and, when signed into a synced cloud account, cleanly
+    /// rebinds the active account to the new address (for example when a self-hosted LAN/hotspot
+    /// server changes IP) while preserving local notebooks, pending sync changes, custom storage
+    /// locations, E2EE keystore entries, and Web IndexedDB state.
+    pub fn rebind_active_account_server_url(
+        &mut self,
+        raw_url: &str,
+        observed_server_id: Option<&str>,
+    ) -> Result<RebindServerUrlOutcome, String> {
+        let new_url = normalize_server_url(raw_url).map_err(|e| e.to_string())?;
+        let clean_observed_sid = observed_server_id.and_then(sanitize_server_id);
+
+        let Some(active) = self.sync.active_server_session.clone() else {
+            let normalized = self.set_server_url_preference(&new_url)?;
+            return Ok(RebindServerUrlOutcome {
+                server_url: normalized,
+                previous_server_url: None,
+                rebound_active_account: false,
+            });
+        };
+
+        let old_url = active.server_url.clone();
+        let user_id = active.user.user_id.clone();
+        let old_sid = self.known_server_id_for_account(&old_url, &user_id);
+
+        if let (Some(cur_sid), Some(obs_sid)) = (old_sid.as_deref(), clean_observed_sid.as_deref())
+            && cur_sid != obs_sid
+        {
+            return Err(
+                "This URL belongs to a different Paper Craft Sync server. Sign out or add another account to switch servers."
+                    .to_string(),
+            );
+        }
+
+        let effective_sid = old_sid.clone().or_else(|| clean_observed_sid.clone());
+
+        if server_urls_equivalent(&old_url, &new_url) {
+            self.sync.global.server_url = new_url.clone();
+            self.sync.global.server_configured = true;
+            if let Some(ref sid) = effective_sid {
+                self.propagate_server_id_to_sessions(&old_url, &user_id, Some(sid));
+                for acct in &mut self.sync.global.remembered_server_accounts {
+                    if acct.user_id == user_id
+                        && server_urls_equivalent(&acct.server_url, &old_url)
+                        && acct.server_id.is_none()
+                    {
+                        acct.server_id = Some(sid.clone());
+                    }
+                }
+            }
+            self.sync_persist_global_state();
+            self.capture_active_web_delta_into_pending(true);
+            return Ok(RebindServerUrlOutcome {
+                server_url: new_url,
+                previous_server_url: Some(old_url),
+                rebound_active_account: false,
+            });
+        }
+
+        if let (Some(eff_sid), Some(dst_sid)) = (
+            effective_sid.as_deref(),
+            self.known_server_id_for_account(&new_url, &user_id)
+                .as_deref(),
+        ) && eff_sid != dst_sid
+        {
+            return Err(
+                "This URL belongs to a different Paper Craft Sync server. Sign out or add another account to switch servers."
+                    .to_string(),
+            );
+        }
+
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
+        if self.library.write_frozen && !self.sync.cloud_e2ee_locked {
+            return Err(
+                "Wait until the current storage operation finishes before changing the server URL."
+                    .to_string(),
+            );
+        }
+
+        let owner = OwnerId::CloudUser(user_id.clone());
+        let configured_loc =
+            AccountDirectoryManager::configured_location(&self.sync.global, &owner, Some(&old_url));
+        let target_dir_plan =
+            self.plan_default_dir_rebind(&owner, &old_url, &new_url, &configured_loc)?;
+        self.verify_rebind_destination_has_no_unsynced_changes(
+            &owner,
+            &new_url,
+            &configured_loc,
+            target_dir_plan.as_ref(),
+        )?;
+
+        if !self.sync.cloud_e2ee_locked {
+            self.flush_active_workspace_checked_for_rebind()?;
+        }
+
+        if let Some((ref old_dir, ref new_dir)) = target_dir_plan {
+            move_default_account_dir_for_rebind(old_dir, new_dir)?;
+        }
+
+        self.migrate_keystore_dek_for_rebind(
+            old_sid.as_deref(),
+            effective_sid.as_deref(),
+            &old_url,
+            &new_url,
+            &user_id,
+        );
+
+        let mut updated_session = active;
+        updated_session.server_url = new_url.clone();
+        updated_session.server_id = effective_sid;
+
+        if configured_loc.is_custom() {
+            self.sync.global.transfer_storage_binding(
+                &owner,
+                Some(&old_url),
+                owner.clone(),
+                Some(new_url.clone()),
+            );
+        } else {
+            self.sync
+                .global
+                .remove_storage_binding(&owner, Some(&new_url));
+        }
+
+        self.sync.active_server_session = Some(updated_session.clone());
+        self.sync.global.server_url = new_url.clone();
+        self.sync.global.server_configured = true;
+        if let ActiveWorkspaceTarget::Cloud {
+            ref server_url,
+            user_id: ref active_uid,
+        } = self.sync.global.active_workspace
+            && active_uid == &user_id
+            && server_urls_equivalent(server_url, &old_url)
+        {
+            self.sync.global.active_workspace = ActiveWorkspaceTarget::Cloud {
+                server_url: new_url.clone(),
+                user_id: user_id.clone(),
+            };
+        }
+
+        self.sync
+            .global
+            .remove_cached_server_session(&old_url, &user_id);
+        self.sync
+            .global
+            .upsert_cached_server_session(updated_session.clone());
+
+        let prev_last_used = self
+            .sync
+            .global
+            .remembered_server_accounts
+            .iter()
+            .filter(|a| {
+                a.user_id == user_id
+                    && (server_urls_equivalent(&a.server_url, &old_url)
+                        || server_urls_equivalent(&a.server_url, &new_url))
+            })
+            .map(|a| a.last_used_at_ms)
+            .max()
+            .unwrap_or(0);
+        self.sync
+            .global
+            .remembered_server_accounts
+            .retain(|a| !(a.user_id == user_id && server_urls_equivalent(&a.server_url, &old_url)));
+        self.sync.global.remember_server_account(&updated_session);
+        if let Some(entry) = self
+            .sync
+            .global
+            .remembered_server_accounts
+            .iter_mut()
+            .find(|a| a.user_id == user_id && server_urls_equivalent(&a.server_url, &new_url))
+        {
+            entry.last_used_at_ms = entry.last_used_at_ms.max(prev_last_used);
+        }
+
+        self.sync.manifest.server_url = Some(new_url.clone());
+        self.sync.sync_in_flight = false;
+        self.sync.in_flight_slot_gens.clear();
+        self.sync.in_flight_pushed_prefs = None;
+        self.sync.network_probed_offline = false;
+        self.sync.last_error = None;
+        self.sync.connection = if self.sync.session_expired {
+            SyncConnectionState::Error
+        } else {
+            SyncConnectionState::Synced
+        };
+
+        if !self.sync.cloud_e2ee_locked {
+            if let Some((_, new_dir)) = target_dir_plan {
+                let raw_repo: Arc<dyn LocalNotebookRepository> = Arc::new(
+                    FsNotebookRepository::new(new_dir, StorageLocation::Default)
+                        .with_disk_space_probe(self.sync.disk_space_probe.clone()),
+                );
+                let new_repo = self.wrap_repo_if_unlocked(raw_repo, &owner);
+                self.rebind_active_repository_in_place(new_repo, &HashMap::new());
+            } else {
+                self.sync_persist_manifest();
+            }
+        }
+
+        self.deduplicate_server_accounts();
+        self.sync_persist_global_state();
+
+        if self.sync.web_cache_enabled {
+            self.rekey_web_cache_for_rebind(&old_url, &new_url, &user_id);
+        }
+
+        self.bump_revision();
+        Ok(RebindServerUrlOutcome {
+            server_url: new_url,
+            previous_server_url: Some(old_url),
+            rebound_active_account: true,
+        })
+    }
+
+    fn known_server_id_for_account(&self, server_url: &str, user_id: &str) -> Option<String> {
+        self.sync
+            .active_server_session
+            .as_ref()
+            .filter(|s| {
+                s.user.user_id == user_id && server_urls_equivalent(&s.server_url, server_url)
+            })
+            .and_then(|s| s.server_id.as_deref().and_then(sanitize_server_id))
+            .or_else(|| {
+                self.sync
+                    .global
+                    .cached_server_session(server_url, user_id)
+                    .and_then(|s| s.server_id.as_deref().and_then(sanitize_server_id))
+            })
+            .or_else(|| {
+                self.sync
+                    .global
+                    .remembered_server_accounts
+                    .iter()
+                    .find(|a| {
+                        a.user_id == user_id && server_urls_equivalent(&a.server_url, server_url)
+                    })
+                    .and_then(|a| a.server_id.as_deref().and_then(sanitize_server_id))
+            })
+    }
+
+    fn plan_default_dir_rebind(
+        &self,
+        owner: &OwnerId,
+        old_url: &str,
+        new_url: &str,
+        configured_loc: &StorageLocation,
+    ) -> Result<Option<(PathBuf, PathBuf)>, String> {
+        if !configured_loc.is_default() {
+            return Ok(None);
+        }
+        let Some(ref root) = self.sync.desktop_root else {
+            return Ok(None);
+        };
+        let OwnerId::CloudUser(ref user_id) = *owner else {
+            return Ok(None);
+        };
+        let old_dir = self
+            .library
+            .dir
+            .as_ref()
+            .filter(|dir| dir.starts_with(root) && dir.exists())
+            .cloned()
+            .unwrap_or_else(|| resolve_account_library_dir(root, old_url, user_id));
+        let new_dir = account_library_dir_for_server(root, new_url, user_id);
+        if old_dir == new_dir {
+            return Ok(None);
+        }
+        if new_dir.exists() && !can_safely_delete_managed_dir(root, &new_dir) {
+            return Err(format!(
+                "Cannot switch this account to {new_url} because the destination cache folder is not managed by PaperCraft."
+            ));
+        }
+        Ok(Some((old_dir, new_dir)))
+    }
+
+    fn verify_rebind_destination_has_no_unsynced_changes(
+        &self,
+        owner: &OwnerId,
+        new_url: &str,
+        configured_loc: &StorageLocation,
+        target_dir_plan: Option<&(PathBuf, PathBuf)>,
+    ) -> Result<(), String> {
+        let OwnerId::CloudUser(ref user_id) = *owner else {
+            return Ok(());
+        };
+        if self.sync.web_cache_enabled
+            && self.server_account_pending_changes_count(new_url, user_id) > 0
+        {
+            return Err(format!(
+                "Cannot switch this account to {new_url} because an existing local cache for that address still has unsynced changes."
+            ));
+        }
+
+        if let Some((_, new_dir)) = target_dir_plan
+            && new_dir.exists()
+        {
+            let outcome = if self.sync.cloud_e2ee_locked {
+                papercraft_sync::load_manifest_checked(new_dir)
+            } else {
+                let raw_repo: Arc<dyn LocalNotebookRepository> = Arc::new(
+                    FsNotebookRepository::new(new_dir.clone(), StorageLocation::Default)
+                        .with_disk_space_probe(self.sync.disk_space_probe.clone()),
+                );
+                let repo = self.wrap_repo_if_unlocked(raw_repo, owner);
+                load_manifest_checked_from_repo(repo.as_ref())
+            };
+            match outcome {
+                StoreLoadOutcome::Missing => {}
+                StoreLoadOutcome::Loaded(m) if m.pending_changes_count() == 0 => {}
+                _ => {
+                    return Err(format!(
+                        "Cannot switch this account to {new_url} because an existing local cache for that address still has unsynced or unreadable data."
+                    ));
+                }
+            }
+        }
+
+        if let Some(existing_dst_binding) =
+            self.sync.global.storage_binding_for(owner, Some(new_url))
+            && existing_dst_binding.location != *configured_loc
+            && let Some(repo) = self.resolve_owner_repo_for_read(owner, Some(new_url), true)
+        {
+            let repo = self.wrap_repo_if_unlocked(repo, owner);
+            match load_manifest_checked_from_repo(repo.as_ref()) {
+                StoreLoadOutcome::Missing => {}
+                StoreLoadOutcome::Loaded(m) if m.pending_changes_count() == 0 => {}
+                _ => {
+                    return Err(format!(
+                        "Cannot switch this account to {new_url} because an existing storage folder for that address still has unsynced changes."
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn flush_active_workspace_checked_for_rebind(&mut self) -> Result<(), String> {
+        if !self.has_loaded_workspace() {
+            return Ok(());
+        }
+        self.sync_active_notebook_slot();
+        self.library.promote_view_dirty_to_dirty();
+        self.sync_flush_dirty_flags_to_manifest();
+        self.sync_reconcile_folders();
+        if let Err(err) = self.save_library() {
+            self.record_local_write_error(err.clone());
+            return Err(format!(
+                "Could not save local notebooks before updating server URL: {err}"
+            ));
+        }
+        if !self.library.storage_status.prefs_locked
+            && let Err(err) = self.save_prefs()
+        {
+            self.record_local_write_error(err.clone());
+            return Err(format!(
+                "Could not save studio preferences before updating server URL: {err}"
+            ));
+        }
+        if let Err(err) = self.persist_manifest_checked() {
+            return Err(format!(
+                "Could not save sync metadata before updating server URL: {err}"
+            ));
+        }
+        self.clear_local_write_error();
+        Ok(())
+    }
+
+    fn migrate_keystore_dek_for_rebind(
+        &self,
+        old_sid: Option<&str>,
+        new_sid: Option<&str>,
+        old_url: &str,
+        new_url: &str,
+        user_id: &str,
+    ) {
+        let old_ks_id = keystore_id_for_session(old_sid, old_url, user_id);
+        let new_ks_id = keystore_id_for_session(new_sid, new_url, user_id);
+        if old_ks_id == new_ks_id {
+            return;
+        }
+        let Some(ref store) = self.sync.key_store else {
+            return;
+        };
+        let active_dek = self
+            .sync
+            .active_key_ctx
+            .as_ref()
+            .filter(|ctx| ctx.account_id == user_id)
+            .map(|ctx| ctx.dek().as_ref());
+        let loaded_dek = if active_dek.is_none() {
+            self.try_load_dek_for_account(old_sid, old_url, user_id)
+        } else {
+            None
+        };
+        if let Some(dek) = active_dek.or(loaded_dek.as_ref()) {
+            match store.store_dek(&new_ks_id, dek) {
+                Ok(()) => {
+                    if let Err(err) = store.delete_dek(&old_ks_id) {
+                        log::warn!(
+                            "Could not remove previous keystore entry after server URL update: {err}"
+                        );
+                    }
+                }
+                Err(err) => {
+                    log::warn!("Could not migrate OS keystore entry for updated server URL: {err}");
+                }
+            }
+        }
+    }
+
+    fn rekey_web_cache_for_rebind(&mut self, old_url: &str, new_url: &str, user_id: &str) {
+        let old_cache_key = cloud_account_cache_key(old_url, user_id);
+        self.sync.web_cloud_bundles.remove(&old_cache_key);
+        self.save_current_web_bundle();
+
+        let old_ws_key = cloud_workspace_key(old_url, user_id);
+        let new_ws_key = cloud_workspace_key(new_url, user_id);
+        self.sync.web_tracker.workspaces.remove(&old_ws_key);
+        self.sync
+            .web_tracker
+            .applied_revisions
+            .workspaces
+            .remove(&old_ws_key);
+        self.sync.web_tracker.workspaces.remove(&new_ws_key);
+        if old_ws_key != new_ws_key {
+            let mut del = WebStorageDelta {
+                urgent: true,
+                ..Default::default()
+            };
+            del.delete_workspaces.insert(old_ws_key);
+            self.sync.pending_web_delta.merge(del);
+        }
+        self.capture_active_web_delta_into_pending(true);
     }
 
     /// Removes the local shortcut, saved session, and ONLY the local cache on this device
@@ -5423,6 +5871,37 @@ pub(crate) fn normalize_cloud_account_bundle_key(acct_key: &str) -> String {
     } else {
         acct_key.to_string()
     }
+}
+
+fn move_default_account_dir_for_rebind(old_dir: &Path, new_dir: &Path) -> Result<(), String> {
+    if old_dir == new_dir || !old_dir.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = new_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Could not prepare account cache folder: {err}"))?;
+    }
+    if new_dir.exists() {
+        let backup_name = format!(".rebind_bak_{}", Uuid::new_v4().simple());
+        let backup_dir = new_dir
+            .parent()
+            .map_or_else(|| PathBuf::from(&backup_name), |p| p.join(&backup_name));
+        rename_with_retry(new_dir, &backup_dir).map_err(|err| {
+            format!("Could not stage existing cache folder before switching server URL: {err}")
+        })?;
+        if let Err(err) = rename_with_retry(old_dir, new_dir) {
+            let _ = rename_with_retry(&backup_dir, new_dir);
+            return Err(format!(
+                "Could not move account cache folder to the new server URL: {err}"
+            ));
+        }
+        let _ = fs::remove_dir_all(&backup_dir);
+    } else {
+        rename_with_retry(old_dir, new_dir).map_err(|err| {
+            format!("Could not move account cache folder to the new server URL: {err}")
+        })?;
+    }
+    Ok(())
 }
 
 pub(crate) fn cloud_account_cache_key(server_url: &str, user_id: &str) -> String {
@@ -9961,5 +10440,371 @@ mod tests {
             follow_up.prefs.as_ref().unwrap().library_view_mode,
             papercraft_doc::LibraryViewMode::List
         );
+    }
+
+    #[test]
+    fn rebind_active_account_server_url_moves_default_dir_preserves_pending_and_reloads() {
+        let dir = temp_dir("rebind_default_dir");
+        let old_url = "http://10.176.235.10:8787";
+        let new_url = "http://10.227.126.20:8787";
+        let mut session = Session::open_desktop_library(dir.0.clone());
+
+        let mut acct = fake_account("u-rebind", "rebind@example.com", "rebind");
+        acct.server_url = old_url.to_string();
+        acct.server_id = Some("srv-hotspot-1".to_string());
+        let pull = empty_pull_for(&acct, 4);
+        session.enter_online_server_session(acct.clone(), pull);
+
+        session
+            .execute("notebook.create", &json!({ "title": "Hotspot Notes" }))
+            .unwrap();
+        let nb_id = session.doc.id.clone();
+        assert!(session.cloud_pending_changes_count() >= 1);
+
+        session.record_sync_failure(
+            true,
+            "Server is currently unreachable. Verify it is running and reachable over your LAN or VPN."
+                .to_string(),
+        );
+        session.set_sync_in_flight(true);
+
+        let old_dir = papercraft_sync::account_library_dir_for_server(&dir.0, old_url, "u-rebind");
+        let new_dir = papercraft_sync::account_library_dir_for_server(&dir.0, new_url, "u-rebind");
+        assert!(old_dir.exists());
+        assert!(!new_dir.exists());
+
+        let res = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({
+                    "url": "http://10.227.126.20:8787/",
+                    "observed_server_id": "srv-hotspot-1",
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["serverUrl"], new_url);
+        assert_eq!(res["previousServerUrl"], old_url);
+        assert_eq!(res["reboundActiveAccount"], true);
+
+        assert_eq!(
+            session.active_account_session().unwrap().server_url,
+            new_url
+        );
+        assert_eq!(session.preferred_server_url(), new_url);
+        assert!(!session.is_sync_in_flight());
+        assert!(session.sync_status_summary().last_error.is_none());
+        assert!(session.cloud_pending_changes_count() >= 1);
+        assert!(!old_dir.exists(), "old IP cache folder should be moved");
+        assert!(new_dir.exists(), "new IP cache folder should exist");
+        assert_eq!(session.remembered_server_accounts().len(), 1);
+        assert_eq!(session.remembered_server_accounts()[0].server_url, new_url);
+
+        let loaded_manifest = match papercraft_sync::load_manifest_checked(&new_dir) {
+            papercraft_sync::StoreLoadOutcome::Loaded(m) => m,
+            other => panic!("expected loaded manifest at new_dir, got {other:?}"),
+        };
+        assert_eq!(loaded_manifest.server_url.as_deref(), Some(new_url));
+
+        drop(session);
+
+        // Simulate full app restart and confirm active session & pending notebook reload intact.
+        let reloaded = Session::open_desktop_library(dir.0.clone());
+        let reloaded_acct = reloaded
+            .active_account_session()
+            .expect("reloaded active cloud session");
+        assert_eq!(reloaded_acct.server_url, new_url);
+        assert_eq!(reloaded_acct.server_id.as_deref(), Some("srv-hotspot-1"));
+        assert!(reloaded.notebooks.iter().any(|n| n.id == nb_id));
+        assert!(reloaded.cloud_pending_changes_count() >= 1);
+    }
+
+    #[test]
+    fn rebind_active_account_server_url_blocks_conflicting_server_id_without_mutating_state() {
+        let dir = temp_dir("rebind_conflict_sid");
+        let old_url = "http://10.176.235.10:8787";
+        let new_url = "http://10.227.126.20:8787";
+        let mut session = Session::open_desktop_library(dir.0.clone());
+
+        let mut acct = fake_account("u-sid", "sid@example.com", "siduser");
+        acct.server_url = old_url.to_string();
+        acct.server_id = Some("srv-alpha".to_string());
+        let pull = empty_pull_for(&acct, 1);
+        session.enter_online_server_session(acct, pull);
+
+        let old_dir = papercraft_sync::account_library_dir_for_server(&dir.0, old_url, "u-sid");
+        let new_dir = papercraft_sync::account_library_dir_for_server(&dir.0, new_url, "u-sid");
+        assert!(old_dir.exists());
+
+        let err = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({
+                    "url": new_url,
+                    "observed_server_id": "srv-beta",
+                }),
+            )
+            .expect_err("different server_id must block active-account rebinding");
+        assert!(
+            err.to_string()
+                .contains("different Paper Craft Sync server")
+        );
+        assert_eq!(
+            session.active_account_session().unwrap().server_url,
+            old_url
+        );
+        assert!(old_dir.exists());
+        assert!(!new_dir.exists());
+    }
+
+    #[test]
+    fn rebind_active_account_server_url_preserves_custom_storage_binding_in_place() {
+        let root_dir = temp_dir("rebind_custom_root");
+        let custom_dir = temp_dir("rebind_custom_folder");
+        fs::create_dir_all(&custom_dir.0).unwrap();
+        let old_url = "http://10.176.235.10:8787";
+        let new_url = "http://10.227.126.20:8787";
+
+        let mut session = Session::open_desktop_library(root_dir.0.clone());
+        let mut acct = fake_account("u-custom", "custom@example.com", "custom");
+        acct.server_url = old_url.to_string();
+        acct.server_id = Some("srv-custom".to_string());
+        let pull = empty_pull_for(&acct, 2);
+        session.enter_online_server_session(acct, pull);
+
+        let owner = papercraft_sync::OwnerId::CloudUser("u-custom".to_string());
+        let custom_loc = papercraft_sync::StorageLocation::CustomPath {
+            path: custom_dir.0.clone(),
+        };
+        let prepared = session
+            .begin_storage_migration(
+                custom_loc.clone(),
+                papercraft_sync::DestinationConflictPolicy::FailIfPopulated,
+            )
+            .unwrap();
+        let completed = prepared.execute(&mut |_| {}).unwrap();
+        session.finish_storage_migration(completed);
+        session
+            .execute("notebook.create", &json!({ "title": "Custom Folder Note" }))
+            .unwrap();
+        let nb_id = session.doc.id.clone();
+
+        let res = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({ "url": new_url, "observed_server_id": "srv-custom" }),
+            )
+            .unwrap();
+        assert_eq!(res["reboundActiveAccount"], true);
+        assert_eq!(session.library.dir.as_deref(), Some(custom_dir.0.as_path()));
+        assert!(
+            session
+                .sync
+                .global
+                .storage_binding_for(&owner, Some(old_url))
+                .is_none(),
+            "old server_url binding must be transferred"
+        );
+        let new_binding = session
+            .sync
+            .global
+            .storage_binding_for(&owner, Some(new_url))
+            .expect("custom storage binding should be re-keyed to new server URL");
+        assert_eq!(new_binding.location, custom_loc);
+
+        drop(session);
+
+        let reloaded = Session::open_desktop_library(root_dir.0.clone());
+        assert_eq!(
+            reloaded.active_account_session().unwrap().server_url,
+            new_url
+        );
+        assert_eq!(
+            reloaded.library.dir.as_deref(),
+            Some(custom_dir.0.as_path())
+        );
+        assert!(reloaded.notebooks.iter().any(|n| n.id == nb_id));
+    }
+
+    #[test]
+    fn rebind_active_account_server_url_migrates_e2ee_keystore_and_keeps_repo_encrypted() {
+        let dir = temp_dir("rebind_e2ee_keystore");
+        let old_url = "http://10.176.235.10:8787";
+        let new_url = "http://10.227.126.20:8787";
+        let uid = "u-e2ee-rebind";
+
+        let keystore = Arc::new(papercraft_sync::MemoryOnlyKeyStore::new());
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        session.configure_key_store(keystore.clone());
+
+        let mut acct = fake_account(uid, "e2ee@example.com", "e2ee");
+        acct.server_url = old_url.to_string();
+        acct.server_id = None;
+        acct.user.e2ee_state = papercraft_sync_protocol::E2eeAccountState::Active;
+        acct.user.encryption_mode = papercraft_sync_protocol::AccountEncryptionMode::EndToEnd;
+
+        let dek = papercraft_sync::AccountDek::generate().unwrap();
+        let old_ks_id = crate::e2ee::keystore_id_for_session(None, old_url, uid);
+        papercraft_sync::SecureKeyStore::store_dek(keystore.as_ref(), &old_ks_id, &dek).unwrap();
+        let key_ctx = papercraft_sync::AccountKeyContext::new(uid.to_string(), 1, Arc::new(dek));
+        let pull = empty_pull_for(&acct, 3);
+        session.enter_online_server_session_with_key(acct, pull, Some(key_ctx), true);
+        session
+            .execute("notebook.create", &json!({ "title": "Secret Notes" }))
+            .unwrap();
+
+        let res = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({
+                    "url": new_url,
+                    "observed_server_id": "srv-e2ee-1",
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["reboundActiveAccount"], true);
+
+        let new_ks_id = crate::e2ee::keystore_id_for_session(Some("srv-e2ee-1"), new_url, uid);
+        assert!(
+            papercraft_sync::SecureKeyStore::load_dek(keystore.as_ref(), &new_ks_id)
+                .unwrap()
+                .is_some(),
+            "DEK must be migrated under the new keystore key"
+        );
+        assert!(
+            papercraft_sync::SecureKeyStore::load_dek(keystore.as_ref(), &old_ks_id)
+                .unwrap()
+                .is_none(),
+            "old URL-scoped keystore entry should be cleaned up after migration"
+        );
+
+        // New edits after rebind must still be written encrypted (PCE1 envelope) into new_dir.
+        session
+            .execute("notebook.rename", &json!({ "title": "Secret Notes v2" }))
+            .unwrap();
+        session.save_library().unwrap();
+        let new_dir = papercraft_sync::account_library_dir_for_server(&dir.0, new_url, uid);
+        let mut found_encrypted_nb = false;
+        for entry in fs::read_dir(&new_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(papercraft_sync::is_any_notebook_filename)
+            {
+                let bytes = fs::read(&path).unwrap();
+                assert!(
+                    papercraft_sync::is_pce1_envelope(&bytes),
+                    "rebound E2EE notebook `{}` must stay encrypted on disk",
+                    path.display()
+                );
+                found_encrypted_nb = true;
+            }
+        }
+        assert!(found_encrypted_nb, "expected encrypted notebook in new_dir");
+    }
+
+    #[test]
+    fn rebind_active_account_server_url_rekeys_web_cache_and_emits_idb_delta() {
+        let old_url = "http://10.176.235.10:8787";
+        let new_url = "http://10.227.126.20:8787";
+        let uid = "u-web-rebind";
+
+        let mut session = Session::open_web_cache(None);
+        let mut acct = fake_account(uid, "web@example.com", "webuser");
+        acct.server_url = old_url.to_string();
+        acct.server_id = Some("srv-web-1".to_string());
+        let pull = empty_pull_for(&acct, 1);
+        session.enter_online_server_session(acct, pull);
+        session
+            .execute("notebook.create", &json!({ "title": "Web Draft" }))
+            .unwrap();
+        let nb_id = session.doc.id.clone();
+        let _ = session.take_web_storage_delta(false);
+
+        let res = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({ "url": new_url, "observed_server_id": "srv-web-1" }),
+            )
+            .unwrap();
+        assert_eq!(res["reboundActiveAccount"], true);
+
+        let old_ws = crate::web_storage::cloud_workspace_key(old_url, uid);
+        let new_ws = crate::web_storage::cloud_workspace_key(new_url, uid);
+        let delta = session.take_web_storage_delta(false);
+        assert!(!delta.is_empty());
+        assert!(delta.delete_workspaces.contains(&old_ws));
+        assert!(delta.put_workspaces.contains_key(&new_ws));
+        assert!(delta.put_notebooks.contains_key(&(new_ws, nb_id)));
+        assert!(delta.global.is_some());
+
+        let old_cache_key = super::cloud_account_cache_key(old_url, uid);
+        let new_cache_key = super::cloud_account_cache_key(new_url, uid);
+        assert!(!session.sync.web_cloud_bundles.contains_key(&old_cache_key));
+        assert!(session.sync.web_cloud_bundles.contains_key(&new_cache_key));
+    }
+
+    #[test]
+    fn rebind_active_account_server_url_replaces_clean_stale_dst_dir_but_rejects_unsynced_dst() {
+        let dir = temp_dir("rebind_dst_conflict");
+        let old_url = "http://10.176.235.10:8787";
+        let clean_dst_url = "http://10.227.126.20:8787";
+        let dirty_dst_url = "http://192.168.1.99:8787";
+        let uid = "u-dst";
+
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let mut acct = fake_account(uid, "dst@example.com", "dstuser");
+        acct.server_url = old_url.to_string();
+        acct.server_id = Some("srv-dst".to_string());
+        let pull = empty_pull_for(&acct, 1);
+        session.enter_online_server_session(acct, pull);
+        session
+            .execute("notebook.create", &json!({ "title": "Live Pending Note" }))
+            .unwrap();
+
+        // Seed a dirty destination cache -> rebind must refuse without data loss.
+        let dirty_dir = papercraft_sync::account_library_dir_for_server(&dir.0, dirty_dst_url, uid);
+        fs::create_dir_all(&dirty_dir).unwrap();
+        let mut dirty_manifest = papercraft_sync::SyncManifest {
+            server_url: Some(dirty_dst_url.to_string()),
+            ..Default::default()
+        };
+        dirty_manifest.mark_prefs_dirty("dirty-hash");
+        papercraft_sync::save_manifest(&dirty_dir, &dirty_manifest).unwrap();
+
+        let err = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({ "url": dirty_dst_url, "observed_server_id": "srv-dst" }),
+            )
+            .expect_err("unsynced destination cache must block rebind");
+        assert!(err.to_string().contains("unsynced"));
+        assert_eq!(
+            session.active_account_session().unwrap().server_url,
+            old_url
+        );
+        assert!(dirty_dir.exists());
+
+        // Seed a clean (0 pending) stale destination cache -> rebind swaps safely.
+        let clean_dir = papercraft_sync::account_library_dir_for_server(&dir.0, clean_dst_url, uid);
+        fs::create_dir_all(&clean_dir).unwrap();
+        let clean_manifest = papercraft_sync::SyncManifest {
+            server_url: Some(clean_dst_url.to_string()),
+            ..Default::default()
+        };
+        papercraft_sync::save_manifest(&clean_dir, &clean_manifest).unwrap();
+
+        let res = session
+            .execute(
+                "sync.setServerUrl",
+                &json!({ "url": clean_dst_url, "observed_server_id": "srv-dst" }),
+            )
+            .unwrap();
+        assert_eq!(res["reboundActiveAccount"], true);
+        assert_eq!(
+            session.active_account_session().unwrap().server_url,
+            clean_dst_url
+        );
+        assert!(session.cloud_pending_changes_count() >= 1);
     }
 }

@@ -499,7 +499,7 @@ impl Session {
         self.bump_revision();
     }
 
-    fn rebind_active_repository_in_place(
+    pub(crate) fn rebind_active_repository_in_place(
         &mut self,
         new_repo: Arc<dyn LocalNotebookRepository>,
         filename_remaps: &HashMap<String, String>,
