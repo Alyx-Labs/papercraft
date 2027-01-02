@@ -397,6 +397,10 @@ pub struct GlobalSyncState {
     #[serde(default)]
     pub sync_ui_scale_updated_at_ms: i64,
     #[serde(default)]
+    pub sync_session_state: bool,
+    #[serde(default)]
+    pub sync_session_state_updated_at_ms: i64,
+    #[serde(default)]
     pub client_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_storage_bindings: Vec<AccountStorageBinding>,
@@ -431,6 +435,8 @@ impl GlobalSyncState {
             sync_toolbar_position_updated_at_ms: 0,
             sync_ui_scale: false,
             sync_ui_scale_updated_at_ms: 0,
+            sync_session_state: false,
+            sync_session_state_updated_at_ms: 0,
             client_id: uuid::Uuid::new_v4().to_string(),
             account_storage_bindings: Vec::new(),
         }
@@ -681,6 +687,7 @@ impl GlobalSyncState {
         self.sync_theme_updated_at_ms = self.sync_theme_updated_at_ms.max(0);
         self.sync_toolbar_position_updated_at_ms = self.sync_toolbar_position_updated_at_ms.max(0);
         self.sync_ui_scale_updated_at_ms = self.sync_ui_scale_updated_at_ms.max(0);
+        self.sync_session_state_updated_at_ms = self.sync_session_state_updated_at_ms.max(0);
     }
 
     /// Merges per-device preference sync switches from `other` (e.g. another browser tab on the
@@ -697,6 +704,10 @@ impl GlobalSyncState {
         if other.sync_ui_scale_updated_at_ms > self.sync_ui_scale_updated_at_ms {
             self.sync_ui_scale = other.sync_ui_scale;
             self.sync_ui_scale_updated_at_ms = other.sync_ui_scale_updated_at_ms;
+        }
+        if other.sync_session_state_updated_at_ms > self.sync_session_state_updated_at_ms {
+            self.sync_session_state = other.sync_session_state;
+            self.sync_session_state_updated_at_ms = other.sync_session_state_updated_at_ms;
         }
     }
 

@@ -2602,6 +2602,7 @@ impl Session {
         let prev_sync_theme = self.sync.global.sync_theme;
         let prev_sync_toolbar = self.sync.global.sync_toolbar_position;
         let prev_sync_ui_scale = self.sync.global.sync_ui_scale;
+        let prev_sync_session_state = self.sync.global.sync_session_state;
 
         if incoming.server_configured
             && (!self.sync.global.server_configured || !self.is_viewing_cloud())
@@ -2661,6 +2662,7 @@ impl Session {
             || self.sync.global.sync_theme != prev_sync_theme
             || self.sync.global.sync_toolbar_position != prev_sync_toolbar
             || self.sync.global.sync_ui_scale != prev_sync_ui_scale
+            || self.sync.global.sync_session_state != prev_sync_session_state
         {
             result.changed_ui = true;
         }

@@ -421,24 +421,36 @@ mod tests {
         .unwrap();
         assert!(!legacy.sync_ui_scale);
         assert_eq!(legacy.sync_ui_scale_updated_at_ms, 0);
+        assert!(!legacy.sync_session_state);
+        assert_eq!(legacy.sync_session_state_updated_at_ms, 0);
 
         legacy.sync_ui_scale_updated_at_ms = -50;
+        legacy.sync_session_state_updated_at_ms = -25;
         legacy.sanitize_preference_sync_flags();
         assert_eq!(legacy.sync_ui_scale_updated_at_ms, 0);
+        assert_eq!(legacy.sync_session_state_updated_at_ms, 0);
 
         let mut peer = GlobalSyncState::with_defaults("Laptop".to_string());
         peer.sync_ui_scale = true;
         peer.sync_ui_scale_updated_at_ms = 42;
+        peer.sync_session_state = true;
+        peer.sync_session_state_updated_at_ms = 77;
         legacy.merge_preference_sync_flags_from(&peer);
         assert!(legacy.sync_ui_scale);
         assert_eq!(legacy.sync_ui_scale_updated_at_ms, 42);
+        assert!(legacy.sync_session_state);
+        assert_eq!(legacy.sync_session_state_updated_at_ms, 77);
 
         let mut stale = GlobalSyncState::with_defaults("OldTab".to_string());
         stale.sync_ui_scale = false;
         stale.sync_ui_scale_updated_at_ms = 12;
+        stale.sync_session_state = false;
+        stale.sync_session_state_updated_at_ms = 20;
         legacy.merge_preference_sync_flags_from(&stale);
         assert!(legacy.sync_ui_scale);
         assert_eq!(legacy.sync_ui_scale_updated_at_ms, 42);
+        assert!(legacy.sync_session_state);
+        assert_eq!(legacy.sync_session_state_updated_at_ms, 77);
 
         let legacy_manifest: SyncManifest = serde_json::from_str(
             r#"{

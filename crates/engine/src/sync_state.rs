@@ -1025,6 +1025,34 @@ impl Session {
         self.sync.global.sync_ui_scale
     }
 
+    /// Returns `true` when this device opts into syncing logical session state
+    /// (last opened notebook and view position) across signed-in devices.
+    #[must_use]
+    pub fn is_sync_session_state_enabled(&self) -> bool {
+        self.sync.global.sync_session_state
+    }
+
+    /// Updates the per-device opt-in toggle for syncing logical session state.
+    /// Persisted strictly locally on this device (`active_session.json` / Web IndexedDB)
+    /// so enabling it on one device never enables it on another.
+    pub fn set_sync_session_state_enabled(&mut self, enabled: bool) {
+        if self.sync.global.sync_session_state == enabled {
+            return;
+        }
+        let now = now_unix_ms();
+        self.sync.global.sync_session_state = enabled;
+        self.sync.global.sync_session_state_updated_at_ms = now.max(
+            self.sync
+                .global
+                .sync_session_state_updated_at_ms
+                .saturating_add(1),
+        );
+        self.sync_persist_global_state();
+        self.save_current_web_bundle();
+        self.capture_active_web_delta_into_pending(true);
+        self.bump_revision();
+    }
+
     /// Updates per-device sync switches for Appearance theme, Toolbar Position, and App Scale.
     /// Enabling a switch immediately marks preferences dirty so this device's current preference
     /// pushes to other synced devices.
@@ -10223,6 +10251,7 @@ mod tests {
                 "sync_theme": true,
                 "sync_toolbar_position": true,
                 "sync_ui_scale": true,
+                "sync_session_state": true,
             }),
         )
         .unwrap();
@@ -10239,11 +10268,16 @@ mod tests {
         assert!(tab2.is_sync_theme_enabled());
         assert!(tab2.is_sync_toolbar_position_enabled());
         assert!(tab2.is_sync_ui_scale_enabled());
+        assert!(tab2.is_sync_session_state_enabled());
 
-        // Turn theme and UI scale sync back OFF on tab2 and verify monotonic IDB commit keeps tab2's newer OFF.
+        // Turn theme, UI scale, and session sync back OFF on tab2 and verify monotonic IDB commit keeps tab2's newer OFF.
         tab2.execute(
             "sync.setPreferenceSync",
-            &json!({ "sync_theme": false, "sync_ui_scale": false }),
+            &json!({
+                "sync_theme": false,
+                "sync_ui_scale": false,
+                "sync_session_state": false,
+            }),
         )
         .unwrap();
         let merged =
@@ -10251,6 +10285,92 @@ mod tests {
         assert!(!merged.sync_theme);
         assert!(merged.sync_toolbar_position);
         assert!(!merged.sync_ui_scale);
+        assert!(!merged.sync_session_state);
+    }
+
+    #[test]
+    fn sync_session_state_toggle_defaults_off_and_persists_per_device_locally() {
+        let device_a_root = temp_dir("session_sync_toggle_device_a");
+        let device_b_root = temp_dir("session_sync_toggle_device_b");
+        let acct = fake_account("u-sess-toggle", "sess@example.com", "sess_user");
+
+        // Fresh Device A install: toggle defaults to Off.
+        let mut device_a = Session::open_desktop_library(device_a_root.0.clone());
+        assert!(!device_a.is_sync_session_state_enabled());
+        let initial_status = device_a.execute("sync.status", &json!({})).unwrap();
+        assert_eq!(initial_status["syncSessionState"], json!(false));
+
+        device_a.enter_online_server_session(
+            acct.clone(),
+            SyncPullResponse {
+                server_cursor: 1,
+                user: acct.user.clone(),
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+                e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
+                e2ee_key_bundle: None,
+            },
+        );
+        assert!(!device_a.is_sync_session_state_enabled());
+
+        // Enable on Device A via command: persists strictly locally without dirtying studio_prefs.
+        let resp = device_a
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_session_state": true }),
+            )
+            .unwrap();
+        assert_eq!(resp["syncSessionState"], json!(true));
+        assert!(device_a.is_sync_session_state_enabled());
+        assert_eq!(
+            device_a.cloud_pending_changes_count(),
+            0,
+            "toggling local opt-in must not dirty studio_prefs push"
+        );
+        device_a.flush_for_exit();
+        drop(device_a);
+
+        // Device A restart restores On from device-local active_session.json.
+        let mut reopened_a = Session::open_desktop_library(device_a_root.0.clone());
+        assert!(reopened_a.is_sync_session_state_enabled());
+        let active_session_raw =
+            std::fs::read_to_string(device_a_root.0.join(papercraft_sync::GLOBAL_SYNC_FILE))
+                .unwrap();
+        assert!(active_session_raw.contains("\"sync_session_state\": true"));
+
+        // Turning it back Off on Device A persists across restart.
+        reopened_a
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "syncSessionState": false }),
+            )
+            .unwrap();
+        reopened_a.flush_for_exit();
+        drop(reopened_a);
+        let reopened_a_off = Session::open_desktop_library(device_a_root.0.clone());
+        assert!(!reopened_a_off.is_sync_session_state_enabled());
+
+        // Fresh Device B signing into the same Server account STILL defaults to Off (per-device opt-in).
+        let mut device_b = Session::open_desktop_library(device_b_root.0.clone());
+        device_b.enter_online_server_session(
+            acct.clone(),
+            SyncPullResponse {
+                server_cursor: 1,
+                user: acct.user,
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+                e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
+                e2ee_key_bundle: None,
+            },
+        );
+        assert!(
+            !device_b.is_sync_session_state_enabled(),
+            "enabling session sync on Device A must never auto-enable Device B"
+        );
     }
 
     #[test]

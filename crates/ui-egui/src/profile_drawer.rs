@@ -12,7 +12,8 @@ use crate::account_modal::{
     render_accounts_switcher_section, render_auth_banners, render_expired_session_reauth_box,
 };
 use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
+    Icon, SwitchLayout, SwitchOption, ToggleSwitchRowSpec, compact_icon_button, paint_icon,
+    segmented_switch, toggle_switch_row_detailed,
 };
 use crate::modal::{danger_action_button, primary_action_button, secondary_action_button};
 use crate::sync_worker::complete_sign_out;
@@ -387,6 +388,10 @@ fn draw_active_account_summary_card(
                 cloud_pending,
                 t,
             );
+            if summary.signed_in {
+                ui.add_space(8.0);
+                draw_session_state_sync_toggle(app, ui, t);
+            }
             ui.add_space(8.0);
             draw_active_account_actions(app, ui, summary, t);
             draw_active_account_alerts(app, ui, active_acct.as_ref(), cloud_pending, t);
@@ -578,6 +583,31 @@ fn draw_active_account_edit_button(
     {
         app.view.account.modal_mode = AccountModalMode::Edit;
         crate::modal::open(app, crate::modal::ActiveModal::AccountSync);
+    }
+}
+
+fn draw_session_state_sync_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let mut sync_session = app.session.is_sync_session_state_enabled();
+    let resp = toggle_switch_row_detailed(
+        ui,
+        "profile_sync_session_state_switch",
+        ToggleSwitchRowSpec {
+            label: "Sync session state",
+            subtitle: Some(
+                "Share your last open notebook and page view on this device. Window layout stays local.",
+            ),
+            tooltip: "Opt-in per device. When on, syncs your last opened notebook and view position across signed-in devices that also enable this toggle. Desktop window size, state, and monitor always stay local.",
+            enabled: true,
+            min_height: 0.0,
+        },
+        &mut sync_session,
+        t,
+    );
+    if resp.changed() {
+        let _ = app.session.execute(
+            "sync.setPreferenceSync",
+            &serde_json::json!({ "sync_session_state": sync_session }),
+        );
     }
 }
 
@@ -2230,6 +2260,171 @@ mod tests {
         assert!(
             text_with_bob.contains("https://sync.example.com"),
             "expected inactive server account row to display its server URL visibly:\n{text_with_bob}"
+        );
+    }
+
+    #[test]
+    fn session_state_sync_toggle_shows_only_for_signed_in_server_card_and_toggles_per_device() {
+        fn find_label_rect(shapes: &[ClippedShape], needle: &str) -> Option<egui::Rect> {
+            fn visit(shape: &Shape, needle: &str) -> Option<egui::Rect> {
+                match shape {
+                    Shape::Text(text) if text.galley.text() == needle => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    Shape::Vec(items) => items.iter().find_map(|item| visit(item, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, needle))
+        }
+
+        fn run_drawer(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            events: Vec<egui::Event>,
+            time_s: &mut f64,
+        ) -> Vec<ClippedShape> {
+            *time_s += 0.05;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 960.0),
+                )),
+                events,
+                time: Some(*time_s),
+                predicted_dt: 0.05,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
+                crate::inspector::show(app, ui);
+            });
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        }
+
+        let ctx = egui::Context::default();
+        let mut session = papercraft_engine::Session::open_web_cache(None);
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &serde_json::json!({ "nickname": "LocalUser" }),
+            )
+            .unwrap();
+        let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
+        app.view.active_modal = None;
+        crate::open_profile_drawer(&mut app);
+
+        // 1. Local-only / signed-out user: default is Off and toggle MUST NOT appear.
+        assert!(!app.session.is_sync_session_state_enabled());
+        let local_text = render_drawer_text(&ctx, &mut app);
+        assert!(
+            !local_text.contains("Sync session state"),
+            "signed-out local account card must not render session sync toggle:\n{local_text}"
+        );
+
+        // 2. Sign in to a Server account: toggle appears inside the logged-in Server card, Off by default.
+        let acct = ActiveAccountSession {
+            server_url: DEFAULT_SERVER_URL.to_string(),
+            user: UserProfile {
+                user_id: "u-session-toggle".to_string(),
+                email: Some("alex@example.com".to_string()),
+                username: "alex_sync".to_string(),
+                display_name: "Alex Sync".to_string(),
+                created_at_ms: 1000,
+                must_change_password: false,
+                e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
+            },
+            access_token: "acc-tok".to_string(),
+            refresh_token: "ref-tok".to_string(),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "Desktop".to_string(),
+            last_auth_ms: 1000,
+            server_id: None,
+        };
+        app.session.enter_online_server_session(
+            acct.clone(),
+            SyncPullResponse {
+                server_cursor: 0,
+                user: acct.user,
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+                e2ee_state: Default::default(),
+                encryption_mode: Default::default(),
+                e2ee_key_bundle: None,
+            },
+        );
+        assert!(
+            !app.session.is_sync_session_state_enabled(),
+            "session state sync toggle must default to Off on every device"
+        );
+
+        let mut time_s = 1.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            shapes = run_drawer(&ctx, &mut app, Vec::new(), &mut time_s);
+        }
+        let toggle_rect = find_label_rect(&shapes, "Sync session state")
+            .expect("logged-in Server account card must render `Sync session state`");
+        let notebooks_rect = find_label_rect(&shapes, "Notebooks")
+            .expect("Server account card must render Notebooks detail");
+        let sign_out_rect = find_label_rect(&shapes, "Sign Out")
+            .expect("Server account card must render Sign Out button");
+        assert!(
+            notebooks_rect.center().y < toggle_rect.center().y
+                && toggle_rect.center().y < sign_out_rect.center().y,
+            "toggle should sit inside the Server account card between details and actions: \
+             notebooks={notebooks_rect:?}, toggle={toggle_rect:?}, sign_out={sign_out_rect:?}"
+        );
+
+        // 3. Click the toggle row to enable, then click again to disable.
+        let click_pos = toggle_rect.center();
+        for expected in [true, false] {
+            let _ = run_drawer(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut time_s,
+            );
+            let _ = run_drawer(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut time_s,
+            );
+            assert_eq!(app.session.is_sync_session_state_enabled(), expected);
+        }
+
+        // 4. Sign out back to local profile: toggle disappears again.
+        assert!(app.session.sign_out_from_server_session());
+        let mut signed_out_shapes = Vec::new();
+        for _ in 0..8 {
+            signed_out_shapes = run_drawer(&ctx, &mut app, Vec::new(), &mut time_s);
+        }
+        let signed_out_text = collect_text(&signed_out_shapes);
+        assert!(
+            !signed_out_text.contains("Sync session state"),
+            "signed-out local card must hide session sync toggle again:\n{signed_out_text}"
         );
     }
 }

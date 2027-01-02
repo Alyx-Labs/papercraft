@@ -674,7 +674,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "sync.setPreferenceSync",
         label: "Set Per-Device Preference Sync Options",
-        description: "Choose whether this device syncs Appearance theme settings, Toolbar Position, and App Scale across signed-in devices",
+        description: "Choose whether this device syncs Appearance theme settings, Toolbar Position, App Scale, and logical session state across signed-in devices",
     },
     CommandSpec {
         id: "sync.signOut",
@@ -9442,6 +9442,8 @@ struct SetPreferenceSyncParams {
     sync_toolbar_position: Option<bool>,
     #[serde(alias = "syncUiScale")]
     sync_ui_scale: Option<bool>,
+    #[serde(alias = "syncSessionState")]
+    sync_session_state: Option<bool>,
 }
 
 fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
@@ -9467,6 +9469,7 @@ fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
         "syncTheme": session.is_sync_theme_enabled(),
         "syncToolbarPosition": session.is_sync_toolbar_position_enabled(),
         "syncUiScale": session.is_sync_ui_scale_enabled(),
+        "syncSessionState": session.is_sync_session_state_enabled(),
     }))
 }
 
@@ -9502,17 +9505,27 @@ fn cmd_sync_set_preference_sync(
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: SetPreferenceSyncParams = parse_params(id, params)?;
-    if p.sync_theme.is_none() && p.sync_toolbar_position.is_none() && p.sync_ui_scale.is_none() {
+    if p.sync_theme.is_none()
+        && p.sync_toolbar_position.is_none()
+        && p.sync_ui_scale.is_none()
+        && p.sync_session_state.is_none()
+    {
         return Err(invalid(
             id,
-            "requires at least one of `sync_theme`, `sync_toolbar_position`, or `sync_ui_scale`",
+            "requires at least one of `sync_theme`, `sync_toolbar_position`, `sync_ui_scale`, or `sync_session_state`",
         ));
     }
-    session.set_preference_sync_options(p.sync_theme, p.sync_toolbar_position, p.sync_ui_scale);
+    if p.sync_theme.is_some() || p.sync_toolbar_position.is_some() || p.sync_ui_scale.is_some() {
+        session.set_preference_sync_options(p.sync_theme, p.sync_toolbar_position, p.sync_ui_scale);
+    }
+    if let Some(sync_session) = p.sync_session_state {
+        session.set_sync_session_state_enabled(sync_session);
+    }
     Ok(json!({
         "syncTheme": session.is_sync_theme_enabled(),
         "syncToolbarPosition": session.is_sync_toolbar_position_enabled(),
         "syncUiScale": session.is_sync_ui_scale_enabled(),
+        "syncSessionState": session.is_sync_session_state_enabled(),
     }))
 }
 
