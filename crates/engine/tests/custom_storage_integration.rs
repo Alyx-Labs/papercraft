@@ -544,6 +544,7 @@ fn build_single_doc_pull(
         }],
         folders: Vec::new(),
         studio_prefs: None,
+        session_state: None,
         e2ee_state: Default::default(),
         encryption_mode: Default::default(),
         e2ee_key_bundle: None,
@@ -583,6 +584,8 @@ fn build_single_upload_outcome(
         downloaded_folders: Vec::new(),
         updated_prefs: None,
         ack_prefs: None,
+        updated_session_state: None,
+        ack_session_state: None,
         pushed_count: 1,
         pulled_count: 0,
         synced_at_ms: 9_000,
@@ -1418,4 +1421,28 @@ fn desktop_window_state_stays_local_outside_synced_folders_and_isolated_from_ses
     );
     assert_eq!(resolved.target_monitor.id, primary.id);
     assert_eq!(resolved.mode, papercraft_sync::DesktopWindowMode::Maximized);
+
+    // Manual folder sync user's `sync_manifest.json` must also stay free of desktop window
+    // metadata and session-state sync fields.
+    let manifest_path = synced_b.join(papercraft_sync::SYNC_MANIFEST_FILE);
+    if manifest_path.is_file() {
+        let manifest_raw = fs::read_to_string(&manifest_path).unwrap();
+        for forbidden in [
+            "normal_geometry",
+            "last_monitor",
+            "outer_x",
+            "outer_y",
+            "frame_chrome_size",
+            "maximized",
+            "coordinate_space",
+            "session_state_version",
+            "session_state_hash",
+            "session_state_dirty",
+        ] {
+            assert!(
+                !manifest_raw.contains(forbidden),
+                "manual folder sync_manifest.json must never contain `{forbidden}`"
+            );
+        }
+    }
 }

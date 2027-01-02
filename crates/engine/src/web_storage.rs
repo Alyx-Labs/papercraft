@@ -1169,6 +1169,17 @@ pub(crate) fn merge_manifests_monotonically(
         }
     }
     out.prefs_dirty = local.prefs_dirty || incoming.prefs_dirty;
+    out.session_state_version = local
+        .session_state_version
+        .max(incoming.session_state_version);
+    if incoming.session_state_version > local.session_state_version {
+        if !incoming.session_state_hash.is_empty() {
+            out.session_state_hash = incoming.session_state_hash.clone();
+        }
+    } else if out.session_state_hash.is_empty() {
+        out.session_state_hash = incoming.session_state_hash.clone();
+    }
+    out.session_state_dirty = local.session_state_dirty || incoming.session_state_dirty;
     out.last_sync_at_ms = match (local.last_sync_at_ms, incoming.last_sync_at_ms) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
@@ -3861,6 +3872,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4692,6 +4704,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -5752,6 +5765,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,

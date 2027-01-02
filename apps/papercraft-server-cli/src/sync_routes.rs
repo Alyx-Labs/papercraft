@@ -26,6 +26,10 @@ pub struct WaitQuery {
     #[serde(default)]
     pub prefs_version: u64,
     #[serde(default)]
+    pub session_state_version: u64,
+    #[serde(default)]
+    pub watch_session_state: bool,
+    #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 
@@ -77,28 +81,40 @@ pub async fn sync_wait(
 
     let db = state.db.clone();
     let uid_for_db = user_id.clone();
-    let (db_cursor, db_prefs_ver) =
+    let (db_cursor, db_prefs_ver, db_session_state_ver) =
         tokio::task::spawn_blocking(move || db.sync_watermark(&uid_for_db))
             .await
             .map_err(|e| ApiError::internal(format!("sync wait task failed: {e}")))?
             .map_err(ApiError::from)?;
 
-    if db_cursor > query.since || db_prefs_ver > query.prefs_version {
+    let session_state_advanced =
+        |ver: u64| query.watch_session_state && ver > query.session_state_version;
+
+    if db_cursor > query.since
+        || db_prefs_ver > query.prefs_version
+        || session_state_advanced(db_session_state_ver)
+    {
         return Ok(Json(SyncWaitResponse {
             changed: true,
             server_cursor: db_cursor,
             prefs_version: db_prefs_ver,
+            session_state_version: db_session_state_ver,
         }));
     }
 
     let mut latest = *rx.borrow_and_update();
     latest.cursor = latest.cursor.max(db_cursor);
     latest.prefs_version = latest.prefs_version.max(db_prefs_ver);
-    if latest.cursor > query.since || latest.prefs_version > query.prefs_version {
+    latest.session_state_version = latest.session_state_version.max(db_session_state_ver);
+    if latest.cursor > query.since
+        || latest.prefs_version > query.prefs_version
+        || session_state_advanced(latest.session_state_version)
+    {
         return Ok(Json(SyncWaitResponse {
             changed: true,
             server_cursor: latest.cursor,
             prefs_version: latest.prefs_version,
+            session_state_version: latest.session_state_version,
         }));
     }
 
@@ -110,11 +126,17 @@ pub async fn sync_wait(
                 let cur = *rx.borrow_and_update();
                 latest.cursor = latest.cursor.max(cur.cursor);
                 latest.prefs_version = latest.prefs_version.max(cur.prefs_version);
-                if latest.cursor > query.since || latest.prefs_version > query.prefs_version {
+                latest.session_state_version =
+                    latest.session_state_version.max(cur.session_state_version);
+                if latest.cursor > query.since
+                    || latest.prefs_version > query.prefs_version
+                    || session_state_advanced(latest.session_state_version)
+                {
                     return Ok(Json(SyncWaitResponse {
                         changed: true,
                         server_cursor: latest.cursor,
                         prefs_version: latest.prefs_version,
+                        session_state_version: latest.session_state_version,
                     }));
                 }
             }
@@ -123,6 +145,7 @@ pub async fn sync_wait(
                     changed: false,
                     server_cursor: latest.cursor,
                     prefs_version: latest.prefs_version,
+                    session_state_version: latest.session_state_version,
                 }));
             }
         }
@@ -148,6 +171,7 @@ pub async fn sync_push(
         UserSyncWatermark {
             cursor: res.server_cursor,
             prefs_version: res.prefs_version,
+            session_state_version: res.session_state_version,
         },
     );
 
@@ -178,6 +202,7 @@ pub async fn sync_prune_to_local(
         UserSyncWatermark {
             cursor: res.server_cursor,
             prefs_version: 0,
+            session_state_version: 0,
         },
     );
     Ok(Json(res))
@@ -257,6 +282,7 @@ pub async fn finalize_e2ee_upgrade(
         UserSyncWatermark {
             cursor: resp.server_cursor,
             prefs_version: 0,
+            session_state_version: 0,
         },
     );
     Ok(Json(resp))

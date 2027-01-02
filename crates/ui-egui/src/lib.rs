@@ -8786,6 +8786,93 @@ pub(crate) fn apply_startup_logical_session_restore(app: &mut PaperCraftApp) {
     }
 }
 
+/// Applies a remote logical session state received from another opted-in device during a sync
+/// cycle (reopening the synced notebook and restoring its page and camera view) when
+/// `Sync session state` is enabled on this device and the user is not mid-interaction.
+pub(crate) fn apply_remote_logical_session_restore(app: &mut PaperCraftApp) {
+    let Some(outcome) = app.session.take_pending_remote_session_restore() else {
+        return;
+    };
+    if !app.session.is_sync_session_state_enabled() {
+        return;
+    }
+    let can_navigate_live = app.session.live_stroke.is_none()
+        && app.session.live_eraser.is_none()
+        && !app.view.text_editing
+        && !app.view.pan_dragging
+        && !app.view.finger_pan_engaged
+        && !app.view.multi_touch_camera.engaged
+        && app.view.active_modal.is_none();
+    if !can_navigate_live {
+        return;
+    }
+    if let papercraft_engine::StartupRestoreOutcome::ReopenNotebook {
+        notebook_index,
+        notebook_id,
+        view,
+    } = outcome
+    {
+        if app.session.needs_initial_nickname()
+            || notebook_index >= app.session.notebooks.len()
+            || app.session.notebooks[notebook_index].id != notebook_id
+        {
+            return;
+        }
+        if app.session.active_notebook != notebook_index || app.session.doc.id != notebook_id {
+            let _ = app
+                .session
+                .execute("notebook.select", &json!({ "index": notebook_index }));
+        }
+        let max_page = app.session.doc.page_count().saturating_sub(1);
+        let clamped_page = view.page_index.min(max_page);
+        if app.session.doc.active_page_index() != clamped_page {
+            let _ = app
+                .session
+                .execute("page.select", &json!({ "index": clamped_page }));
+        }
+        let clamped_view =
+            papercraft_engine::NotebookViewPosition::new(clamped_page, view.zoom, view.pan);
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        app.view.active_camera_notebook_id = Some(notebook_id.clone());
+        if let (Some(zoom), Some(pan)) = (clamped_view.zoom, clamped_view.pan)
+            && is_valid_camera_state(zoom, pan)
+        {
+            app.view.zoom = zoom;
+            app.view.pan = pan;
+            app.session.zoom = zoom;
+            app.view.fit_requested = false;
+            app.view.restored_camera_needs_bounds_check = true;
+            app.view
+                .notebook_cameras
+                .insert(notebook_id.clone(), NotebookCameraState { zoom, pan });
+        } else {
+            app.view.fit_requested = true;
+            app.view.restored_camera_needs_bounds_check = false;
+        }
+        app.view.motion.camera_glide = None;
+        app.view.motion.fit_glide_requested = false;
+        app.view.cached_page_key = (
+            app.session.active_notebook,
+            app.session.doc.active_page_index(),
+        );
+        app.view.notebook_title_draft = app.session.doc.title.clone();
+        app.view.notebook_cover_draft = app.session.doc.cover;
+        app.view.notebook_folder_draft = app.session.doc.folder_path.clone();
+        app.view.notebook_favorite_draft = app.session.doc.favorite;
+        app.view.notebook_tags_draft = app.session.doc.tags.clone();
+        app.view.notebook_tag_input_draft.clear();
+        app.view.export_path_stem = inspector::title_to_export_stem(&app.session.doc.title);
+        navigation::record_editor_origin_on_open(app, true, notebook_index);
+        tab_strip::sync_open_tabs(app);
+        app.last_persisted_logical_session = Some(
+            papercraft_engine::LogicalSessionState::with_notebook(notebook_id, clamped_view, 0),
+        );
+        app.local_session_dirty_since_s = None;
+        app.mesh_cache.clear();
+    }
+}
+
 pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     canvas::commit_pending_text(app);
     app.view.text_insert_mode = false;
@@ -13656,6 +13743,8 @@ mod tests {
             downloaded_folders: Vec::new(),
             updated_prefs: None,
             ack_prefs: None,
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             pulled_count: 0,
             synced_at_ms: 1000,

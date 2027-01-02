@@ -351,13 +351,22 @@ impl SyncHttpClient {
         session: &ActiveAccountSession,
         since_cursor: u64,
         prefs_version: u64,
+        session_state_version: u64,
+        watch_session_state: bool,
         timeout_ms: u64,
     ) -> Result<SyncWaitResponse, SyncError> {
         let clamped_timeout = timeout_ms.clamp(1_000, 25_000);
-        let url = format!(
-            "{}/api/v1/sync/wait?since={since_cursor}&prefs_version={prefs_version}&timeout_ms={clamped_timeout}",
-            session.server_url
-        );
+        let url = if watch_session_state {
+            format!(
+                "{}/api/v1/sync/wait?since={since_cursor}&prefs_version={prefs_version}&session_state_version={session_state_version}&watch_session_state=true&timeout_ms={clamped_timeout}",
+                session.server_url
+            )
+        } else {
+            format!(
+                "{}/api/v1/sync/wait?since={since_cursor}&prefs_version={prefs_version}&timeout_ms={clamped_timeout}",
+                session.server_url
+            )
+        };
         let resp = self
             .agent
             .get(&url)
@@ -396,14 +405,24 @@ impl SyncHttpClient {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn wait_changes_with_refresh(
         &self,
         session: &mut ActiveAccountSession,
         since_cursor: u64,
         prefs_version: u64,
+        session_state_version: u64,
+        watch_session_state: bool,
         timeout_ms: u64,
     ) -> Result<(SyncWaitResponse, bool), SyncError> {
-        match self.wait_changes(session, since_cursor, prefs_version, timeout_ms) {
+        match self.wait_changes(
+            session,
+            since_cursor,
+            prefs_version,
+            session_state_version,
+            watch_session_state,
+            timeout_ms,
+        ) {
             Ok(resp) => Ok((resp, false)),
             Err(SyncError::Unauthorized(_)) => {
                 *session = self.refresh(
@@ -411,7 +430,14 @@ impl SyncHttpClient {
                     &session.refresh_token,
                     &session.device_name,
                 )?;
-                let resp = self.wait_changes(session, since_cursor, prefs_version, timeout_ms)?;
+                let resp = self.wait_changes(
+                    session,
+                    since_cursor,
+                    prefs_version,
+                    session_state_version,
+                    watch_session_state,
+                    timeout_ms,
+                )?;
                 Ok((resp, true))
             }
             Err(err) => Err(err),
@@ -757,11 +783,14 @@ impl SyncHttpClient {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn wait_changes(
         &self,
         _session: &ActiveAccountSession,
         _since_cursor: u64,
         _prefs_version: u64,
+        _session_state_version: u64,
+        _watch_session_state: bool,
         _timeout_ms: u64,
     ) -> Result<SyncWaitResponse, SyncError> {
         Err(SyncError::Network(
@@ -789,11 +818,14 @@ impl SyncHttpClient {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn wait_changes_with_refresh(
         &self,
         _session: &mut ActiveAccountSession,
         _since_cursor: u64,
         _prefs_version: u64,
+        _session_state_version: u64,
+        _watch_session_state: bool,
         _timeout_ms: u64,
     ) -> Result<(SyncWaitResponse, bool), SyncError> {
         Err(SyncError::Network(

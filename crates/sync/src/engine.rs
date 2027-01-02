@@ -4,10 +4,11 @@ use std::ops::Range;
 use papercraft_doc::{Document, NotebookPage};
 use papercraft_sync_protocol::{
     AcceptedFolderSync, ConflictNotebookSync, LocalNotebookChange, LocalPrefsPush,
-    MAX_PUSH_BATCH_SIZE, RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord,
-    ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
-    SyncPushResponse, UserProfile, canonical_document_all_hashes, canonical_document_hash,
-    canonical_document_page_hashes, now_unix_ms,
+    LocalSessionStatePush, MAX_PUSH_BATCH_SIZE, RemoteFolderRecord, RemoteNotebookRecord,
+    RemotePrefsRecord, RemoteSessionStateRecord, ServerCompatibilityStatus, ServerInfoResponse,
+    SyncPullResponse, SyncPushRequest, SyncPushResponse, UserProfile,
+    canonical_document_all_hashes, canonical_document_hash, canonical_document_page_hashes,
+    now_unix_ms,
 };
 
 use crate::client::SyncHttpClient;
@@ -42,6 +43,7 @@ pub struct SyncCycleDriver {
     item_order: Vec<String>,
     pending_tombstones: Vec<NotebookTombstone>,
     working_prefs_push: Option<LocalPrefsPush>,
+    working_session_state_push: Option<LocalSessionStatePush>,
     changes: Vec<LocalNotebookChange>,
     ranges: Vec<Range<usize>>,
     cursor: usize,
@@ -56,6 +58,7 @@ pub struct SyncCycleDriver {
     pre_pull_user: Option<UserProfile>,
     pre_pull_folders: Vec<RemoteFolderRecord>,
     pre_pull_prefs: Option<RemotePrefsRecord>,
+    pre_pull_session_state: Option<RemoteSessionStateRecord>,
     accum: PushAccum,
 }
 
@@ -101,6 +104,7 @@ impl SyncCycleDriver {
             item_order,
             pending_tombstones: batch.tombstones.clone(),
             working_prefs_push: batch.prefs_push.clone(),
+            working_session_state_push: batch.session_state_push.clone(),
             changes: Vec::new(),
             ranges: Vec::new(),
             cursor: 0,
@@ -115,6 +119,7 @@ impl SyncCycleDriver {
             pre_pull_user: None,
             pre_pull_folders: Vec::new(),
             pre_pull_prefs: None,
+            pre_pull_session_state: None,
             accum: PushAccum::default(),
         };
         driver.rebuild_push_plan(batch, true);
@@ -181,6 +186,7 @@ impl SyncCycleDriver {
         self.pre_pull_user = Some(pull_resp.user.clone());
         self.pre_pull_folders = pull_resp.folders;
         self.pre_pull_prefs = pull_resp.studio_prefs.clone();
+        self.pre_pull_session_state = pull_resp.session_state.clone();
 
         if let Some(ref remote_prefs) = pull_resp.studio_prefs
             && let Some(ref local_prefs) = self.working_prefs_push
@@ -188,6 +194,28 @@ impl SyncCycleDriver {
         {
             self.accum.ack_prefs = Some((remote_prefs.version, remote_prefs.content_hash.clone()));
             self.working_prefs_push = None;
+        }
+        if let Some(ref remote_ss) = pull_resp.session_state
+            && let Some(ref mut local_ss) = self.working_session_state_push
+        {
+            if remote_ss.content_hash == local_ss.content_hash {
+                self.accum.ack_session_state =
+                    Some((remote_ss.version, remote_ss.content_hash.clone()));
+                self.working_session_state_push = None;
+            } else if remote_ss.version > local_ss.base_version {
+                let local_ts = local_ss.state.as_ref().map_or(0, |s| s.updated_at_ms);
+                let remote_ts = remote_ss
+                    .state
+                    .as_ref()
+                    .map_or(remote_ss.updated_at_ms, |s| {
+                        s.updated_at_ms.max(remote_ss.updated_at_ms)
+                    });
+                if local_ts > remote_ts {
+                    local_ss.base_version = remote_ss.version;
+                } else {
+                    self.working_session_state_push = None;
+                }
+            }
         }
 
         let tombstone_ids: HashSet<String> = self
@@ -297,7 +325,9 @@ impl SyncCycleDriver {
         self.cursor = 0;
         self.prefs_only_pending = include_meta
             && self.changes.is_empty()
-            && (self.working_prefs_push.is_some() || !batch.folder_changes.is_empty());
+            && (self.working_prefs_push.is_some()
+                || self.working_session_state_push.is_some()
+                || !batch.folder_changes.is_empty());
     }
 
     fn rebuild_retry_push_plan(&mut self) {
@@ -329,6 +359,7 @@ impl SyncCycleDriver {
                 changes: Vec::new(),
                 folders: batch.folder_changes.clone(),
                 studio_prefs: self.working_prefs_push.clone(),
+                session_state: self.working_session_state_push.clone(),
                 force_overwrite: batch.force_overwrite,
             });
         }
@@ -336,6 +367,11 @@ impl SyncCycleDriver {
         let include_meta = !self.sent_initial_meta && self.cursor == 0;
         let prefs_for_chunk = if include_meta {
             self.working_prefs_push.clone()
+        } else {
+            None
+        };
+        let session_state_for_chunk = if include_meta {
+            self.working_session_state_push.clone()
         } else {
             None
         };
@@ -350,6 +386,7 @@ impl SyncCycleDriver {
             changes: self.changes[range].to_vec(),
             folders: folders_for_chunk,
             studio_prefs: prefs_for_chunk,
+            session_state: session_state_for_chunk,
             force_overwrite: batch.force_overwrite,
         })
     }
@@ -367,20 +404,34 @@ impl SyncCycleDriver {
         } else {
             None
         };
+        let sent_session_state = if include_meta {
+            self.working_session_state_push.as_ref()
+        } else {
+            None
+        };
 
         self.accum.highest_cursor = self.accum.highest_cursor.max(resp.server_cursor);
         let clean_chunk = resp.conflicts.is_empty()
             && resp.folder_conflicts.is_empty()
-            && resp.prefs_conflict.is_none();
+            && resp.prefs_conflict.is_none()
+            && resp.session_state_conflict.is_none();
         let known_prefs_ver = self
             .pre_pull_prefs
             .as_ref()
             .map_or(0, |p| p.version)
             .max(self.accum.ack_prefs.as_ref().map_or(0, |(v, _)| *v));
         let concurrent_prefs_change = sent_prefs.is_none() && resp.prefs_version > known_prefs_ver;
+        let known_ss_ver = self
+            .pre_pull_session_state
+            .as_ref()
+            .map_or(0, |s| s.version)
+            .max(self.accum.ack_session_state.as_ref().map_or(0, |(v, _)| *v));
+        let concurrent_ss_change =
+            sent_session_state.is_none() && resp.session_state_version > known_ss_ver;
         if !self.need_final_pull
             && clean_chunk
             && !concurrent_prefs_change
+            && !concurrent_ss_change
             && let Some(cursor_before) = resp.cursor_before_push
             && cursor_before <= self.last_pulled_cursor
         {
@@ -388,7 +439,7 @@ impl SyncCycleDriver {
         } else {
             self.need_final_pull = true;
         }
-        record_prefs_and_folders(&resp, sent_prefs, &mut self.accum);
+        record_prefs_and_folders(&resp, sent_prefs, sent_session_state, &mut self.accum);
 
         for acc in resp.accepted {
             self.accum.pushed_count += 1;
@@ -502,6 +553,7 @@ impl SyncCycleDriver {
             notebooks: Vec::new(),
             folders: std::mem::take(&mut self.pre_pull_folders),
             studio_prefs: self.pre_pull_prefs.take(),
+            session_state: self.pre_pull_session_state.take(),
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
             encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             e2ee_key_bundle: None,
@@ -538,6 +590,18 @@ impl SyncCycleDriver {
             self.accum.prefs_conflict,
             self.accum.ack_prefs.as_ref(),
         );
+        let merged_pull_session_state =
+            match (self.pre_pull_session_state.take(), pull_resp.session_state) {
+                (Some(a), Some(b)) => Some(if b.version >= a.version { b } else { a }),
+                (None, Some(b)) => Some(b),
+                (Some(a), None) => Some(a),
+                (None, None) => None,
+            };
+        let updated_session_state = select_pulled_session_state(
+            merged_pull_session_state,
+            self.accum.session_state_conflict,
+            self.accum.ack_session_state.as_ref(),
+        );
         let new_cursor = pull_resp.server_cursor.max(self.accum.highest_cursor);
 
         SyncCycleOutcome {
@@ -561,6 +625,8 @@ impl SyncCycleDriver {
             downloaded_folders,
             updated_prefs,
             ack_prefs: self.accum.ack_prefs,
+            updated_session_state,
+            ack_session_state: self.accum.ack_session_state,
             pushed_count: self.accum.pushed_count,
             synced_at_ms: now_unix_ms(),
         }
@@ -768,6 +834,8 @@ pub fn outcome_from_full_pull(
         downloaded_folders: pull_resp.folders,
         updated_prefs: pull_resp.studio_prefs,
         ack_prefs: None,
+        updated_session_state: pull_resp.session_state,
+        ack_session_state: None,
         pushed_count: 0,
         synced_at_ms: now_unix_ms(),
     }
@@ -786,6 +854,8 @@ struct PushAccum {
     conflict_updates: Vec<RemoteNotebookUpdate>,
     ack_prefs: Option<(u64, String)>,
     prefs_conflict: Option<RemotePrefsRecord>,
+    ack_session_state: Option<(u64, String)>,
+    session_state_conflict: Option<RemoteSessionStateRecord>,
     highest_cursor: u64,
     pushed_count: usize,
 }
@@ -966,6 +1036,7 @@ fn plan_push_chunk_ranges(
 fn record_prefs_and_folders(
     resp: &SyncPushResponse,
     sent_prefs: Option<&LocalPrefsPush>,
+    sent_session_state: Option<&LocalSessionStatePush>,
     accum: &mut PushAccum,
 ) {
     if let Some(ref conflict_prefs) = resp.prefs_conflict {
@@ -978,6 +1049,17 @@ fn record_prefs_and_folders(
         }
     } else if let Some(prefs) = sent_prefs {
         accum.ack_prefs = Some((resp.prefs_version, prefs.content_hash.clone()));
+    }
+    if let Some(ref conflict_ss) = resp.session_state_conflict {
+        let should_take = accum
+            .session_state_conflict
+            .as_ref()
+            .is_none_or(|cur| conflict_ss.version >= cur.version);
+        if should_take {
+            accum.session_state_conflict = Some(conflict_ss.clone());
+        }
+    } else if let Some(ss) = sent_session_state {
+        accum.ack_session_state = Some((resp.session_state_version, ss.content_hash.clone()));
     }
     accum
         .accepted_folders
@@ -1092,6 +1174,25 @@ fn select_pulled_prefs(
     // the final pull). Returning it would roll freshly pushed local prefs back and then forward
     // again on the next watch-triggered pull, causing visible UI ping-pong.
     if let Some((acked_ver, _)) = ack_prefs
+        && best.version <= *acked_ver
+    {
+        return None;
+    }
+    Some(best)
+}
+
+fn select_pulled_session_state(
+    pulled: Option<RemoteSessionStateRecord>,
+    conflict: Option<RemoteSessionStateRecord>,
+    ack_session_state: Option<&(u64, String)>,
+) -> Option<RemoteSessionStateRecord> {
+    let best = match (pulled, conflict) {
+        (Some(p), Some(c)) => Some(if c.version > p.version { c } else { p }),
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }?;
+    if let Some((acked_ver, _)) = ack_session_state
         && best.version <= *acked_ver
     {
         return None;
@@ -1230,6 +1331,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
 
@@ -1252,6 +1354,7 @@ mod tests {
             ],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
             encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
             e2ee_key_bundle: None,
@@ -1286,6 +1389,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -1347,6 +1452,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
 
@@ -1368,6 +1474,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -1399,6 +1507,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -1440,6 +1550,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
 
@@ -1462,6 +1573,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -1492,6 +1604,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -1519,6 +1633,7 @@ mod tests {
                 ],
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -1553,6 +1668,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &force_batch,
         );
@@ -1581,6 +1698,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
         let user = UserProfile {
@@ -1603,6 +1721,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -1631,6 +1750,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -1648,6 +1769,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -1672,6 +1794,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 0,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -1711,6 +1835,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
 
@@ -1841,6 +1966,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
 
@@ -1940,6 +2066,7 @@ mod tests {
                 encrypted_prefs_b64: None,
                 ciphertext_sha256: None,
             }),
+            session_state_push: None,
             force_overwrite: false,
         };
 
@@ -1958,6 +2085,7 @@ mod tests {
                     encrypted_prefs_b64: None,
                     ciphertext_sha256: None,
                 }),
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -1982,6 +2110,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 6,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -2013,6 +2143,7 @@ mod tests {
                     encrypted_prefs_b64: None,
                     ciphertext_sha256: None,
                 }),
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -2029,6 +2160,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 6,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -2046,6 +2179,7 @@ mod tests {
                     encrypted_prefs_b64: None,
                     ciphertext_sha256: None,
                 }),
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -2091,6 +2225,7 @@ mod tests {
             tombstones: Vec::new(),
             folder_changes: Vec::new(),
             prefs_push: None,
+            session_state_push: None,
             force_overwrite: false,
         };
         let user = UserProfile {
@@ -2121,6 +2256,7 @@ mod tests {
                     encrypted_prefs_b64: None,
                     ciphertext_sha256: None,
                 }),
+                session_state: None,
                 e2ee_state: papercraft_sync_protocol::E2eeAccountState::LegacyPlaintext,
                 encryption_mode: papercraft_sync_protocol::AccountEncryptionMode::Unencrypted,
                 e2ee_key_bundle: None,
@@ -2147,6 +2283,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 6,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );

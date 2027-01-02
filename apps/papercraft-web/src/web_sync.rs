@@ -246,6 +246,8 @@ async fn execute_async_command(
             session,
             since_cursor,
             prefs_version,
+            session_state_version,
+            watch_session_state,
             timeout_ms,
         } => Some(
             exec_web_watch_changes(
@@ -253,6 +255,8 @@ async fn execute_async_command(
                 session,
                 since_cursor,
                 prefs_version,
+                session_state_version,
+                watch_session_state,
                 timeout_ms,
                 storage_ctrl,
             )
@@ -883,6 +887,7 @@ async fn exec_web_sync_now(
                 o.pushed_count > 0
                     || o.pulled_count > 0
                     || o.updated_prefs.is_some()
+                    || o.updated_session_state.is_some()
                     || !o.downloaded_folders.is_empty()
             });
             ctrl.broadcast_sync_lifecycle("sync_done", &ws_key_lock, had_changes);
@@ -909,11 +914,14 @@ async fn exec_web_sync_now(
     locked_result.unwrap_or(SyncWorkerEvent::SyncDeferredByPeer { session_generation })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn exec_web_watch_changes(
     session_generation: u64,
     mut session: ActiveAccountSession,
     since_cursor: u64,
     prefs_version: u64,
+    session_state_version: u64,
+    watch_session_state: bool,
     timeout_ms: u64,
     storage_ctrl: &web_storage::WebStorageController,
 ) -> SyncWorkerEvent {
@@ -925,10 +933,15 @@ async fn exec_web_watch_changes(
     {
         session = latest;
     }
-    let url = format!(
+    let mut url = format!(
         "{}/api/v1/sync/wait?since={since_cursor}&prefs_version={prefs_version}&timeout_ms={timeout_ms}",
         session.server_url
     );
+    if watch_session_state {
+        url.push_str(&format!(
+            "&session_state_version={session_state_version}&watch_session_state=true"
+        ));
+    }
     match fetch_json::<(), SyncWaitResponse>(&url, "GET", Some(&session.access_token), None).await {
         Ok(resp) => {
             if resp.changed {
@@ -936,6 +949,7 @@ async fn exec_web_watch_changes(
                     session_generation,
                     server_cursor: resp.server_cursor,
                     prefs_version: resp.prefs_version,
+                    session_state_version: resp.session_state_version,
                 }
             } else {
                 SyncWorkerEvent::WatchIdle { session_generation }

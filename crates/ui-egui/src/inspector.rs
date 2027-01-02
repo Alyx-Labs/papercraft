@@ -5122,6 +5122,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,

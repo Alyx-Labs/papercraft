@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use papercraft_doc::{Document, UserStudioConfig};
+use papercraft_doc::{Document, LogicalSessionState, UserStudioConfig};
 use papercraft_format::{load_document_bytes, save_document_bytes};
 use papercraft_sync_protocol::{
-    LocalFolderChange, LocalNotebookChange, LocalPrefsPush, RemoteFolderRecord,
-    RemoteNotebookRecord, RemotePrefsRecord, SyncPullResponse, SyncPushRequest, SyncPushResponse,
-    canonical_document_all_hashes, canonical_prefs_hash, sha256_hex,
+    LocalFolderChange, LocalNotebookChange, LocalPrefsPush, LocalSessionStatePush,
+    RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord, RemoteSessionStateRecord,
+    SyncPullResponse, SyncPushRequest, SyncPushResponse, canonical_document_all_hashes,
+    canonical_logical_session_hash, canonical_prefs_hash, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,7 @@ struct FolderSecretPayload {
 pub struct EncryptedPushMeta {
     pub notebook_hashes: HashMap<String, (String, String, String)>,
     pub prefs_plaintext_hash: Option<String>,
+    pub session_state_plaintext_hash: Option<String>,
 }
 
 /// Encrypts a plaintext [`SyncPushRequest`] into opaque `PCE1` ciphertext blobs so the server
@@ -155,6 +157,36 @@ pub fn encrypt_push_request(
         None => None,
     };
 
+    let session_state = match req.session_state {
+        Some(ss_push) => {
+            meta.session_state_plaintext_hash = Some(ss_push.content_hash.clone());
+            let plain_json = match ss_push.state {
+                Some(s) => serde_json::to_vec(&s.sanitized()).map_err(|err| {
+                    CryptoError::Encrypt(format!("encoding session_state failed: {err}"))
+                })?,
+                None => {
+                    return Err(CryptoError::InvalidEnvelope(
+                        "missing session_state payload".into(),
+                    ));
+                }
+            };
+            let sealed = ctx.seal(
+                ArtifactKind::ServerSessionStateBlob,
+                "session_state",
+                &plain_json,
+            )?;
+            let ct_hash = sha256_hex(&sealed);
+            Some(LocalSessionStatePush {
+                base_version: ss_push.base_version,
+                content_hash: ct_hash.clone(),
+                state: None,
+                encrypted_state_b64: Some(BASE64_STD.encode(&sealed)),
+                ciphertext_sha256: Some(ct_hash),
+            })
+        }
+        None => None,
+    };
+
     Ok((
         SyncPushRequest {
             client_cursor: req.client_cursor,
@@ -162,6 +194,7 @@ pub fn encrypt_push_request(
             changes,
             folders,
             studio_prefs,
+            session_state,
             force_overwrite: req.force_overwrite,
         },
         meta,
@@ -187,6 +220,9 @@ pub fn decrypt_pull_response(
 
     if let Some(prefs_rec) = resp.studio_prefs {
         resp.studio_prefs = Some(decrypt_prefs_record(ctx, prefs_rec)?);
+    }
+    if let Some(ss_rec) = resp.session_state {
+        resp.session_state = Some(decrypt_session_state_record(ctx, ss_rec)?);
     }
     Ok(resp)
 }
@@ -224,6 +260,9 @@ pub fn decrypt_push_response(
 
     if let Some(prefs_conflict) = resp.prefs_conflict {
         resp.prefs_conflict = Some(decrypt_prefs_record(ctx, prefs_conflict)?);
+    }
+    if let Some(ss_conflict) = resp.session_state_conflict {
+        resp.session_state_conflict = Some(decrypt_session_state_record(ctx, ss_conflict)?);
     }
     Ok(resp)
 }
@@ -297,4 +336,167 @@ fn decrypt_prefs_record(
         rec.encrypted_prefs_b64 = None;
     }
     Ok(rec)
+}
+
+fn decrypt_session_state_record(
+    ctx: &AccountKeyContext,
+    mut rec: RemoteSessionStateRecord,
+) -> Result<RemoteSessionStateRecord, CryptoError> {
+    if let Some(ref b64) = rec.encrypted_state_b64 {
+        let sealed = BASE64_STD
+            .decode(b64.as_bytes())
+            .map_err(|_| CryptoError::InvalidEnvelope("malformed encrypted_state_b64".into()))?;
+        let plain = ctx.open(
+            ArtifactKind::ServerSessionStateBlob,
+            "session_state",
+            &sealed,
+        )?;
+        let state: LogicalSessionState = serde_json::from_slice(&plain).map_err(|err| {
+            CryptoError::InvalidEnvelope(format!("invalid inner session_state: {err}"))
+        })?;
+        let clean = state.sanitized();
+        rec.content_hash = canonical_logical_session_hash(&clean);
+        rec.state = Some(clean);
+        rec.encrypted_state_b64 = None;
+    }
+    Ok(rec)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use papercraft_doc::{LogicalSessionState, NotebookViewPosition};
+    use papercraft_sync_protocol::{
+        AccountEncryptionMode, E2eeAccountState, LocalSessionStatePush, RemoteSessionStateRecord,
+        SyncPullResponse, SyncPushRequest, SyncPushResponse, UserProfile,
+        canonical_logical_session_hash,
+    };
+
+    use super::*;
+    use crate::crypto::AccountDek;
+
+    #[test]
+    fn e2ee_session_state_roundtrip_hides_notebook_id_and_contains_no_window_fields() {
+        let dek = AccountDek::generate().expect("generate DEK");
+        let ctx = AccountKeyContext::new("u-e2ee-ss", 1, Arc::new(dek));
+        let logical = LogicalSessionState::with_notebook(
+            "nb-secret-diary-99".to_string(),
+            NotebookViewPosition::new(4, Some(1.75), Some([42.0, -18.5])),
+            1_700_000_123,
+        );
+        let plain_hash = canonical_logical_session_hash(&logical);
+
+        let plain_req = SyncPushRequest {
+            client_cursor: 2,
+            device_name: "Laptop".to_string(),
+            changes: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+            session_state: Some(LocalSessionStatePush {
+                base_version: 0,
+                content_hash: plain_hash.clone(),
+                state: Some(logical.clone()),
+                encrypted_state_b64: None,
+                ciphertext_sha256: None,
+            }),
+            force_overwrite: false,
+        };
+
+        let (wire_req, meta) = encrypt_push_request(&ctx, plain_req).expect("encrypt push");
+        assert_eq!(
+            meta.session_state_plaintext_hash.as_deref(),
+            Some(plain_hash.as_str())
+        );
+        let wire_ss = wire_req
+            .session_state
+            .as_ref()
+            .expect("encrypted session_state present");
+        assert!(wire_ss.state.is_none());
+        assert!(wire_ss.encrypted_state_b64.is_some());
+        assert!(wire_ss.ciphertext_sha256.is_some());
+
+        let wire_json = serde_json::to_string(&wire_req).expect("serialize wire push");
+        assert!(
+            !wire_json.contains("nb-secret-diary-99"),
+            "ciphertext must not expose plaintext notebook ID"
+        );
+        for forbidden in [
+            "normal_geometry",
+            "last_monitor",
+            "outer_x",
+            "outer_y",
+            "frame_chrome_size",
+            "maximized",
+            "coordinate_space",
+        ] {
+            assert!(
+                !wire_json.contains(forbidden),
+                "sync push payload must never contain window field `{forbidden}`"
+            );
+        }
+
+        let remote_rec = RemoteSessionStateRecord {
+            version: 3,
+            updated_at_ms: 1_700_000_500,
+            content_hash: wire_ss.content_hash.clone(),
+            state: None,
+            encrypted_state_b64: wire_ss.encrypted_state_b64.clone(),
+            ciphertext_sha256: wire_ss.ciphertext_sha256.clone(),
+        };
+        let user = UserProfile {
+            user_id: "u-e2ee-ss".to_string(),
+            email: Some("e2ee@example.com".to_string()),
+            username: "e2ee".to_string(),
+            display_name: "E2EE".to_string(),
+            created_at_ms: 1,
+            must_change_password: false,
+            e2ee_state: E2eeAccountState::Active,
+            encryption_mode: AccountEncryptionMode::EndToEnd,
+        };
+
+        let pull_dec = decrypt_pull_response(
+            &ctx,
+            SyncPullResponse {
+                server_cursor: 2,
+                user,
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+                session_state: Some(remote_rec.clone()),
+                e2ee_state: E2eeAccountState::Active,
+                encryption_mode: AccountEncryptionMode::EndToEnd,
+                e2ee_key_bundle: None,
+            },
+        )
+        .expect("decrypt pull");
+        let pulled_ss = pull_dec.session_state.expect("decrypted session_state");
+        assert_eq!(pulled_ss.version, 3);
+        assert_eq!(pulled_ss.content_hash, plain_hash);
+        assert!(pulled_ss.encrypted_state_b64.is_none());
+        assert_eq!(pulled_ss.state, Some(logical.clone()));
+
+        let push_dec = decrypt_push_response(
+            &ctx,
+            SyncPushResponse {
+                server_cursor: 2,
+                cursor_before_push: Some(2),
+                accepted: Vec::new(),
+                conflicts: Vec::new(),
+                accepted_folders: Vec::new(),
+                folder_conflicts: Vec::new(),
+                prefs_version: 0,
+                prefs_conflict: None,
+                session_state_version: 3,
+                session_state_conflict: Some(remote_rec),
+            },
+            &meta,
+        )
+        .expect("decrypt push conflict");
+        let conflict_ss = push_dec
+            .session_state_conflict
+            .expect("decrypted session_state conflict");
+        assert_eq!(conflict_ss.content_hash, plain_hash);
+        assert_eq!(conflict_ss.state, Some(logical));
+    }
 }

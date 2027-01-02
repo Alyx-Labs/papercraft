@@ -330,6 +330,8 @@ pub enum SyncWorkerCommand {
         session: ActiveAccountSession,
         since_cursor: u64,
         prefs_version: u64,
+        session_state_version: u64,
+        watch_session_state: bool,
         timeout_ms: u64,
     },
     Logout {
@@ -471,6 +473,7 @@ pub enum SyncWorkerEvent {
         session_generation: u64,
         server_cursor: u64,
         prefs_version: u64,
+        session_state_version: u64,
     },
     WatchIdle {
         session_generation: u64,
@@ -696,7 +699,7 @@ pub(crate) struct BackgroundSyncWorker {
     pub(crate) startup_sync_queued: bool,
     pending_focus_sync: bool,
     pending_remote_change_pull: bool,
-    pending_remote_watermark: Option<(u64, u64)>,
+    pending_remote_watermark: Option<(u64, u64, u64)>,
     watch_in_flight: bool,
     watch_unsupported: bool,
     watch_backoff_until_ui_ms: f64,
@@ -1282,15 +1285,17 @@ fn maybe_apply_pending_sync_outcome(
         );
     }
     app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
-    let still_behind = app
-        .sync_worker
-        .pending_remote_watermark
-        .take()
-        .is_some_and(|(rc, rp)| {
-            (rc == 0 && rp == 0)
-                || rc > app.session.last_server_cursor()
-                || rp > app.session.synced_prefs_version()
-        });
+    let sync_session_enabled = app.session.is_sync_session_state_enabled();
+    let still_behind =
+        app.sync_worker
+            .pending_remote_watermark
+            .take()
+            .is_some_and(|(rc, rp, rss)| {
+                (rc == 0 && rp == 0 && rss == 0)
+                    || rc > app.session.last_server_cursor()
+                    || rp > app.session.synced_prefs_version()
+                    || (sync_session_enabled && rss > app.session.synced_session_state_version())
+            });
     app.sync_worker.pending_remote_change_pull = still_behind;
     app.view.account.clear_transient_auth_status();
     let active_url = app.session.server_url().to_string();
@@ -1327,6 +1332,7 @@ fn maybe_apply_pending_sync_outcome(
         app.flush_web_storage(true);
     }
     crate::tab_strip::sync_open_tabs(app);
+    crate::apply_remote_logical_session_restore(app);
     if app.session.prefs.theme != prev_theme || app.session.prefs.infinite_theme != prev_infinite {
         crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
     }
@@ -1460,6 +1466,8 @@ fn maybe_arm_remote_watch(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_m
         session,
         since_cursor: app.session.last_server_cursor(),
         prefs_version: app.session.synced_prefs_version(),
+        session_state_version: app.session.synced_session_state_version(),
+        watch_session_state: app.session.is_sync_session_state_enabled(),
         timeout_ms: WATCH_LONG_POLL_TIMEOUT_MS,
     };
     if dispatch_watch_command(app, Some(ctx), cmd) {
@@ -1562,16 +1570,19 @@ pub(crate) fn complete_authenticated_switch_with_key(
         if app.view.active_modal != Some(crate::modal::ActiveModal::E2eeUnlock) {
             crate::e2ee_modal::open_unlock_modal(app);
         }
-    } else if matches!(
-        app.view.active_modal,
-        Some(
-            crate::modal::ActiveModal::SelectLocalAccount
-                | crate::modal::ActiveModal::ConvertLocalAccount
-                | crate::modal::ActiveModal::AccountSync
-                | crate::modal::ActiveModal::AddAccount
-        )
-    ) {
-        crate::modal::close(app);
+    } else {
+        if matches!(
+            app.view.active_modal,
+            Some(
+                crate::modal::ActiveModal::SelectLocalAccount
+                    | crate::modal::ActiveModal::ConvertLocalAccount
+                    | crate::modal::ActiveModal::AccountSync
+                    | crate::modal::ActiveModal::AddAccount
+            )
+        ) {
+            crate::modal::close(app);
+        }
+        crate::apply_remote_logical_session_restore(app);
     }
     if app.session.cloud_pending_changes_count() > 0 && !app.session.is_sync_in_flight() {
         trigger_manual_sync(app, ctx);
@@ -1779,23 +1790,44 @@ fn handle_health_ok_reconnect(app: &mut PaperCraftApp, ctx: &egui::Context, serv
     }
 }
 
+pub(crate) fn request_remote_session_state_pull(app: &mut PaperCraftApp, ctx: &egui::Context) {
+    if !app.session.is_viewing_cloud() || !app.session.is_sync_session_state_enabled() {
+        return;
+    }
+    app.sync_worker.pending_remote_change_pull = true;
+    ctx.request_repaint();
+}
+
 fn handle_remote_changes_available(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     server_cursor: u64,
     prefs_version: u64,
+    session_state_version: u64,
 ) {
     app.sync_worker.watch_in_flight = false;
-    let watermark_known = server_cursor > 0 || prefs_version > 0;
+    let sync_session_enabled = app.session.is_sync_session_state_enabled();
+    let watermark_known = server_cursor > 0 || prefs_version > 0 || session_state_version > 0;
     let ahead = !watermark_known
         || server_cursor > app.session.last_server_cursor()
-        || prefs_version > app.session.synced_prefs_version();
+        || prefs_version > app.session.synced_prefs_version()
+        || (sync_session_enabled
+            && session_state_version > app.session.synced_session_state_version());
     if !ahead {
         return;
     }
+    let effective_ss = if sync_session_enabled {
+        session_state_version
+    } else {
+        0
+    };
     let next = match app.sync_worker.pending_remote_watermark {
-        Some((prev_c, prev_p)) => (prev_c.max(server_cursor), prev_p.max(prefs_version)),
-        None => (server_cursor, prefs_version),
+        Some((prev_c, prev_p, prev_ss)) => (
+            prev_c.max(server_cursor),
+            prev_p.max(prefs_version),
+            prev_ss.max(effective_ss),
+        ),
+        None => (server_cursor, prefs_version, effective_ss),
     };
     app.sync_worker.pending_remote_watermark = Some(next);
     app.sync_worker.pending_remote_change_pull = true;
@@ -2400,8 +2432,15 @@ pub(crate) fn apply_worker_event(
         SyncWorkerEvent::RemoteChangesAvailable {
             server_cursor,
             prefs_version,
+            session_state_version,
             ..
-        } => handle_remote_changes_available(app, ctx, server_cursor, prefs_version),
+        } => handle_remote_changes_available(
+            app,
+            ctx,
+            server_cursor,
+            prefs_version,
+            session_state_version,
+        ),
         SyncWorkerEvent::WatchIdle { .. } => {
             app.sync_worker.watch_in_flight = false;
             ctx.request_repaint();
@@ -2533,17 +2572,27 @@ fn execute_watch_command(
         session,
         since_cursor,
         prefs_version,
+        session_state_version,
+        watch_session_state,
         timeout_ms,
     } = cmd
     else {
         return None;
     };
-    match client.wait_changes(&session, since_cursor, prefs_version, timeout_ms) {
+    match client.wait_changes(
+        &session,
+        since_cursor,
+        prefs_version,
+        session_state_version,
+        watch_session_state,
+        timeout_ms,
+    ) {
         Ok(resp) => Some(if resp.changed {
             SyncWorkerEvent::RemoteChangesAvailable {
                 session_generation,
                 server_cursor: resp.server_cursor,
                 prefs_version: resp.prefs_version,
+                session_state_version: resp.session_state_version,
             }
         } else {
             SyncWorkerEvent::WatchIdle { session_generation }
@@ -3515,6 +3564,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -3598,6 +3648,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -3812,6 +3863,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -3919,6 +3971,7 @@ mod tests {
             notebooks: vec![record.clone()],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -3967,6 +4020,7 @@ mod tests {
             notebooks: vec![record],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4066,6 +4120,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4165,6 +4220,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-alice", "Alice Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4198,6 +4254,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-bob", "Bob Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4245,6 +4302,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-alice", "Alice Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4279,6 +4337,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-bob", "Bob Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4314,6 +4373,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-alice", "Alice Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4337,6 +4397,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-bob", "Bob Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4382,6 +4443,7 @@ mod tests {
             notebooks: vec![make_remote_notebook("nb-alice", "Alice Notebook")],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4522,6 +4584,7 @@ mod tests {
             notebooks: vec![nb],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4580,6 +4643,7 @@ mod tests {
                 session_generation: session_gen,
                 server_cursor: 2,
                 prefs_version: 0,
+                session_state_version: 0,
             },
         );
         assert!(!app.sync_worker.watch_in_flight);
@@ -4638,6 +4702,7 @@ mod tests {
             notebooks: vec![initial_record],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4695,6 +4760,8 @@ mod tests {
                     downloaded_folders: Vec::new(),
                     updated_prefs: None,
                     ack_prefs: None,
+                    updated_session_state: None,
+                    ack_session_state: None,
                     pushed_count: 0,
                     pulled_count: 1,
                     synced_at_ms: 2000,
@@ -4742,6 +4809,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4870,6 +4938,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4956,6 +5025,7 @@ mod tests {
                 encrypted_prefs_b64: None,
                 ciphertext_sha256: None,
             }),
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -4989,6 +5059,8 @@ mod tests {
             downloaded_folders: Vec::new(),
             updated_prefs: None,
             ack_prefs: Some((6, v6_hash)),
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             synced_at_ms: 2_000,
         };
@@ -5017,6 +5089,7 @@ mod tests {
                 session_generation: session_gen,
                 server_cursor: 6,
                 prefs_version: 6,
+                session_state_version: 0,
             },
         );
         let syncs_before = sync_dispatches.load(Ordering::Relaxed);
@@ -5043,6 +5116,7 @@ mod tests {
                 session_generation: session_gen,
                 server_cursor: 6,
                 prefs_version: 6,
+                session_state_version: 0,
             },
         );
         assert!(!app.sync_worker.pending_remote_change_pull);
@@ -5057,6 +5131,7 @@ mod tests {
                 session_generation: session_gen,
                 server_cursor: 6,
                 prefs_version: 7,
+                session_state_version: 0,
             },
         );
         apply_worker_event(
@@ -5114,6 +5189,7 @@ mod tests {
                 encrypted_prefs_b64: None,
                 ciphertext_sha256: None,
             }),
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -5194,6 +5270,7 @@ mod tests {
                     encrypted_prefs_b64: None,
                     ciphertext_sha256: None,
                 }),
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -5210,6 +5287,8 @@ mod tests {
                 folder_conflicts: Vec::new(),
                 prefs_version: 6,
                 prefs_conflict: None,
+                session_state_version: 0,
+                session_state_conflict: None,
             },
             &batch,
         );
@@ -5229,6 +5308,7 @@ mod tests {
                 session_generation: session_gen,
                 server_cursor: 6,
                 prefs_version: 6,
+                session_state_version: 0,
             },
         );
         let syncs_after_push = sync_dispatches.load(Ordering::Relaxed);
@@ -5285,6 +5365,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -5349,6 +5430,219 @@ mod tests {
         assert_eq!(
             dispatched.lock().unwrap().as_slice(),
             &[new_url.to_string()]
+        );
+    }
+
+    #[test]
+    fn sync_session_state_toggle_controls_watch_and_live_remote_session_restore() {
+        type WatchCall = (u64, u64, u64, bool);
+        let ctx = egui::Context::default();
+        let watches: Arc<Mutex<Vec<WatchCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let watches_clone = Arc::clone(&watches);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if let SyncWorkerCommand::WatchChanges {
+                    since_cursor,
+                    prefs_version,
+                    session_state_version,
+                    watch_session_state,
+                    ..
+                } = cmd
+                {
+                    watches_clone.lock().unwrap().push((
+                        since_cursor,
+                        prefs_version,
+                        session_state_version,
+                        watch_session_state,
+                    ));
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::open_web_cache(None), hooks);
+        app.view.active_modal = None;
+        let auth = make_test_auth("u-ss-ui", "ssui@example.com", "ssui", "SSUI");
+
+        let mut nb1 = papercraft_doc::Document::new(1000, 1400);
+        nb1.id = "nb-ui-1".to_string();
+        nb1.title = "First".to_string();
+        nb1.add_page(None, None);
+        let _ = nb1.select_page(0);
+        nb1.sync_active_to_pages();
+
+        let mut nb2 = papercraft_doc::Document::new(1000, 1400);
+        nb2.id = "nb-ui-2".to_string();
+        nb2.title = "Second".to_string();
+        nb2.add_page(None, None);
+        nb2.add_page(None, None);
+        let _ = nb2.select_page(0);
+        nb2.sync_active_to_pages();
+
+        let pull = SyncPullResponse {
+            server_cursor: 5,
+            user: auth.user.clone(),
+            notebooks: vec![
+                papercraft_sync_protocol::RemoteNotebookRecord {
+                    notebook_id: nb1.id.clone(),
+                    version: 1,
+                    cursor: 4,
+                    deleted: false,
+                    updated_at_ms: 1_000,
+                    deleted_at_ms: None,
+                    title: nb1.title.clone(),
+                    content_hash: papercraft_sync_protocol::canonical_document_hash(&nb1),
+                    body_hash: papercraft_sync_protocol::canonical_document_body_hash(&nb1),
+                    meta_hash: papercraft_sync_protocol::canonical_document_meta_hash(&nb1),
+                    meta_updated_at_ms: 1_000,
+                    document: Some(nb1),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
+                },
+                papercraft_sync_protocol::RemoteNotebookRecord {
+                    notebook_id: nb2.id.clone(),
+                    version: 1,
+                    cursor: 5,
+                    deleted: false,
+                    updated_at_ms: 1_000,
+                    deleted_at_ms: None,
+                    title: nb2.title.clone(),
+                    content_hash: papercraft_sync_protocol::canonical_document_hash(&nb2),
+                    body_hash: papercraft_sync_protocol::canonical_document_body_hash(&nb2),
+                    meta_hash: papercraft_sync_protocol::canonical_document_meta_hash(&nb2),
+                    meta_updated_at_ms: 1_000,
+                    document: Some(nb2),
+                    encrypted_blob_b64: None,
+                    ciphertext_sha256: None,
+                },
+            ],
+            folders: Vec::new(),
+            studio_prefs: None,
+            session_state: None,
+            e2ee_state: Default::default(),
+            encryption_mode: Default::default(),
+            e2ee_key_bundle: None,
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
+        crate::open_notebook_in_editor(&mut app, 0);
+        // Dismiss any first-run release notice modal opened by the fresh test session.
+        app.view.active_modal = None;
+        app.sync_worker.startup_sync_queued = true;
+        app.sync_worker.last_attempt_ui_ms = 100_000.0;
+        let session_gen = app.sync_worker.current_session_generation();
+
+        // 1. Toggle OFF (default): watch sends watch_session_state=false and ignores session_state_version.
+        assert!(!app.session.is_sync_session_state_enabled());
+        maybe_arm_remote_watch(&mut app, &ctx, 100_100.0);
+        assert_eq!(watches.lock().unwrap().as_slice(), &[(5, 0, 0, false)]);
+
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+                server_cursor: 5,
+                prefs_version: 0,
+                session_state_version: 1,
+            },
+        );
+        assert!(
+            !app.sync_worker.pending_remote_change_pull,
+            "toggle Off must ignore watch wakeups that only advance session_state_version"
+        );
+
+        let remote_ts = papercraft_sync_protocol::now_unix_ms().saturating_add(60_000);
+        let remote_state = papercraft_doc::LogicalSessionState::with_notebook(
+            "nb-ui-2".to_string(),
+            papercraft_doc::NotebookViewPosition::new(2, Some(1.65), Some([30.0, -55.0])),
+            remote_ts,
+        );
+        let remote_rec = papercraft_sync_protocol::RemoteSessionStateRecord {
+            version: 1,
+            updated_at_ms: remote_ts,
+            content_hash: papercraft_sync_protocol::canonical_logical_session_hash(&remote_state),
+            state: Some(remote_state),
+            encrypted_state_b64: None,
+            ciphertext_sha256: None,
+        };
+        let make_ss_outcome = || SyncCycleOutcome {
+            new_cursor: 5,
+            refreshed_session: None,
+            server_user: auth.user.clone(),
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: HashMap::new(),
+            accepted_page_elements: HashMap::new(),
+            rebased_docs: HashMap::new(),
+            rebased_ancestors: HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: None,
+            updated_session_state: Some(remote_rec.clone()),
+            ack_session_state: None,
+            pushed_count: 0,
+            synced_at_ms: 2_100,
+        };
+
+        // SyncOk with remote session state while toggle is OFF does NOT navigate away.
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncOk {
+                session_generation: session_gen,
+                outcome: Box::new(make_ss_outcome()),
+            },
+        );
+        maybe_apply_pending_sync_outcome(&mut app, &ctx, true);
+        assert_eq!(app.session.doc.id, "nb-ui-1");
+        assert_eq!(app.session.doc.active_page_index(), 0);
+
+        // 2. Toggle ON: watch arms with watch_session_state=true, remote watermark triggers pull,
+        //    and SyncOk restores notebook + page + camera live without re-dirtying sync.
+        app.session.set_sync_session_state_enabled(true);
+        app.sync_worker.watch_in_flight = false;
+        watches.lock().unwrap().clear();
+        maybe_arm_remote_watch(&mut app, &ctx, 100_200.0);
+        assert_eq!(watches.lock().unwrap().as_slice(), &[(5, 0, 0, true)]);
+
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+                server_cursor: 5,
+                prefs_version: 0,
+                session_state_version: 1,
+            },
+        );
+        assert!(app.sync_worker.pending_remote_change_pull);
+
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncOk {
+                session_generation: session_gen,
+                outcome: Box::new(make_ss_outcome()),
+            },
+        );
+        maybe_apply_pending_sync_outcome(&mut app, &ctx, true);
+        assert_eq!(app.view.screen, crate::AppScreen::Editor);
+        assert_eq!(app.session.doc.id, "nb-ui-2");
+        assert_eq!(app.session.doc.active_page_index(), 2);
+        assert!((app.view.zoom - 1.65).abs() < 1e-4);
+        assert!((app.view.pan[0] - 30.0).abs() < 1e-4);
+        assert!((app.view.pan[1] - (-55.0)).abs() < 1e-4);
+        assert!(
+            app.session
+                .prepare_sync_batch()
+                .unwrap()
+                .session_state_push
+                .is_none(),
+            "adopting remote session state must not echo back as dirty"
         );
     }
 }

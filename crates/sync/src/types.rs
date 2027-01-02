@@ -6,8 +6,9 @@ use papercraft_doc::{
 };
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, AccountEncryptionMode, DEFAULT_SERVER_URL,
-    LocalFolderChange, LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
-    ServerCompatibilityStatus, UserProfile, normalize_server_url, now_unix_ms, sanitize_server_id,
+    LocalFolderChange, LocalPrefsPush, LocalSessionStatePush, ProtocolError, RemoteFolderRecord,
+    RemotePrefsRecord, RemoteSessionStateRecord, ServerCompatibilityStatus, UserProfile,
+    normalize_server_url, now_unix_ms, sanitize_server_id,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1166,6 +1167,14 @@ impl SyncedToolbarPrefs {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncManifest {
     pub schema_version: u32,
@@ -1177,6 +1186,12 @@ pub struct SyncManifest {
     pub prefs_hash: String,
     #[serde(default)]
     pub prefs_dirty: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub session_state_version: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_state_hash: String,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub session_state_dirty: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synced_appearance: Option<SyncedAppearancePrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1212,6 +1227,9 @@ impl Default for SyncManifest {
             prefs_version: 0,
             prefs_hash: String::new(),
             prefs_dirty: false,
+            session_state_version: 0,
+            session_state_hash: String::new(),
+            session_state_dirty: false,
             synced_appearance: None,
             synced_toolbar: None,
             synced_ui_scale: None,
@@ -1365,6 +1383,11 @@ impl SyncManifest {
 
     pub fn mark_prefs_dirty(&mut self, current_hash: &str) {
         self.prefs_dirty = self.prefs_version == 0 || self.prefs_hash != current_hash;
+    }
+
+    pub fn mark_session_state_dirty(&mut self, current_hash: &str) {
+        self.session_state_dirty =
+            self.session_state_version == 0 || self.session_state_hash != current_hash;
     }
 
     pub fn mark_notebook_synced(
@@ -1535,6 +1558,9 @@ impl SyncManifest {
             self.prefs_version = 0;
             self.prefs_hash.clear();
             self.prefs_dirty = true;
+            self.session_state_version = 0;
+            self.session_state_hash.clear();
+            self.session_state_dirty = false;
         }
     }
 
@@ -1624,6 +1650,7 @@ pub struct SyncBatch {
     pub tombstones: Vec<NotebookTombstone>,
     pub folder_changes: Vec<LocalFolderChange>,
     pub prefs_push: Option<LocalPrefsPush>,
+    pub session_state_push: Option<LocalSessionStatePush>,
     pub force_overwrite: bool,
 }
 
@@ -1660,6 +1687,8 @@ pub struct SyncCycleOutcome {
     pub downloaded_folders: Vec<RemoteFolderRecord>,
     pub updated_prefs: Option<RemotePrefsRecord>,
     pub ack_prefs: Option<(u64, String)>,
+    pub updated_session_state: Option<RemoteSessionStateRecord>,
+    pub ack_session_state: Option<(u64, String)>,
     pub pushed_count: usize,
     pub pulled_count: usize,
     pub synced_at_ms: i64,

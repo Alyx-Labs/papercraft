@@ -627,6 +627,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 },
                 32 * 1024 * 1024,
@@ -669,6 +670,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 },
                 32 * 1024 * 1024,
@@ -701,6 +703,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 },
                 32 * 1024 * 1024,
@@ -743,6 +746,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 },
                 32 * 1024 * 1024,
@@ -775,6 +779,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 },
                 32 * 1024 * 1024,
@@ -947,6 +952,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 })
                 .unwrap();
@@ -1313,6 +1319,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             force_overwrite: false,
         };
 
@@ -1498,6 +1505,7 @@ mod tests {
                 ],
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 force_overwrite: false,
             },
             32 * 1024 * 1024,
@@ -1532,6 +1540,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: true,
                 },
                 32 * 1024 * 1024,
@@ -1745,6 +1754,7 @@ mod tests {
                 }],
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 force_overwrite: false,
             })
             .unwrap();
@@ -1960,6 +1970,7 @@ mod tests {
                 }],
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 force_overwrite: false,
             })
             .unwrap();
@@ -2169,6 +2180,7 @@ mod tests {
                     }],
                     folders: Vec::new(),
                     studio_prefs: None,
+                    session_state: None,
                     force_overwrite: false,
                 })
                 .unwrap();
@@ -2556,6 +2568,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             force_overwrite: false,
         };
         let (push_resp1, _) = client.push_with_refresh(&mut acct1, &push_req1).unwrap();
@@ -2567,7 +2580,7 @@ mod tests {
         let watch_handle = std::thread::spawn(move || {
             let watch_client = SyncHttpClient::new_for_watch();
             let started = std::time::Instant::now();
-            let res = watch_client.wait_changes(&acct2, cursor_after_first, 0, 15_000);
+            let res = watch_client.wait_changes(&acct2, cursor_after_first, 0, 0, false, 15_000);
             (started.elapsed(), res)
         });
 
@@ -2594,6 +2607,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             force_overwrite: false,
         };
         let (push_resp2, _) = client.push_with_refresh(&mut acct1, &push_req2).unwrap();
@@ -2925,6 +2939,8 @@ mod tests {
                 &auth1_sync,
                 dev1.last_server_cursor(),
                 pre_push_prefs_ver,
+                0,
+                false,
                 1_000,
             )
             .unwrap();
@@ -2937,6 +2953,8 @@ mod tests {
                 &auth1_sync,
                 dev1.last_server_cursor(),
                 post_push_prefs_ver,
+                0,
+                false,
                 1_000,
             )
             .unwrap();
@@ -2961,5 +2979,222 @@ mod tests {
         assert!(dev2.prefs.toolbar_auto_hide);
         assert_eq!(dev2.prefs.library_view_mode, LibraryViewMode::List);
         assert!((dev2.prefs.pen_sizes[PenKind::BrushPen.index()] - 8.0).abs() < 1e-4);
+    }
+
+    fn assert_no_window_fields_in_json(raw: &str, label: &str) {
+        for forbidden in [
+            "normal_geometry",
+            "last_monitor",
+            "outer_x",
+            "outer_y",
+            "frame_chrome_size",
+            "maximized",
+            "coordinate_space",
+        ] {
+            assert!(
+                !raw.contains(forbidden),
+                "{label} must never contain desktop window field `{forbidden}`"
+            );
+        }
+    }
+
+    #[test]
+    fn live_server_session_state_sync_respects_per_device_toggle_and_wait_isolation() {
+        use papercraft_doc::{LogicalSessionState, NotebookViewPosition};
+        use papercraft_engine::{Session, StartupRestoreOutcome};
+        use papercraft_sync::{SyncHttpClient, run_sync_cycle};
+        use papercraft_sync_protocol::{LoginRequest, RegisterRequest};
+        use serde_json::json;
+
+        let srv_dir = temp_dir("session_sync_live_srv");
+        let srv = spawn_server_on(&srv_dir.0);
+        let dev_a_dir = temp_dir("session_sync_live_a");
+        let dev_b_dir = temp_dir("session_sync_live_b");
+        let dev_c_dir = temp_dir("session_sync_live_c");
+        let client = SyncHttpClient::new();
+
+        // Register on Device A and create 2 multi-page notebooks.
+        let mut auth_a = client
+            .register(
+                &srv.base_url,
+                &RegisterRequest {
+                    email: Some("sessionsync@example.com".to_string()),
+                    username: "sessionsync".to_string(),
+                    password: "strong-password-1".to_string(),
+                    display_name: Some("Session Sync".to_string()),
+                    device_name: Some("DevA".to_string()),
+                    e2ee_key_bundle: None,
+                    encryption_mode: None,
+                },
+                "DevA",
+            )
+            .unwrap();
+        let (pull_a0, _) = client.pull_with_refresh(&mut auth_a, 0).unwrap();
+        let mut dev_a = Session::open_desktop_library(dev_a_dir.0.clone());
+        dev_a.enter_online_server_session(auth_a, pull_a0);
+        assert!(
+            !dev_a.is_sync_session_state_enabled(),
+            "Sync session state must default to Off on every device"
+        );
+
+        dev_a
+            .execute("notebook.create", &json!({ "title": "Notebook One" }))
+            .unwrap();
+        let nb1_id = dev_a.doc.id.clone();
+        dev_a.execute("page.add", &json!({})).unwrap();
+
+        dev_a
+            .execute("notebook.create", &json!({ "title": "Notebook Two" }))
+            .unwrap();
+        let nb2_id = dev_a.doc.id.clone();
+        for _ in 0..3 {
+            dev_a.execute("page.add", &json!({})).unwrap();
+        }
+        let mut sess_a = dev_a.active_account_session().unwrap().clone();
+        let init_batch = dev_a.prepare_sync_batch().unwrap();
+        assert!(
+            init_batch.session_state_push.is_none(),
+            "Toggle Off must never upload session state"
+        );
+        let init_out = run_sync_cycle(&client, &mut sess_a, &init_batch).unwrap();
+        dev_a.apply_sync_outcome(init_out).unwrap();
+
+        // Log in Device B (opted IN) and Device C (kept OFF by default).
+        let login_dev = |dev_name: &str, root: &std::path::Path| -> Session {
+            let mut auth = client
+                .login(
+                    &srv.base_url,
+                    &LoginRequest {
+                        email: Some("sessionsync@example.com".to_string()),
+                        username: String::new(),
+                        password: "strong-password-1".to_string(),
+                        device_name: Some(dev_name.to_string()),
+                    },
+                    dev_name,
+                )
+                .unwrap();
+            let (pull, _) = client.pull_with_refresh(&mut auth, 0).unwrap();
+            let mut sess = Session::open_desktop_library(root.to_path_buf());
+            sess.enter_online_server_session(auth, pull);
+            sess
+        };
+        let mut dev_b = login_dev("DevB", &dev_b_dir.0);
+        let mut dev_c = login_dev("DevC", &dev_c_dir.0);
+        assert!(!dev_b.is_sync_session_state_enabled());
+        assert!(!dev_c.is_sync_session_state_enabled());
+
+        // Device C sets its own local startup state (Notebook One, Page 1) with toggle Off.
+        let dev_c_local = LogicalSessionState::with_notebook(
+            nb1_id.clone(),
+            NotebookViewPosition::new(1, Some(1.15), Some([10.0, 20.0])),
+            1_700_000_010,
+        );
+        dev_c
+            .set_local_logical_session_state(dev_c_local.clone(), true)
+            .unwrap();
+        assert_eq!(dev_c.cloud_pending_changes_count(), 0);
+
+        // Opt IN Device A and Device B; leave Device C Off.
+        dev_a.set_sync_session_state_enabled(true);
+        dev_b.set_sync_session_state_enabled(true);
+
+        // Device A navigates to Notebook Two, Page 3, zoom 1.6, pan [24, -48] and syncs.
+        let dev_a_state = LogicalSessionState::with_notebook(
+            nb2_id.clone(),
+            NotebookViewPosition::new(3, Some(1.6), Some([24.0, -48.0])),
+            1_700_000_050,
+        );
+        dev_a
+            .set_local_logical_session_state(dev_a_state.clone(), true)
+            .unwrap();
+        let batch_a = dev_a.prepare_sync_batch().unwrap();
+        assert!(batch_a.session_state_push.is_some());
+        let batch_a_json = serde_json::to_string(&batch_a.session_state_push).unwrap();
+        assert_no_window_fields_in_json(&batch_a_json, "session_state_push");
+
+        let out_a = run_sync_cycle(&client, &mut sess_a, &batch_a).unwrap();
+        dev_a.apply_sync_outcome(out_a).unwrap();
+        assert_eq!(dev_a.synced_session_state_version(), 1);
+        assert_eq!(dev_a.cloud_pending_changes_count(), 0);
+
+        // Watch isolation: opted-out watch ignores session-state-only push; opted-in watch wakes!
+        let sess_c = dev_c.active_account_session().unwrap().clone();
+        let wait_off = client
+            .wait_changes(
+                &sess_c,
+                dev_c.last_server_cursor(),
+                dev_c.synced_prefs_version(),
+                0,
+                false,
+                1_000,
+            )
+            .unwrap();
+        assert!(
+            !wait_off.changed,
+            "watch with watch_session_state=false must not wake on session-state-only pushes"
+        );
+        let mut sess_b = dev_b.active_account_session().unwrap().clone();
+        let wait_on = client
+            .wait_changes(
+                &sess_b,
+                dev_b.last_server_cursor(),
+                dev_b.synced_prefs_version(),
+                dev_b.synced_session_state_version(),
+                true,
+                1_000,
+            )
+            .unwrap();
+        assert!(wait_on.changed);
+        assert_eq!(wait_on.session_state_version, 1);
+
+        // Device B (Toggle On) syncs and adopts Device A's logical session state + queues restore.
+        let batch_b = dev_b.prepare_sync_batch().unwrap();
+        let out_b = run_sync_cycle(&client, &mut sess_b, &batch_b).unwrap();
+        dev_b.apply_sync_outcome(out_b).unwrap();
+        assert_eq!(dev_b.synced_session_state_version(), 1);
+        assert_eq!(dev_b.local_session_state(), Some(&dev_a_state));
+        let restore_b = dev_b
+            .take_pending_remote_session_restore()
+            .expect("opted-in device must queue remote logical session restore");
+        assert!(matches!(
+            restore_b,
+            StartupRestoreOutcome::ReopenNotebook {
+                ref notebook_id,
+                ref view,
+                ..
+            } if notebook_id == &nb2_id
+                && view.page_index == 3
+                && view.zoom == Some(1.6)
+                && view.pan == Some([24.0, -48.0])
+        ));
+
+        // Device C (Toggle Off) syncs, never uploads its state, ignores remote state, and keeps its Step 1 startup state.
+        let mut sess_c_mut = dev_c.active_account_session().unwrap().clone();
+        let batch_c = dev_c.prepare_sync_batch().unwrap();
+        assert!(batch_c.session_state_push.is_none());
+        let out_c = run_sync_cycle(&client, &mut sess_c_mut, &batch_c).unwrap();
+        dev_c.apply_sync_outcome(out_c).unwrap();
+        assert_eq!(dev_c.local_session_state(), Some(&dev_c_local));
+        assert!(dev_c.take_pending_remote_session_restore().is_none());
+        assert_eq!(dev_c.synced_session_state_version(), 0);
+
+        // Inspect on-disk sync_manifest.json across all devices: zero window metadata,
+        // and Device C's manifest remains completely free of session_state keys.
+        let uid = dev_a.active_account_session().unwrap().user.user_id.clone();
+        let manifest_a_raw = std::fs::read_to_string(
+            papercraft_sync::account_library_dir_for_server(&dev_a_dir.0, &srv.base_url, &uid)
+                .join(papercraft_sync::SYNC_MANIFEST_FILE),
+        )
+        .unwrap();
+        let manifest_c_raw = std::fs::read_to_string(
+            papercraft_sync::account_library_dir_for_server(&dev_c_dir.0, &srv.base_url, &uid)
+                .join(papercraft_sync::SYNC_MANIFEST_FILE),
+        )
+        .unwrap();
+        assert_no_window_fields_in_json(&manifest_a_raw, "DevA sync_manifest.json");
+        assert_no_window_fields_in_json(&manifest_c_raw, "DevC sync_manifest.json");
+        assert!(!manifest_c_raw.contains("session_state_version"));
+        assert!(!manifest_c_raw.contains("session_state_hash"));
+        assert!(!manifest_c_raw.contains("session_state_dirty"));
     }
 }

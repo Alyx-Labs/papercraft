@@ -11,7 +11,8 @@
 )]
 
 use papercraft_doc::{
-    Document, InkStroke, NotebookPage, PenSettings, QuantizedSample, UserStudioConfig,
+    Document, InkStroke, LogicalSessionState, NotebookPage, PenSettings, QuantizedSample,
+    UserStudioConfig,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -73,7 +74,10 @@ pub use compatibility::ServerCompatibilityStatus;
 /// ciphertext payload fields for notebooks, folders, and studio preferences.
 /// v19 adds 16 built-in `PaperTemplate` presets (binary v2 template tags `11..=26` and JSON
 /// variant names), which older v18 servers would reject on decode.
-pub const PROTOCOL_VERSION: u32 = 19;
+/// v20 adds optional per-device logical session state sync (last opened notebook ID and view
+/// position) via additive `session_state` push/pull payloads and E2EE ciphertext envelopes,
+/// which older v19 servers would silently ignore on push.
+pub const PROTOCOL_VERSION: u32 = 20;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -916,12 +920,30 @@ pub struct RemotePrefsRecord {
     pub ciphertext_sha256: Option<String>,
 }
 
+/// Server-stored logical session state record containing ONLY logical resume data
+/// (last opened notebook ID and active view/position) or its opaque `PCE1` ciphertext.
+/// Strictly free of desktop window geometry, maximize state, and monitor metadata.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteSessionStateRecord {
+    pub version: u64,
+    pub updated_at_ms: i64,
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<LogicalSessionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_state_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncWaitResponse {
     pub changed: bool,
     pub server_cursor: u64,
     #[serde(default)]
     pub prefs_version: u64,
+    #[serde(default)]
+    pub session_state_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -933,6 +955,8 @@ pub struct SyncPullResponse {
     pub folders: Vec<RemoteFolderRecord>,
     #[serde(default)]
     pub studio_prefs: Option<RemotePrefsRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_state: Option<RemoteSessionStateRecord>,
     #[serde(default)]
     pub e2ee_state: E2eeAccountState,
     #[serde(default)]
@@ -994,6 +1018,21 @@ pub struct LocalPrefsPush {
     pub ciphertext_sha256: Option<String>,
 }
 
+/// Client upload payload for opted-in per-device logical session state sync.
+/// Carries strictly logical fields (last opened notebook and view/position) or their `PCE1`
+/// ciphertext — never desktop window geometry, maximize state, or monitor selection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalSessionStatePush {
+    pub base_version: u64,
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<LogicalSessionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_state_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext_sha256: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncPushRequest {
     pub client_cursor: u64,
@@ -1003,6 +1042,8 @@ pub struct SyncPushRequest {
     pub folders: Vec<LocalFolderChange>,
     #[serde(default)]
     pub studio_prefs: Option<LocalPrefsPush>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_state: Option<LocalSessionStatePush>,
     #[serde(default)]
     pub force_overwrite: bool,
 }
@@ -1067,6 +1108,10 @@ pub struct SyncPushResponse {
     pub prefs_version: u64,
     #[serde(default)]
     pub prefs_conflict: Option<RemotePrefsRecord>,
+    #[serde(default)]
+    pub session_state_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_state_conflict: Option<RemoteSessionStateRecord>,
 }
 
 /// Encodes arbitrary bytes as lowercase hexadecimal.
@@ -1558,6 +1603,27 @@ pub fn canonical_prefs_hash(prefs: &UserStudioConfig) -> String {
     }
 }
 
+/// Computes a deterministic SHA-256 content hash for [`LogicalSessionState`], ignoring
+/// `updated_at_ms` so identical notebook/view positions hash identically across devices.
+#[must_use]
+pub fn canonical_logical_session_hash(state: &LogicalSessionState) -> String {
+    let mut normalized = state.sanitized();
+    normalized.updated_at_ms = 0;
+    if let Some(ref mut view) = normalized.last_view {
+        if let Some(ref mut z) = view.zoom {
+            *z = (*z * 1000.0).round() / 1000.0;
+        }
+        if let Some(ref mut pan) = view.pan {
+            pan[0] = (pan[0] * 10.0).round() / 10.0;
+            pan[1] = (pan[1] * 10.0).round() / 10.0;
+        }
+    }
+    match serde_json::to_vec(&normalized) {
+        Ok(bytes) => sha256_hex(&bytes),
+        Err(_) => String::new(),
+    }
+}
+
 /// Returns current UNIX epoch time in milliseconds, clamped cleanly to `i64`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn now_unix_ms() -> i64 {
@@ -1894,6 +1960,7 @@ mod tests {
             changes: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             force_overwrite: true,
         };
         let encoded = serde_json::to_string(&push).unwrap();

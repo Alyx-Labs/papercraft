@@ -273,6 +273,7 @@ fn handle_http_connection(mut stream: TcpStream, state: &Arc<Mutex<MockState>>) 
                 notebooks,
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -360,6 +361,8 @@ fn apply_mock_push(state: &Arc<Mutex<MockState>>, req: SyncPushRequest) -> SyncP
         folder_conflicts: Vec::new(),
         prefs_version: 0,
         prefs_conflict: None,
+        session_state_version: 0,
+        session_state_conflict: None,
     }
 }
 
@@ -682,6 +685,7 @@ fn simulate_server_compatibility_and_notebook_conflicts() {
         notebooks: vec![make_remote_record(&initial_doc, 1, 1)],
         folders: Vec::new(),
         studio_prefs: None,
+        session_state: None,
         e2ee_state: Default::default(),
         encryption_mode: Default::default(),
         e2ee_key_bundle: None,

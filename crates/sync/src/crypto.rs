@@ -87,6 +87,7 @@ pub enum ArtifactKind {
     WrappedDekPassword = 12,
     WrappedDekRecovery = 13,
     WrappedDekServerManaged = 14,
+    ServerSessionStateBlob = 15,
 }
 
 impl ArtifactKind {
@@ -106,6 +107,7 @@ impl ArtifactKind {
             12 => Some(Self::WrappedDekPassword),
             13 => Some(Self::WrappedDekRecovery),
             14 => Some(Self::WrappedDekServerManaged),
+            15 => Some(Self::ServerSessionStateBlob),
             _ => None,
         }
     }

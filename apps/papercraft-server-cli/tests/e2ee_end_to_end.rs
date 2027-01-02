@@ -222,6 +222,7 @@ fn server_redb_and_local_folder_contain_zero_plaintext_and_enforce_e2ee_active()
         }],
         folders: Vec::new(),
         studio_prefs: None,
+        session_state: None,
         force_overwrite: false,
     };
     let reject_err = client
@@ -417,6 +418,7 @@ fn server_managed_zero_plaintext_recovery_code_reset_and_master_key_outside_redb
         }],
         folders: Vec::new(),
         studio_prefs: None,
+        session_state: None,
         force_overwrite: false,
     };
     let reject = client

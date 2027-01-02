@@ -126,6 +126,7 @@ fn empty_pull(user: UserProfile) -> SyncPullResponse {
         notebooks: Vec::new(),
         folders: Vec::new(),
         studio_prefs: None,
+        session_state: None,
     }
 }
 

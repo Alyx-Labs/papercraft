@@ -156,6 +156,7 @@ pub fn discover_local_accounts_on_disk(
 pub struct UserSyncWatermark {
     pub cursor: u64,
     pub prefs_version: u64,
+    pub session_state_version: u64,
 }
 
 const MAX_SYNC_WATCH_USERS: usize = 1024;
@@ -206,6 +207,10 @@ impl SyncNotifier {
                 }
                 if watermark.prefs_version > cur.prefs_version {
                     cur.prefs_version = watermark.prefs_version;
+                    changed = true;
+                }
+                if watermark.session_state_version > cur.session_state_version {
+                    cur.session_state_version = watermark.session_state_version;
                     changed = true;
                 }
                 changed

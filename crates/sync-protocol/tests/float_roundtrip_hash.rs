@@ -140,6 +140,7 @@ fn canonical_hashes_survive_serde_json_wire_roundtrip_without_ulp_drift() {
         }],
         folders: Vec::new(),
         studio_prefs: None,
+        session_state: None,
         force_overwrite: false,
     };
 

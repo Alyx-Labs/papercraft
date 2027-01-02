@@ -608,6 +608,9 @@ fn draw_session_state_sync_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t:
             "sync.setPreferenceSync",
             &serde_json::json!({ "sync_session_state": sync_session }),
         );
+        if sync_session {
+            crate::sync_worker::request_remote_session_state_pull(app, ui.ctx());
+        }
     }
 }
 
@@ -870,6 +873,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -1288,6 +1292,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -1323,6 +1328,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -1511,6 +1517,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -1728,6 +1735,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -1903,6 +1911,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -2202,6 +2211,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -2353,6 +2363,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,

@@ -32,8 +32,9 @@ use papercraft_sync::{
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
-    RemoteFolderRecord, SyncPullResponse, canonical_document_body_hash, canonical_document_hash,
-    canonical_document_page_hashes, canonical_prefs_hash, normalize_server_url, now_unix_ms,
+    LocalSessionStatePush, RemoteFolderRecord, RemoteSessionStateRecord, SyncPullResponse,
+    canonical_document_body_hash, canonical_document_hash, canonical_document_page_hashes,
+    canonical_logical_session_hash, canonical_prefs_hash, normalize_server_url, now_unix_ms,
     sanitize_device_name, sanitize_server_id,
 };
 use serde::{Deserialize, Serialize};
@@ -164,6 +165,7 @@ pub(crate) struct SessionSyncState {
     pub(crate) local_session_file_locked: bool,
     pub(crate) local_session_dirty: bool,
     pub(crate) pending_startup_restore: StartupRestoreOutcome,
+    pub(crate) pending_remote_session_restore: Option<StartupRestoreOutcome>,
     pub(crate) disk_space_probe: Option<DiskSpaceProbeFn>,
     pub(crate) repository_factory: Option<RepositoryFactory>,
     pub(crate) key_store: Option<Arc<dyn papercraft_sync::SecureKeyStore>>,
@@ -188,6 +190,7 @@ pub(crate) struct SessionSyncState {
     pub(crate) prefs_dirty_pending: bool,
     pub(crate) in_flight_pushed_prefs:
         Option<(String, SyncedAppearancePrefs, SyncedToolbarPrefs, f32)>,
+    pub(crate) in_flight_pushed_session_state_hash: Option<String>,
     pub(crate) connection: SyncConnectionState,
     pub(crate) last_error: Option<String>,
     pub(crate) last_conflict_notice: Option<String>,
@@ -223,6 +226,7 @@ impl Default for SessionSyncState {
             local_session_file_locked: false,
             local_session_dirty: false,
             pending_startup_restore: StartupRestoreOutcome::None,
+            pending_remote_session_restore: None,
             disk_space_probe: None,
             repository_factory: None,
             key_store: None,
@@ -245,6 +249,7 @@ impl Default for SessionSyncState {
             slot_placeholder_blank: vec![false],
             prefs_dirty_pending: false,
             in_flight_pushed_prefs: None,
+            in_flight_pushed_session_state_hash: None,
             connection: SyncConnectionState::SignedOut,
             last_error: None,
             last_conflict_notice: None,
@@ -1048,6 +1053,27 @@ impl Session {
                 .saturating_add(1),
         );
         self.sync_persist_global_state();
+        if enabled {
+            if self.is_viewing_cloud()
+                && let Some(local) = self.local_session_state().cloned()
+                && !local.is_empty()
+            {
+                let hash = canonical_logical_session_hash(&local);
+                self.sync.manifest.mark_session_state_dirty(&hash);
+                if self.sync.manifest.session_state_dirty {
+                    self.note_dirty_clock_at(now);
+                    self.sync_persist_manifest();
+                }
+            }
+        } else {
+            self.sync.manifest.session_state_dirty = false;
+            self.sync.in_flight_pushed_session_state_hash = None;
+            self.sync.pending_remote_session_restore = None;
+            if self.compute_pending_changes_fast() == 0 {
+                self.clear_dirty_clocks();
+            }
+            self.sync_persist_manifest();
+        }
         self.save_current_web_bundle();
         self.capture_active_web_delta_into_pending(true);
         self.bump_revision();
@@ -1300,8 +1326,15 @@ impl Session {
         std::mem::take(&mut self.sync.pending_startup_restore)
     }
 
+    /// Consumes a pending remote logical session restore produced by an opted-in sync cycle.
+    pub fn take_pending_remote_session_restore(&mut self) -> Option<StartupRestoreOutcome> {
+        self.sync.pending_remote_session_restore.take()
+    }
+
     /// Records logical session state for the active workspace in device-local storage,
-    /// without touching `studio_prefs.json`, `sync_manifest.json`, or any notebook file.
+    /// without touching `studio_prefs.json` or any notebook file. When signed into a sync
+    /// server account AND this device opted into `Sync session state`, marks logical session
+    /// state dirty for the next sync cycle; otherwise keeps it strictly device-local.
     pub fn set_local_logical_session_state(
         &mut self,
         state: LogicalSessionState,
@@ -1311,9 +1344,16 @@ impl Session {
             return Ok(false);
         };
         let clean = state.sanitized();
-        let changed = self.sync.local_session_store.set(&ws_key, clean);
+        let changed = self.sync.local_session_store.set(&ws_key, clean.clone());
         if changed {
             self.sync.local_session_dirty = true;
+            if self.is_viewing_cloud() && self.is_sync_session_state_enabled() {
+                let hash = canonical_logical_session_hash(&clean);
+                self.sync.manifest.mark_session_state_dirty(&hash);
+                if self.sync.manifest.session_state_dirty {
+                    self.note_dirty_clock_at(now_unix_ms());
+                }
+            }
         }
         if persist_now {
             let _ = self.persist_local_session_state()?;
@@ -2023,6 +2063,11 @@ impl Session {
     #[must_use]
     pub fn synced_prefs_version(&self) -> u64 {
         self.sync.manifest.prefs_version
+    }
+
+    #[must_use]
+    pub fn synced_session_state_version(&self) -> u64 {
+        self.sync.manifest.session_state_version
     }
 
     /// Estimates pending binary payload bytes (embedded PDFs, image templates, and pasted images)
@@ -3834,6 +3879,7 @@ impl Session {
                 tombstones: Vec::new(),
                 folder_changes,
                 prefs_push,
+                session_state_push: None,
                 force_overwrite: true,
             },
         ))
@@ -4455,6 +4501,34 @@ impl Session {
             None
         };
 
+        let session_state_push =
+            if self.is_sync_session_state_enabled() && self.sync.manifest.session_state_dirty {
+                let mut logical = self
+                    .local_session_state()
+                    .cloned()
+                    .unwrap_or_else(|| LogicalSessionState {
+                        last_notebook_id: None,
+                        last_view: None,
+                        updated_at_ms: now_unix_ms(),
+                    })
+                    .sanitized();
+                if logical.updated_at_ms == 0 {
+                    logical.updated_at_ms = now_unix_ms();
+                }
+                let content_hash = canonical_logical_session_hash(&logical);
+                self.sync.in_flight_pushed_session_state_hash = Some(content_hash.clone());
+                Some(LocalSessionStatePush {
+                    base_version: self.sync.manifest.session_state_version,
+                    content_hash,
+                    state: Some(logical),
+                    encrypted_state_b64: None,
+                    ciphertext_sha256: None,
+                })
+            } else {
+                self.sync.in_flight_pushed_session_state_hash = None;
+                None
+            };
+
         Some(SyncBatch {
             client_cursor: self.sync.manifest.last_server_cursor,
             device_name: self.sync.global.device_name.clone(),
@@ -4462,6 +4536,7 @@ impl Session {
             tombstones: self.sync.manifest.tombstones.clone(),
             folder_changes,
             prefs_push,
+            session_state_push,
             force_overwrite: false,
         })
     }
@@ -4586,6 +4661,12 @@ impl Session {
         ) {
             updated_any_doc = true;
         }
+        if self.reconcile_synced_session_state_outcome(
+            outcome.ack_session_state.as_ref(),
+            outcome.updated_session_state.as_ref(),
+        ) {
+            updated_any_doc = true;
+        }
 
         self.sync.manifest.last_sync_at_ms = Some(outcome.synced_at_ms);
         self.sync.network_probed_offline = false;
@@ -4693,6 +4774,115 @@ impl Session {
             self.sync.prefs_dirty_pending = still_dirty;
         }
         true
+    }
+
+    fn reconcile_synced_session_state_outcome(
+        &mut self,
+        ack_session_state: Option<&(u64, String)>,
+        updated_session_state: Option<&RemoteSessionStateRecord>,
+    ) -> bool {
+        // Hard toggle boundary: when `Sync session state` is Off on this device, never
+        // adopt remote session state or mutate device-local startup state.
+        if !self.is_sync_session_state_enabled() {
+            self.sync.in_flight_pushed_session_state_hash = None;
+            self.sync.manifest.session_state_dirty = false;
+            return false;
+        }
+
+        if let Some((ver, sent_hash)) = ack_session_state {
+            self.sync.in_flight_pushed_session_state_hash = None;
+            let current_state = self
+                .local_session_state()
+                .cloned()
+                .unwrap_or_default()
+                .sanitized();
+            let cur_hash = canonical_logical_session_hash(&current_state);
+            self.sync.manifest.session_state_version =
+                self.sync.manifest.session_state_version.max(*ver);
+            self.sync.manifest.session_state_hash = sent_hash.clone();
+            self.sync.manifest.session_state_dirty = cur_hash != *sent_hash;
+        } else {
+            self.sync.in_flight_pushed_session_state_hash = None;
+        }
+
+        let Some(rs) = updated_session_state else {
+            return false;
+        };
+        let local_ver = self.sync.manifest.session_state_version;
+        let is_newer_version = rs.version > local_ver;
+        let is_initial_unhashed_match = ack_session_state.is_none()
+            && rs.version > 0
+            && rs.version == local_ver
+            && self.sync.manifest.session_state_hash.is_empty();
+        if !is_newer_version && !is_initial_unhashed_match {
+            return false;
+        }
+        let Some(ref raw_remote) = rs.state else {
+            return false;
+        };
+        let clean_remote = raw_remote.sanitized();
+        let remote_hash = canonical_logical_session_hash(&clean_remote);
+
+        if self.sync.manifest.session_state_dirty {
+            let local_state = self
+                .local_session_state()
+                .cloned()
+                .unwrap_or_default()
+                .sanitized();
+            let local_ts = local_state.updated_at_ms;
+            let remote_ts = clean_remote.updated_at_ms.max(rs.updated_at_ms);
+            if !local_state.is_empty() && local_ts > remote_ts {
+                self.sync.manifest.session_state_version = rs.version;
+                self.sync.manifest.session_state_hash = remote_hash;
+                let local_hash = canonical_logical_session_hash(&local_state);
+                self.sync.manifest.session_state_dirty =
+                    local_hash != self.sync.manifest.session_state_hash;
+                return false;
+            }
+        }
+
+        self.sync.manifest.session_state_version = rs.version;
+        self.sync.manifest.session_state_hash = remote_hash.clone();
+        self.sync.manifest.session_state_dirty = false;
+
+        let Some(ws_key) = self.active_local_session_workspace_key() else {
+            return false;
+        };
+        let prev_hash = self
+            .sync
+            .local_session_store
+            .get(&ws_key)
+            .map(canonical_logical_session_hash);
+        let store_changed = self
+            .sync
+            .local_session_store
+            .set(&ws_key, clean_remote.clone());
+        if store_changed {
+            self.sync.local_session_dirty = true;
+            let _ = self.persist_local_session_state();
+        }
+
+        if prev_hash.as_deref() != Some(remote_hash.as_str())
+            && let Some(ref target_id) = clean_remote.last_notebook_id
+            && let Some(idx) = self.notebooks.iter().position(|d| d.id == *target_id)
+        {
+            let raw_view = clean_remote
+                .last_view
+                .clone()
+                .unwrap_or_default()
+                .sanitized();
+            let max_page = self.notebooks[idx].page_count().saturating_sub(1);
+            let clamped_page = raw_view.page_index.min(max_page);
+            let view = NotebookViewPosition::new(clamped_page, raw_view.zoom, raw_view.pan);
+            self.sync.pending_remote_session_restore =
+                Some(StartupRestoreOutcome::ReopenNotebook {
+                    notebook_index: idx,
+                    notebook_id: target_id.clone(),
+                    view,
+                });
+            return true;
+        }
+        store_changed
     }
 
     pub(crate) fn sync_mark_slot_dirty(&mut self, index: usize) {
@@ -5312,6 +5502,9 @@ impl Session {
             }
         }
         if self.sync.prefs_dirty_pending && !self.sync.manifest.prefs_dirty {
+            count += 1;
+        }
+        if self.is_sync_session_state_enabled() && self.sync.manifest.session_state_dirty {
             count += 1;
         }
         count
@@ -6779,6 +6972,7 @@ mod tests {
             notebooks: Vec::new(),
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -6856,6 +7050,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: count,
                 pulled_count: 0,
                 synced_at_ms,
@@ -6909,6 +7105,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -7092,6 +7289,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 1000,
@@ -7157,6 +7356,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 2500,
@@ -7219,6 +7420,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 3500,
@@ -7274,6 +7477,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 4500,
@@ -7326,6 +7531,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -7442,6 +7648,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8142,6 +8349,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8235,6 +8443,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8304,6 +8513,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8377,6 +8587,7 @@ mod tests {
             notebooks: vec![remote_record.clone()],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8407,6 +8618,7 @@ mod tests {
             notebooks: vec![remote_record],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8474,6 +8686,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8529,6 +8742,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8605,6 +8819,8 @@ mod tests {
             downloaded_folders: Vec::new(),
             updated_prefs: None,
             ack_prefs: None,
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             pulled_count: 1,
             synced_at_ms: 2000,
@@ -8834,6 +9050,7 @@ mod tests {
             ],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -8908,6 +9125,7 @@ mod tests {
                 }],
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -8951,6 +9169,8 @@ mod tests {
             downloaded_folders: Vec::new(),
             updated_prefs: None,
             ack_prefs: None,
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             synced_at_ms: 4_000,
         };
@@ -8986,6 +9206,7 @@ mod tests {
                     encrypted_prefs_b64: None,
                     ciphertext_sha256: None,
                 }),
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -9031,6 +9252,8 @@ mod tests {
                 ciphertext_sha256: None,
             }),
             ack_prefs: None,
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             synced_at_ms: 2_100,
         };
@@ -9141,6 +9364,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -9192,6 +9416,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 2100,
@@ -9233,6 +9459,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -9312,6 +9539,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 2100,
@@ -9387,6 +9616,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -9432,6 +9662,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 1,
                 pulled_count: 0,
                 synced_at_ms: 2100,
@@ -9615,6 +9847,7 @@ mod tests {
             }],
             folders: Vec::new(),
             studio_prefs: None,
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -9656,6 +9889,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 5100,
@@ -9706,6 +9941,8 @@ mod tests {
                 downloaded_folders: Vec::new(),
                 updated_prefs: None,
                 ack_prefs: None,
+                updated_session_state: None,
+                ack_session_state: None,
                 pushed_count: 0,
                 pulled_count: 1,
                 synced_at_ms: 6100,
@@ -9748,6 +9985,8 @@ mod tests {
                 ciphertext_sha256: None,
             }),
             ack_prefs: None,
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             synced_at_ms: version as i64 * 1_000 + 50,
         }
@@ -9776,6 +10015,8 @@ mod tests {
             downloaded_folders: Vec::new(),
             updated_prefs: None,
             ack_prefs: Some((version, hash)),
+            updated_session_state: None,
+            ack_session_state: None,
             pushed_count: 0,
             synced_at_ms: version as i64 * 1_000 + 50,
         }
@@ -9801,6 +10042,7 @@ mod tests {
                 encrypted_prefs_b64: None,
                 ciphertext_sha256: None,
             }),
+            session_state: None,
             e2ee_state: Default::default(),
             encryption_mode: Default::default(),
             e2ee_key_bundle: None,
@@ -10194,6 +10436,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -10308,6 +10551,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -10362,6 +10606,7 @@ mod tests {
                 notebooks: Vec::new(),
                 folders: Vec::new(),
                 studio_prefs: None,
+                session_state: None,
                 e2ee_state: Default::default(),
                 encryption_mode: Default::default(),
                 e2ee_key_bundle: None,
@@ -11228,5 +11473,204 @@ mod tests {
             clean_dst_url
         );
         assert!(session.cloud_pending_changes_count() >= 1);
+    }
+
+    #[test]
+    fn session_state_sync_toggle_boundary_and_zero_window_metadata_leakage() {
+        use papercraft_doc::{LogicalSessionState, NotebookViewPosition};
+        use papercraft_sync_protocol::{
+            RemoteSessionStateRecord, canonical_logical_session_hash, canonical_prefs_hash,
+        };
+
+        use super::StartupRestoreOutcome;
+
+        let dir = temp_dir("session_state_toggle_boundary");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("u-ss-toggle", "toggle@example.com", "toggleuser");
+        let pull = empty_pull_for(&acct, 1);
+        session.enter_online_server_session(acct.clone(), pull);
+
+        session
+            .execute("notebook.create", &json!({ "title": "Local Open" }))
+            .unwrap();
+        let nb_local_id = session.doc.id.clone();
+        session.execute("page.add", &json!({})).unwrap();
+        session
+            .execute("notebook.create", &json!({ "title": "Remote Open" }))
+            .unwrap();
+        let nb_remote_id = session.doc.id.clone();
+        session.execute("page.add", &json!({})).unwrap();
+        session.execute("page.add", &json!({})).unwrap();
+
+        // Mark notebooks clean to isolate session_state dirty tracking.
+        let baseline_outcome = SyncCycleOutcome {
+            new_cursor: 2,
+            refreshed_session: None,
+            server_user: acct.user.clone(),
+            accepted_uploads: session
+                .notebooks
+                .iter()
+                .map(|doc| papercraft_sync_protocol::AcceptedNotebookSync {
+                    notebook_id: doc.id.clone(),
+                    new_version: 1,
+                    cursor: 2,
+                    deleted: false,
+                    content_hash: canonical_document_hash(doc),
+                    body_hash: canonical_document_body_hash(doc),
+                    meta_hash: papercraft_sync_protocol::canonical_document_meta_hash(doc),
+                })
+                .collect(),
+            accepted_page_hashes: HashMap::new(),
+            accepted_page_elements: HashMap::new(),
+            rebased_docs: HashMap::new(),
+            rebased_ancestors: HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: Some((1, canonical_prefs_hash(&session.prefs))),
+            updated_session_state: None,
+            ack_session_state: None,
+            pushed_count: 2,
+            synced_at_ms: 1_000,
+        };
+        session.apply_sync_outcome(baseline_outcome).unwrap();
+        assert!(!session.is_sync_session_state_enabled());
+
+        // 1. Toggle OFF (default): local logical session edits NEVER dirty sync or upload.
+        let local_state = LogicalSessionState::with_notebook(
+            nb_local_id.clone(),
+            NotebookViewPosition::new(1, Some(1.2), Some([5.0, -10.0])),
+            2_000,
+        );
+        session
+            .set_local_logical_session_state(local_state.clone(), true)
+            .unwrap();
+        assert!(!session.sync.manifest.session_state_dirty);
+        let batch_off = session.prepare_sync_batch().unwrap();
+        assert!(batch_off.session_state_push.is_none());
+
+        // Incoming remote session state while toggle is OFF is strictly ignored.
+        let remote_state = LogicalSessionState::with_notebook(
+            nb_remote_id.clone(),
+            NotebookViewPosition::new(2, Some(1.8), Some([40.0, -80.0])),
+            3_000,
+        );
+        let remote_hash = canonical_logical_session_hash(&remote_state);
+        let remote_record = RemoteSessionStateRecord {
+            version: 1,
+            updated_at_ms: 3_000,
+            content_hash: remote_hash.clone(),
+            state: Some(remote_state.clone()),
+            encrypted_state_b64: None,
+            ciphertext_sha256: None,
+        };
+        let off_outcome = SyncCycleOutcome {
+            new_cursor: 2,
+            refreshed_session: None,
+            server_user: acct.user.clone(),
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: HashMap::new(),
+            accepted_page_elements: HashMap::new(),
+            rebased_docs: HashMap::new(),
+            rebased_ancestors: HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: None,
+            updated_session_state: Some(remote_record.clone()),
+            ack_session_state: None,
+            pushed_count: 0,
+            synced_at_ms: 3_100,
+        };
+        session.apply_sync_outcome(off_outcome).unwrap();
+        assert_eq!(session.local_session_state(), Some(&local_state));
+        assert!(session.take_pending_remote_session_restore().is_none());
+        assert_eq!(session.synced_session_state_version(), 0);
+
+        // 2. Toggle ON: existing local logical state marks dirty and emits logical-only push.
+        session.set_sync_session_state_enabled(true);
+        assert!(session.sync.manifest.session_state_dirty);
+        let batch_on = session.prepare_sync_batch().unwrap();
+        let ss_push = batch_on
+            .session_state_push
+            .as_ref()
+            .expect("toggle On must prepare logical session state push");
+        assert_eq!(ss_push.state.as_ref(), Some(&local_state));
+        let push_json = serde_json::to_string(ss_push).unwrap();
+        for forbidden in [
+            "normal_geometry",
+            "last_monitor",
+            "outer_x",
+            "outer_y",
+            "frame_chrome_size",
+            "maximized",
+            "coordinate_space",
+        ] {
+            assert!(!push_json.contains(forbidden));
+        }
+
+        // Incoming strictly newer remote session state while toggle is ON wins & queues restore.
+        let on_outcome = SyncCycleOutcome {
+            new_cursor: 2,
+            refreshed_session: None,
+            server_user: acct.user.clone(),
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: HashMap::new(),
+            accepted_page_elements: HashMap::new(),
+            rebased_docs: HashMap::new(),
+            rebased_ancestors: HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: None,
+            updated_session_state: Some(remote_record),
+            ack_session_state: None,
+            pushed_count: 0,
+            synced_at_ms: 3_200,
+        };
+        session.apply_sync_outcome(on_outcome).unwrap();
+        assert_eq!(session.local_session_state(), Some(&remote_state));
+        assert_eq!(session.synced_session_state_version(), 1);
+        assert!(!session.sync.manifest.session_state_dirty);
+        assert!(matches!(
+            session.take_pending_remote_session_restore(),
+            Some(StartupRestoreOutcome::ReopenNotebook {
+                ref notebook_id,
+                ref view,
+                ..
+            }) if notebook_id == &nb_remote_id && view.page_index == 2
+        ));
+
+        // 3. Disabling toggle OFF clears pending dirty state and stops further uploads.
+        let newer_local = LogicalSessionState::with_notebook(
+            nb_local_id,
+            NotebookViewPosition::new(0, Some(1.0), Some([0.0, 0.0])),
+            4_000,
+        );
+        session
+            .set_local_logical_session_state(newer_local, true)
+            .unwrap();
+        assert!(session.sync.manifest.session_state_dirty);
+        session.set_sync_session_state_enabled(false);
+        assert!(!session.sync.manifest.session_state_dirty);
+        assert!(
+            session
+                .prepare_sync_batch()
+                .unwrap()
+                .session_state_push
+                .is_none()
+        );
     }
 }

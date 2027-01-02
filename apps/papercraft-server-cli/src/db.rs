@@ -8,7 +8,9 @@ use argon2::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use papercraft_doc::{Document, UserStudioConfig, sanitize_folder_path, sanitize_notebook_title};
+use papercraft_doc::{
+    Document, LogicalSessionState, UserStudioConfig, sanitize_folder_path, sanitize_notebook_title,
+};
 use papercraft_format::{load_document, load_document_bytes, save_document_bytes};
 use papercraft_sync::{
     AccountDek, PCE1_MAGIC, compute_account_tag, encode_dek_b64, open_server_managed_dek,
@@ -18,10 +20,11 @@ use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, AccountEncryptionMode, AuthResponse,
     CheckEmailResponse, ConflictNotebookSync, E2eeAccountState, E2eeBundleResponse, E2eeKeyBundle,
     FinalizeE2eeUpgradeResponse, LocalFolderChange, LocalNotebookChange, LocalPrefsPush,
-    MAX_PUSH_BATCH_SIZE, ProtocolError, PruneToLocalRequest, PruneToLocalResponse,
-    RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord, SyncPullResponse, SyncPushRequest,
-    SyncPushResponse, UserProfile, bytes_to_hex, canonical_document_body_hash,
-    canonical_document_hash, canonical_document_meta_hash, canonical_prefs_hash,
+    LocalSessionStatePush, MAX_PUSH_BATCH_SIZE, ProtocolError, PruneToLocalRequest,
+    PruneToLocalResponse, RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord,
+    RemoteSessionStateRecord, SyncPullResponse, SyncPushRequest, SyncPushResponse, UserProfile,
+    bytes_to_hex, canonical_document_body_hash, canonical_document_hash,
+    canonical_document_meta_hash, canonical_logical_session_hash, canonical_prefs_hash,
     derive_username_from_email, normalize_email, normalize_username, now_unix_ms,
     sanitize_device_name, sanitize_display_name, sanitize_server_id, sha256_hex,
     validate_folder_id, validate_notebook_id, validate_password,
@@ -47,6 +50,8 @@ const NOTEBOOKS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("noteb
 const NOTEBOOK_BLOBS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("notebook_blobs");
 const FOLDERS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("folders");
 const USER_PREFS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("user_prefs");
+const USER_SESSION_STATE_TABLE: TableDefinition<&str, &str> =
+    TableDefinition::new("user_session_state");
 const USER_CURSORS_TABLE: TableDefinition<&str, u64> = TableDefinition::new("user_cursors");
 const USER_E2EE_KEYS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("user_e2ee_keys");
 const USER_MANAGED_KEYS_TABLE: TableDefinition<&str, &str> =
@@ -251,6 +256,21 @@ struct StoredPrefsRow {
     ciphertext_sha256: Option<String>,
 }
 
+/// Optional per-user logical session state synced exclusively between devices that opted into
+/// `Sync session state`. Stores only logical notebook/view data (never desktop window metadata).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredSessionStateRow {
+    version: u64,
+    updated_at_ms: i64,
+    content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<LogicalSessionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encrypted_state_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ciphertext_sha256: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TrashedUserRow {
     user: UserRow,
@@ -416,6 +436,9 @@ impl ServerDb {
             let _ = tx.open_table(NOTEBOOK_BLOBS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+            let _ = tx
+                .open_table(USER_SESSION_STATE_TABLE)
+                .map_err(map_table_err)?;
             let _ = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             let managed_keys = tx
@@ -1477,6 +1500,9 @@ impl ServerDb {
             let mut notebooks = tx.open_table(NOTEBOOKS_TABLE).map_err(map_table_err)?;
             let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+            let mut session_states = tx
+                .open_table(USER_SESSION_STATE_TABLE)
+                .map_err(map_table_err)?;
             let cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
 
             let Some(user_guard) = users.get(user_id).map_err(map_storage_err)? else {
@@ -1524,6 +1550,7 @@ impl ServerDb {
             }
 
             scrub_deleted_metadata_for_e2ee(user_id, &mut notebooks, &mut folders)?;
+            scrub_plaintext_session_state_for_e2ee(user_id, &mut session_states)?;
 
             user_row.e2ee_state = E2eeAccountState::Active;
             user_row.updated_at_ms = now_unix_ms();
@@ -1715,7 +1742,7 @@ impl ServerDb {
         Ok(user_row.to_profile())
     }
 
-    pub fn sync_watermark(&self, user_id: &str) -> Result<(u64, u64), DbError> {
+    pub fn sync_watermark(&self, user_id: &str) -> Result<(u64, u64, u64), DbError> {
         let rx = self.db.begin_read().map_err(map_tx_err)?;
         let users = rx.open_table(USERS_TABLE).map_err(map_table_err)?;
         if users.get(user_id).map_err(map_storage_err)?.is_none() {
@@ -1731,7 +1758,15 @@ impl ServerDb {
             Some(guard) => from_json::<StoredPrefsRow>(guard.value())?.version,
             None => 0,
         };
-        Ok((server_cursor, prefs_version))
+        let session_state_table = rx
+            .open_table(USER_SESSION_STATE_TABLE)
+            .map_err(map_table_err)?;
+        let session_state_version =
+            match session_state_table.get(user_id).map_err(map_storage_err)? {
+                Some(guard) => from_json::<StoredSessionStateRow>(guard.value())?.version,
+                None => 0,
+            };
+        Ok((server_cursor, prefs_version, session_state_version))
     }
 
     pub fn pull_changes(
@@ -1798,6 +1833,23 @@ impl ServerDb {
             }
             None => None,
         };
+        let session_state_table = rx
+            .open_table(USER_SESSION_STATE_TABLE)
+            .map_err(map_table_err)?;
+        let session_state = match session_state_table.get(user_id).map_err(map_storage_err)? {
+            Some(guard) => {
+                let row: StoredSessionStateRow = from_json(guard.value())?;
+                Some(RemoteSessionStateRecord {
+                    version: row.version,
+                    updated_at_ms: row.updated_at_ms,
+                    content_hash: row.content_hash,
+                    state: row.state,
+                    encrypted_state_b64: row.encrypted_state_b64,
+                    ciphertext_sha256: row.ciphertext_sha256,
+                })
+            }
+            None => None,
+        };
         let e2ee_keys = rx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
         let e2ee_key_bundle = load_user_e2ee_bundle_from_table(&e2ee_keys, user_id)?;
 
@@ -1810,6 +1862,7 @@ impl ServerDb {
             notebooks,
             folders,
             studio_prefs,
+            session_state,
         })
     }
 
@@ -1879,6 +1932,9 @@ impl ServerDb {
             let mut blobs = tx.open_table(NOTEBOOK_BLOBS_TABLE).map_err(map_table_err)?;
             let mut folders_table = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let mut prefs_table = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+            let mut session_state_table = tx
+                .open_table(USER_SESSION_STATE_TABLE)
+                .map_err(map_table_err)?;
 
             let mut current_cursor = cursors
                 .get(user_id)
@@ -1938,6 +1994,15 @@ impl ServerDb {
                 &mut prefs_table,
             )?;
 
+            let (session_state_version, session_state_conflict) = apply_session_state_push(
+                user_id,
+                req.session_state,
+                req.force_overwrite,
+                e2ee_state,
+                now,
+                &mut session_state_table,
+            )?;
+
             cursors
                 .insert(user_id, current_cursor)
                 .map_err(map_storage_err)?;
@@ -1951,6 +2016,8 @@ impl ServerDb {
                 folder_conflicts,
                 prefs_version,
                 prefs_conflict,
+                session_state_version,
+                session_state_conflict,
             }
         };
         tx.commit().map_err(map_commit_err)?;
@@ -2307,6 +2374,9 @@ impl ServerDb {
             let mut blobs = tx.open_table(NOTEBOOK_BLOBS_TABLE).map_err(map_table_err)?;
             let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let mut prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+            let mut session_states = tx
+                .open_table(USER_SESSION_STATE_TABLE)
+                .map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             let mut managed_keys = tx
@@ -2332,6 +2402,7 @@ impl ServerDb {
                     &mut blobs,
                     &mut folders,
                     &mut prefs,
+                    &mut session_states,
                     &mut cursors,
                     &mut e2ee_keys,
                     &mut managed_keys,
@@ -2541,6 +2612,9 @@ impl ServerDb {
             let mut blobs = tx.open_table(NOTEBOOK_BLOBS_TABLE).map_err(map_table_err)?;
             let mut folders = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let mut prefs = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+            let mut session_states = tx
+                .open_table(USER_SESSION_STATE_TABLE)
+                .map_err(map_table_err)?;
             let mut cursors = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
             let mut e2ee_keys = tx.open_table(USER_E2EE_KEYS_TABLE).map_err(map_table_err)?;
             let mut managed_keys = tx
@@ -2581,6 +2655,7 @@ impl ServerDb {
                 &mut blobs,
                 &mut folders,
                 &mut prefs,
+                &mut session_states,
                 &mut cursors,
                 &mut e2ee_keys,
                 &mut managed_keys,
@@ -3061,6 +3136,112 @@ fn apply_prefs_push(
     Ok((next_ver, None))
 }
 
+fn apply_session_state_push(
+    user_id: &str,
+    push: Option<LocalSessionStatePush>,
+    force_overwrite: bool,
+    e2ee_state: E2eeAccountState,
+    now: i64,
+    session_state_table: &mut redb::Table<&str, &str>,
+) -> Result<(u64, Option<RemoteSessionStateRecord>), DbError> {
+    let existing = session_state_table
+        .get(user_id)
+        .map_err(map_storage_err)?
+        .map(|g| from_json::<StoredSessionStateRow>(g.value()))
+        .transpose()?;
+    let existing_ver = existing.as_ref().map_or(0, |r| r.version);
+
+    let Some(req_session) = push else {
+        return Ok((existing_ver, None));
+    };
+
+    if let Some(ref b64) = req_session.encrypted_state_b64 {
+        let sealed = decode_and_verify_pce1_b64(
+            b64,
+            req_session.ciphertext_sha256.as_deref(),
+            64 * 1024,
+            "session_state",
+        )?;
+        let ct_sha = sha256_hex(&sealed);
+        if let Some(ref row) = existing {
+            if row.encrypted_state_b64.is_some() && row.content_hash == ct_sha {
+                return Ok((row.version, None));
+            }
+            if !force_overwrite && req_session.base_version != row.version {
+                return Ok((
+                    row.version,
+                    Some(RemoteSessionStateRecord {
+                        version: row.version,
+                        updated_at_ms: row.updated_at_ms,
+                        content_hash: row.content_hash.clone(),
+                        state: row.state.clone(),
+                        encrypted_state_b64: row.encrypted_state_b64.clone(),
+                        ciphertext_sha256: row.ciphertext_sha256.clone(),
+                    }),
+                ));
+            }
+        }
+        let next_ver = existing_ver.saturating_add(1);
+        let next_row = StoredSessionStateRow {
+            version: next_ver,
+            updated_at_ms: now,
+            content_hash: ct_sha.clone(),
+            state: None,
+            encrypted_state_b64: Some(b64.clone()),
+            ciphertext_sha256: Some(ct_sha),
+        };
+        let encoded = to_json(&next_row)?;
+        session_state_table
+            .insert(user_id, encoded.as_str())
+            .map_err(map_storage_err)?;
+        return Ok((next_ver, None));
+    }
+
+    if e2ee_state == E2eeAccountState::Active {
+        return Err(DbError::E2eeRequired);
+    }
+    let Some(raw_state) = req_session.state else {
+        return Err(DbError::Validation(
+            "session_state push must include state or encrypted_state_b64".to_string(),
+        ));
+    };
+    let clean_state = raw_state.sanitized();
+    let hash = canonical_logical_session_hash(&clean_state);
+    if let Some(ref row) = existing {
+        if row.encrypted_state_b64.is_none() && row.content_hash == hash {
+            return Ok((row.version, None));
+        }
+        if !force_overwrite && req_session.base_version != row.version {
+            return Ok((
+                row.version,
+                Some(RemoteSessionStateRecord {
+                    version: row.version,
+                    updated_at_ms: row.updated_at_ms,
+                    content_hash: row.content_hash.clone(),
+                    state: row.state.clone(),
+                    encrypted_state_b64: row.encrypted_state_b64.clone(),
+                    ciphertext_sha256: row.ciphertext_sha256.clone(),
+                }),
+            ));
+        }
+    }
+
+    let next_ver = existing_ver.saturating_add(1);
+    let next_row = StoredSessionStateRow {
+        version: next_ver,
+        updated_at_ms: now,
+        content_hash: hash,
+        state: Some(clean_state),
+        encrypted_state_b64: None,
+        ciphertext_sha256: None,
+    };
+    let encoded = to_json(&next_row)?;
+    session_state_table
+        .insert(user_id, encoded.as_str())
+        .map_err(map_storage_err)?;
+    Ok((next_ver, None))
+}
+
 fn stored_row_to_remote(
     row: &StoredNotebookRow,
     blob: Option<&[u8]>,
@@ -3228,6 +3409,7 @@ fn purge_user_data_in_tx(
     blobs: &mut redb::Table<&str, &[u8]>,
     folders: &mut redb::Table<&str, &str>,
     prefs: &mut redb::Table<&str, &str>,
+    session_states: &mut redb::Table<&str, &str>,
     cursors: &mut redb::Table<&str, u64>,
     e2ee_keys: &mut redb::Table<&str, &str>,
     managed_keys: &mut redb::Table<&str, &str>,
@@ -3276,6 +3458,7 @@ fn purge_user_data_in_tx(
     }
 
     let _ = prefs.remove(user_id).map_err(map_storage_err)?;
+    let _ = session_states.remove(user_id).map_err(map_storage_err)?;
     let _ = cursors.remove(user_id).map_err(map_storage_err)?;
     let _ = e2ee_keys.remove(user_id).map_err(map_storage_err)?;
     let _ = managed_keys.remove(user_id).map_err(map_storage_err)?;
@@ -3750,6 +3933,24 @@ fn scrub_deleted_metadata_for_e2ee(
     Ok(())
 }
 
+/// Removes any legacy plaintext logical session state row once encryption is finalized so
+/// zero unencrypted session state remains on disk (opted-in devices re-push encrypted).
+fn scrub_plaintext_session_state_for_e2ee(
+    user_id: &str,
+    session_states: &mut redb::Table<&str, &str>,
+) -> Result<(), DbError> {
+    let has_plaintext = session_states
+        .get(user_id)
+        .map_err(map_storage_err)?
+        .map(|g| from_json::<StoredSessionStateRow>(g.value()))
+        .transpose()?
+        .is_some_and(|row| row.encrypted_state_b64.is_none());
+    if has_plaintext {
+        let _ = session_states.remove(user_id).map_err(map_storage_err)?;
+    }
+    Ok(())
+}
+
 fn prune_expired_tokens(
     access: &mut redb::Table<&str, &str>,
     refresh: &mut redb::Table<&str, &str>,
@@ -3976,6 +4177,7 @@ mod tests {
                         encrypted_prefs_b64: None,
                         ciphertext_sha256: None,
                     }),
+                    session_state: None,
                     force_overwrite: false,
                 },
                 8 * 1024 * 1024,
@@ -4098,6 +4300,7 @@ mod tests {
                         encrypted_prefs_b64: None,
                         ciphertext_sha256: None,
                     }),
+                    session_state: None,
                     force_overwrite: false,
                 },
                 8 * 1024 * 1024,
@@ -4185,6 +4388,7 @@ mod tests {
                         encrypted_prefs_b64: None,
                         ciphertext_sha256: None,
                     }),
+                    session_state: None,
                     force_overwrite: false,
                 },
                 8 * 1024 * 1024,
@@ -4204,5 +4408,211 @@ mod tests {
             inner_prefs.saved_elements[64].folder_path.as_deref(),
             Some("Collection 64")
         );
+    }
+
+    #[test]
+    fn session_state_push_pull_conflict_e2ee_watermark_and_purge() {
+        use papercraft_doc::{LogicalSessionState, NotebookViewPosition};
+        use papercraft_sync::{AccountDek, AccountKeyContext, ArtifactKind};
+
+        let dir = TempDbDir::new("session_state_db");
+        let db = ServerDb::open(&dir.0.join("server.redb")).expect("open db");
+        let ttls = TokenTtls {
+            access_ttl_ms: 60_000,
+            refresh_ttl_ms: 120_000,
+        };
+        let auth = db
+            .register_user_with_email(
+                Some("ss@example.com"),
+                "ss_user",
+                "strong-password-1",
+                Some("Session User"),
+                Some("DevA"),
+                true,
+                ttls,
+            )
+            .expect("register plaintext user");
+        let uid = auth.user.user_id.clone();
+
+        assert_eq!(
+            db.sync_watermark(&uid).expect("initial watermark"),
+            (0, 0, 0)
+        );
+
+        let st_v1 = LogicalSessionState::with_notebook(
+            "nb-notes-1".to_string(),
+            NotebookViewPosition::new(3, Some(1.5), Some([12.0, -34.0])),
+            1_700_000_100,
+        );
+        let push_v1 = db
+            .push_changes(
+                &uid,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "DevA".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: None,
+                    session_state: Some(LocalSessionStatePush {
+                        base_version: 0,
+                        content_hash: canonical_logical_session_hash(&st_v1),
+                        state: Some(st_v1.clone()),
+                        encrypted_state_b64: None,
+                        ciphertext_sha256: None,
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect("push v1 session state");
+        assert_eq!(push_v1.session_state_version, 1);
+        assert!(push_v1.session_state_conflict.is_none());
+        assert_eq!(
+            db.sync_watermark(&uid).expect("watermark after v1"),
+            (0, 0, 1)
+        );
+
+        let pulled = db.pull_changes(&uid, 0).expect("pull v1");
+        let pulled_json = serde_json::to_string(&pulled).expect("serialize pull");
+        for forbidden in [
+            "normal_geometry",
+            "last_monitor",
+            "outer_x",
+            "outer_y",
+            "frame_chrome_size",
+            "maximized",
+            "coordinate_space",
+        ] {
+            assert!(
+                !pulled_json.contains(forbidden),
+                "SyncPullResponse must never contain desktop window field `{forbidden}`"
+            );
+        }
+        let remote_ss = pulled.session_state.expect("session state present");
+        assert_eq!(remote_ss.version, 1);
+        assert_eq!(remote_ss.state, Some(st_v1.clone()));
+
+        // Stale base_version returns conflict without overwriting server state.
+        let st_stale = LogicalSessionState::with_notebook(
+            "nb-notes-2".to_string(),
+            NotebookViewPosition::new(0, Some(1.0), Some([0.0, 0.0])),
+            1_700_000_200,
+        );
+        let push_conflict = db
+            .push_changes(
+                &uid,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "DevB".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: None,
+                    session_state: Some(LocalSessionStatePush {
+                        base_version: 0,
+                        content_hash: canonical_logical_session_hash(&st_stale),
+                        state: Some(st_stale),
+                        encrypted_state_b64: None,
+                        ciphertext_sha256: None,
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect("stale push yields conflict record");
+        assert_eq!(push_conflict.session_state_version, 1);
+        let conflict = push_conflict
+            .session_state_conflict
+            .expect("conflict record present");
+        assert_eq!(conflict.state, Some(st_v1));
+
+        // Permanent user deletion removes session state row cleanly.
+        let _ = db
+            .delete_user_permanently(&uid)
+            .expect("delete user permanently");
+        assert!(matches!(
+            db.sync_watermark(&uid),
+            Err(DbError::Unauthorized)
+        ));
+
+        // Encrypted account rejects plaintext session_state and accepts valid PCE1 blob.
+        let enc_auth = db
+            .register_user_with_email_and_mode(
+                Some("enc_ss@example.com"),
+                "enc_ss",
+                "strong-password-1",
+                Some("Enc Session"),
+                Some("DevA"),
+                true,
+                ttls,
+                Some(AccountEncryptionMode::ServerManaged),
+            )
+            .expect("register encrypted user");
+        let enc_uid = enc_auth.user.user_id.clone();
+        let st_plain = LogicalSessionState::with_notebook(
+            "nb-enc-1".to_string(),
+            NotebookViewPosition::new(2, Some(1.25), Some([5.0, 10.0])),
+            1_700_000_300,
+        );
+        let err = db
+            .push_changes(
+                &enc_uid,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "DevA".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: None,
+                    session_state: Some(LocalSessionStatePush {
+                        base_version: 0,
+                        content_hash: canonical_logical_session_hash(&st_plain),
+                        state: Some(st_plain.clone()),
+                        encrypted_state_b64: None,
+                        ciphertext_sha256: None,
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect_err("encrypted account must reject plaintext session_state");
+        assert!(matches!(err, DbError::E2eeRequired));
+
+        let dek = AccountDek::generate().expect("gen dek");
+        let kctx = AccountKeyContext::new(&enc_uid, 1, Arc::new(dek));
+        let sealed = kctx
+            .seal(
+                ArtifactKind::ServerSessionStateBlob,
+                "session_state",
+                &serde_json::to_vec(&st_plain).expect("encode json"),
+            )
+            .expect("seal session state");
+        let ct_sha = sha256_hex(&sealed);
+        let b64 = BASE64_STD.encode(&sealed);
+        let enc_push = db
+            .push_changes(
+                &enc_uid,
+                SyncPushRequest {
+                    client_cursor: 0,
+                    device_name: "DevA".to_string(),
+                    changes: Vec::new(),
+                    folders: Vec::new(),
+                    studio_prefs: None,
+                    session_state: Some(LocalSessionStatePush {
+                        base_version: 0,
+                        content_hash: ct_sha.clone(),
+                        state: None,
+                        encrypted_state_b64: Some(b64.clone()),
+                        ciphertext_sha256: Some(ct_sha.clone()),
+                    }),
+                    force_overwrite: false,
+                },
+                8 * 1024 * 1024,
+            )
+            .expect("push encrypted session state");
+        assert_eq!(enc_push.session_state_version, 1);
+        let enc_pull = db.pull_changes(&enc_uid, 0).expect("pull encrypted");
+        let enc_rec = enc_pull.session_state.expect("encrypted record present");
+        assert!(enc_rec.state.is_none());
+        assert_eq!(enc_rec.encrypted_state_b64.as_deref(), Some(b64.as_str()));
+        assert_eq!(enc_rec.ciphertext_sha256.as_deref(), Some(ct_sha.as_str()));
     }
 }

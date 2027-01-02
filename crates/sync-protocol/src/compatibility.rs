@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn defaults_match_initial_protocol_and_min_server_version() {
-        assert_eq!(PROTOCOL_VERSION, 19);
+        assert_eq!(PROTOCOL_VERSION, 20);
         assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.18.0");
     }
 
@@ -413,7 +413,22 @@ mod tests {
             ServerCompatibilityStatus::ServerProtocolOutdated {
                 server_version: "0.18.0".to_string(),
                 server_protocol: 18,
-                client_protocol: 19,
+                client_protocol: PROTOCOL_VERSION,
+            }
+        );
+    }
+
+    #[test]
+    fn v19_server_is_blocked_by_v20_client() {
+        let info = info_with("0.18.2", 19);
+        let status = ServerCompatibilityStatus::evaluate(&info, "0.18.3");
+        assert!(status.is_blocked());
+        assert_eq!(
+            status,
+            ServerCompatibilityStatus::ServerProtocolOutdated {
+                server_version: "0.18.2".to_string(),
+                server_protocol: 19,
+                client_protocol: 20,
             }
         );
     }
