@@ -1,0 +1,9 @@
+Features:
+- Pen pressure sensitivity toggle with live pressure telemetry
+- Reopen your last notebook and view position locally, with optional per-device sync
+- Paper Craft Sync UI refreshed to match PaperCraft's studio design
+
+Bug Fixes:
+- Android custom storage folders now refresh on startup and external updates
+- Fixed server address switching and Infinite Flow drag/input handling
+- Fixed modal card heights and drawer close clicks on auto-hide toolbars

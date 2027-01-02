@@ -98,7 +98,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `winit` | `0.30.13` | The winit contributors, Pierre Krieger | `Apache-2.0` | `papercraft`, `papercraft-android`, `papercraft-server`, `papercraft-ui-egui`, `workspace` | [github.com/rust-windowing/winit](https://github.com/rust-windowing/winit) |
 | `winres` | `0.1.12` | Max Resch | `MIT` | `papercraft (build)`, `papercraft-server (build)` | [github.com/mxre/winres](https://github.com/mxre/winres) |
 | `x11rb` | `0.13.2` | Uli Schlachter, Eduardo Sánchez Muñoz, notgull | `MIT OR Apache-2.0` | `papercraft-tablet` | [github.com/psychon/x11rb](https://github.com/psychon/x11rb) |
-| `zbus` | `5.19.2` | Zeeshan Ali Khan | `MIT` | `papercraft` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
+| `zbus` | `5.19.3` | Zeeshan Ali Khan | `MIT` | `papercraft` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
 | `zeroize` | `1.9.1` | The RustCrypto Project Developers | `Apache-2.0 OR MIT` | `papercraft-engine`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-ui-egui`, `papercraft-web`, `workspace` | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 
 ---
@@ -747,8 +747,8 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `xmlwriter` | `0.1.0` | `MIT` | [github.com/RazrFalcon/xmlwriter](https://github.com/RazrFalcon/xmlwriter) |
 | `yoke` | `0.8.4` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |
 | `yoke-derive` | `0.8.4` | `Unicode-3.0` | [github.com/unicode-org/icu4x](https://github.com/unicode-org/icu4x) |
-| `zbus` | `5.19.2` | `MIT` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
-| `zbus_macros` | `5.19.2` | `MIT` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
+| `zbus` | `5.19.3` | `MIT` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
+| `zbus_macros` | `5.19.3` | `MIT` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
 | `zbus_names` | `4.3.5` | `MIT` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |
 | `zcheapstr` | `1.2.0` | `MIT` | [github.com/z-galaxy/zcheapstr/](https://github.com/z-galaxy/zcheapstr/) |
 | `zerocopy` | `0.8.63` | `BSD-2-Clause OR Apache-2.0 OR MIT` | [github.com/google/zerocopy](https://github.com/google/zerocopy) |
