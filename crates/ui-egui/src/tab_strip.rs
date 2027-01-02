@@ -184,6 +184,7 @@ pub(crate) fn close_tab(app: &mut PaperCraftApp, pos: usize) {
     }
     if app.view.open_tabs.is_empty() {
         let _ = crate::navigation::navigate_back_from_editor(app);
+        app.clear_local_logical_session_state_now();
         return;
     }
     let next_pos = pos.min(app.view.open_tabs.len() - 1);

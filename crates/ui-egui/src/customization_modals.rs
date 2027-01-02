@@ -1022,6 +1022,7 @@ pub(crate) fn create_new_notebook_from_draft(app: &mut PaperCraftApp) -> Result<
     app.view.inspector_open = false;
     app.view.screen = crate::AppScreen::Editor;
     crate::tab_strip::sync_open_tabs(app);
+    app.sync_local_logical_session_state(true);
     Ok(())
 }
 

@@ -79,6 +79,14 @@ fn panic_hunt_all_commands_resist_adversarial_inputs() {
         json!({ "snap_to_grid": true, "snap_to_alignment_guides": true }),
         json!({ "snap_to_grid": "yes" }),
         json!({
+            "notebook_id": "nb-bad/../\0",
+            "page_index": 999_999_999,
+            "zoom": -5.0,
+            "pan": [1e308, -1e308],
+            "persist": false,
+        }),
+        json!({ "notebook_id": null, "persist": false }),
+        json!({
             "samples": [
                 { "x": f64::MAX, "y": -1e308, "pressure": -5.0 },
                 { "x": 10.0, "y": 20.0, "pressure": 0.7 }

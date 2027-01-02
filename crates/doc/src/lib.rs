@@ -13,6 +13,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+pub mod session_state;
+
+pub use session_state::{
+    LogicalSessionState, MAX_SESSION_CAMERA_PAN_ABS, MAX_SESSION_CAMERA_ZOOM,
+    MIN_SESSION_CAMERA_ZOOM, NotebookViewPosition,
+};
+
 use papercraft_color::{
     Color, EARTH_HIGHLIGHTER_PALETTE, EARTH_INK_PALETTE, HIGHLIGHTER_PALETTE, INK_PALETTE,
     PASTEL_HIGHLIGHTER_PALETTE, PASTEL_INK_PALETTE,
@@ -12837,8 +12844,13 @@ impl StylusButtonConfig {
     }
 }
 
-/// Persistent studio configuration holding theme, UI scale, palettes, pen sizes, library layout,
-/// user pen presets, saved custom paper templates, toolbar style favorites, stylus shortcuts, and reusable elements.
+/// Persistent studio configuration (`studio_prefs.json`) holding workspace preferences: theme,
+/// UI scale, palettes, pen sizes, library layout, user pen presets, saved custom paper templates,
+/// toolbar style favorites, stylus shortcuts, and reusable elements.
+///
+/// Intentionally excludes startup session restoration state ([`LogicalSessionState`]) and
+/// desktop window metadata so sharing or syncing a notebook folder never overwrites per-device
+/// startup state across devices.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserStudioConfig {

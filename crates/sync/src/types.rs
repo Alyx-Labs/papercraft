@@ -1184,6 +1184,10 @@ pub struct SyncManifest {
     pub server_url: Option<String>,
     #[serde(default)]
     pub last_trash_wall_ms: i64,
+    /// Legacy active notebook identifier retained for backward-compatible manifest reads and
+    /// browser workspace caches. Native startup session restoration (last opened notebook ID
+    /// and view/position) is persisted separately in device-local `local_session_state.json`,
+    /// strictly outside synced notebook folders.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_notebook_id: String,
 }

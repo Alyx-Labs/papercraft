@@ -17,6 +17,7 @@ pub mod e2ee_sync;
 pub mod encrypted_repository;
 pub mod engine;
 pub mod keystore;
+pub mod local_session;
 pub mod merge;
 pub mod migration;
 pub mod repository;
@@ -49,6 +50,11 @@ pub use engine::{
     run_sync_cycle, run_sync_cycle_with_recovery, run_sync_cycle_with_recovery_and_info,
 };
 pub use keystore::{KeyStoreError, MemoryOnlyKeyStore, SecureKeyStore, account_keystore_id};
+pub use local_session::{
+    LOCAL_SESSION_STATE_FILE, LOCAL_SESSION_STATE_SCHEMA_VERSION, LocalSessionStateStore,
+    MAX_LOCAL_SESSION_FILE_BYTES, MAX_LOCAL_SESSION_WORKSPACES, load_local_session_state_checked,
+    local_session_state_path, save_local_session_state, workspace_session_key,
+};
 pub use merge::{
     DocumentMergeBase, MergeDecision, MergeKind, PageElementFingerprints,
     compute_document_page_elements, compute_page_elements, merge_documents_three_way,

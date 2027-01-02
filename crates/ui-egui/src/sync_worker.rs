@@ -932,6 +932,7 @@ pub(crate) fn prepare_workspace_switch(app: &mut PaperCraftApp) {
     app.view.ruler_drag_anchor = None;
     app.view.clear_selection();
     app.view.color_picker.close();
+    app.sync_local_logical_session_state(true);
     app.flush_pending_autosaves();
     app.flush_web_storage(true);
     app.sync_worker.bump_session_generation();
@@ -953,6 +954,9 @@ pub(crate) fn finish_workspace_switch(app: &mut PaperCraftApp, ctx: &egui::Conte
     app.image_textures.clear();
     app.view.notebook_cameras.clear();
     app.view.active_camera_notebook_id = None;
+    app.last_persisted_logical_session = None;
+    app.local_session_dirty_since_s = None;
+    app.pending_e2ee_startup_session_restore = false;
     crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
     crate::sync_view_to_active_notebook(app);
     app.flush_web_storage(true);

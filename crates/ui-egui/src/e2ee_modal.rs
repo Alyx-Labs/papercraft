@@ -1900,7 +1900,12 @@ pub(crate) fn try_unlock_with_bundle(
         Ok(()) => {
             app.view.e2ee_unlock.reset();
             app.sync_worker.startup_sync_queued = true;
+            let restore_after_unlock =
+                std::mem::take(&mut app.pending_e2ee_startup_session_restore);
             crate::sync_worker::finish_workspace_switch(app, ctx);
+            if restore_after_unlock {
+                crate::apply_startup_logical_session_restore(app);
+            }
             crate::modal::close(app);
         }
         Err(err) => {

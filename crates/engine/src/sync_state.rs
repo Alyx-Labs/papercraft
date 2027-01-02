@@ -6,27 +6,29 @@ use std::time::Duration;
 
 use papercraft_color::Color;
 use papercraft_doc::{
-    Document, UserStudioConfig, sanitize_folder_path, sanitize_library_folders,
-    sanitize_notebook_id, sanitize_notebook_title,
+    Document, LogicalSessionState, NotebookViewPosition, UserStudioConfig, sanitize_folder_path,
+    sanitize_library_folders, sanitize_notebook_id, sanitize_notebook_title,
 };
 use papercraft_sync::{
     AccountDirectoryManager, ActiveAccountSession, ActiveWorkspaceTarget, DiskSpaceProbeFn,
     DocumentMergeBase, EntitySyncStatus, FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta,
     FsNotebookRepository, GLOBAL_SYNC_FILE, GlobalSyncState, INFINITE_THEME_NOTICE_REVISION,
-    LocalNotebookRepository, LocalNotebookSnapshot, LocalProfile, MergeDecision, MergeKind,
-    OwnerId, PageElementFingerprints, RememberedServerAccount, RemoteNotebookUpdate,
-    SYNC_MANIFEST_FILE, StorageError, StorageLocation, StoreLoadOutcome, SyncBatch,
-    SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary, SyncedAppearancePrefs,
-    SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION, WorkspaceLockOutcome,
-    account_library_dir_for_server, can_safely_delete_account_dir, can_safely_delete_managed_dir,
-    compute_document_page_elements, default_device_name, effective_notice_revision,
-    is_duplicate_remembered_account, load_global_state_checked, load_manifest_checked_from_repo,
+    LocalNotebookRepository, LocalNotebookSnapshot, LocalProfile, LocalSessionStateStore,
+    MergeDecision, MergeKind, OwnerId, PageElementFingerprints, RememberedServerAccount,
+    RemoteNotebookUpdate, SYNC_MANIFEST_FILE, StorageError, StorageLocation, StoreLoadOutcome,
+    SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary,
+    SyncedAppearancePrefs, SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION,
+    WorkspaceLockOutcome, account_library_dir_for_server, can_safely_delete_account_dir,
+    can_safely_delete_managed_dir, compute_document_page_elements, default_device_name,
+    effective_notice_revision, is_duplicate_remembered_account, load_global_state_checked,
+    load_local_session_state_checked, load_manifest_checked_from_repo, local_session_state_path,
     merge_documents_three_way, outcome_from_full_pull, profile_library_dir, rename_with_retry,
     resolve_account_library_dir, sanitize_account_dir_segment, sanitize_cached_sessions,
     sanitize_client_id, sanitize_profile_nickname, sanitize_release_version,
-    sanitize_remembered_accounts, save_global_state, save_manifest, save_manifest_to_repo,
-    server_urls_equivalent, strip_conflict_copy_suffix, try_acquire_workspace_lock,
-    try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file,
+    sanitize_remembered_accounts, save_global_state, save_local_session_state, save_manifest,
+    save_manifest_to_repo, server_urls_equivalent, strip_conflict_copy_suffix,
+    try_acquire_workspace_lock, try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file,
+    workspace_session_key,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -57,6 +59,23 @@ const LEGACY_WEB_CACHE_VERSION_2: u32 = 2;
 const LEGACY_WEB_CACHE_VERSION_3: u32 = 3;
 const TRASH_SUBDIR: &str = "trash";
 const WORKSPACE_BUSY_LOCK_REASON: &str = "Another PaperCraft window is currently using this library folder. Opened in read-only mode to protect existing data.";
+
+/// Outcome of resolving device-local logical session state on app launch or account unlock.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum StartupRestoreOutcome {
+    /// No saved open notebook exists for the active workspace; open the default Home view.
+    #[default]
+    None,
+    /// Saved notebook exists and has been selected with its restored page; open in Editor with `view`.
+    ReopenNotebook {
+        notebook_index: usize,
+        notebook_id: String,
+        view: NotebookViewPosition,
+    },
+    /// Saved notebook ID was no longer present in the library (deleted, moved, or unreadable);
+    /// fall back gracefully to the default Home view without crashing.
+    MissingNotebookFallback { missing_notebook_id: String },
+}
 
 /// Tracks desktop workspace lock ownership released just before handing off to a relaunched process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +160,10 @@ pub(crate) struct SessionSyncState {
     pub(crate) lock_released_for_handoff: bool,
     pub(crate) root_storage_locked: bool,
     pub(crate) root_lock_reason: Option<String>,
+    pub(crate) local_session_store: LocalSessionStateStore,
+    pub(crate) local_session_file_locked: bool,
+    pub(crate) local_session_dirty: bool,
+    pub(crate) pending_startup_restore: StartupRestoreOutcome,
     pub(crate) disk_space_probe: Option<DiskSpaceProbeFn>,
     pub(crate) repository_factory: Option<RepositoryFactory>,
     pub(crate) key_store: Option<Arc<dyn papercraft_sync::SecureKeyStore>>,
@@ -196,6 +219,10 @@ impl Default for SessionSyncState {
             lock_released_for_handoff: false,
             root_storage_locked: false,
             root_lock_reason: None,
+            local_session_store: LocalSessionStateStore::default(),
+            local_session_file_locked: false,
+            local_session_dirty: false,
+            pending_startup_restore: StartupRestoreOutcome::None,
             disk_space_probe: None,
             repository_factory: None,
             key_store: None,
@@ -764,6 +791,28 @@ impl Session {
             sweep_stale_temp_files(&root_dir);
         }
 
+        let (local_session_store, local_session_file_locked) =
+            match load_local_session_state_checked(&root_dir) {
+                StoreLoadOutcome::Loaded(store) => (store, false),
+                StoreLoadOutcome::Missing => (LocalSessionStateStore::default(), false),
+                StoreLoadOutcome::Corrupt(err) => {
+                    log::warn!(
+                        "Ignoring corrupt local session state (preserving file untouched): {err}"
+                    );
+                    (LocalSessionStateStore::default(), true)
+                }
+                StoreLoadOutcome::NewerSchema { found, supported } => {
+                    log::warn!(
+                        "Preserving newer local session state schema v{found} (supported v{supported})."
+                    );
+                    (LocalSessionStateStore::default(), true)
+                }
+                StoreLoadOutcome::Encrypted { .. } => {
+                    log::warn!("Preserving unexpectedly encrypted local session state untouched.");
+                    (LocalSessionStateStore::default(), true)
+                }
+            };
+
         if let ActiveWorkspaceTarget::Cloud {
             ref server_url,
             ref user_id,
@@ -796,6 +845,8 @@ impl Session {
                 session.sync.desktop_lock = desktop_lock;
                 session.sync.root_storage_locked = root_locked;
                 session.sync.root_lock_reason = root_reason;
+                session.sync.local_session_store = local_session_store;
+                session.sync.local_session_file_locked = local_session_file_locked;
                 session.sync.disk_space_probe = disk_space_probe;
                 session.sync.repository_factory = repository_factory;
                 session.sync.track_manifest = true;
@@ -826,6 +877,8 @@ impl Session {
             session.sync.desktop_lock = desktop_lock;
             session.sync.root_storage_locked = root_locked;
             session.sync.root_lock_reason = root_reason;
+            session.sync.local_session_store = local_session_store;
+            session.sync.local_session_file_locked = local_session_file_locked;
             session.sync.disk_space_probe = disk_space_probe;
             session.sync.repository_factory = repository_factory;
             session.sync.track_manifest = true;
@@ -836,6 +889,7 @@ impl Session {
                 session.record_local_write_error(err);
             }
             session.sync_init_from_loaded_manifest(is_placeholder, owner, manifest_outcome);
+            session.resolve_local_session_startup_restore();
             if session.deduplicate_server_accounts() {
                 session.sync_persist_global_state();
             }
@@ -860,6 +914,8 @@ impl Session {
         session.sync.desktop_lock = desktop_lock;
         session.sync.root_storage_locked = root_locked;
         session.sync.root_lock_reason = root_reason;
+        session.sync.local_session_store = local_session_store;
+        session.sync.local_session_file_locked = local_session_file_locked;
         session.sync.disk_space_probe = disk_space_probe;
         session.sync.repository_factory = repository_factory;
         session.sync.track_manifest = true;
@@ -870,6 +926,7 @@ impl Session {
             session.record_local_write_error(err);
         }
         session.sync_init_from_loaded_manifest(is_placeholder, owner, manifest_outcome);
+        session.resolve_local_session_startup_restore();
         if session.deduplicate_server_accounts() {
             session.sync_persist_global_state();
         }
@@ -1157,6 +1214,196 @@ impl Session {
 
     pub fn desktop_root_dir(&self) -> Option<&Path> {
         self.sync.desktop_root.as_deref()
+    }
+
+    /// Returns the device-local path (`<desktop_root>/local_session_state.json`), strictly
+    /// outside every account's synced/custom notebook folder.
+    #[must_use]
+    pub fn local_session_state_file_path(&self) -> Option<PathBuf> {
+        self.sync
+            .desktop_root
+            .as_deref()
+            .map(local_session_state_path)
+    }
+
+    /// Returns the workspace key indexing the active account inside `local_session_state.json`.
+    #[must_use]
+    pub fn active_local_session_workspace_key(&self) -> Option<String> {
+        let (owner, server_url) = self.active_storage_owner()?;
+        Some(workspace_session_key(&owner, server_url.as_deref()))
+    }
+
+    /// Returns `true` when the active account uses a user-selected custom storage location.
+    #[must_use]
+    pub(crate) fn is_active_storage_custom(&self) -> bool {
+        let Some((owner, server_url)) = self.active_storage_owner() else {
+            return false;
+        };
+        AccountDirectoryManager::configured_location(
+            &self.sync.global,
+            &owner,
+            server_url.as_deref(),
+        )
+        .is_custom()
+    }
+
+    /// Returns `true` when `local_session_state.json` was preserved untouched due to parse error
+    /// or a newer schema version.
+    #[must_use]
+    pub fn is_local_session_file_locked(&self) -> bool {
+        self.sync.local_session_file_locked
+    }
+
+    /// Returns the active workspace's device-local logical session state, if any.
+    #[must_use]
+    pub fn local_session_state(&self) -> Option<&LogicalSessionState> {
+        let key = self.active_local_session_workspace_key()?;
+        self.sync.local_session_store.get(&key)
+    }
+
+    /// Inspects the startup restoration outcome resolved when opening or unlocking this workspace.
+    #[must_use]
+    pub fn pending_startup_restore(&self) -> &StartupRestoreOutcome {
+        &self.sync.pending_startup_restore
+    }
+
+    /// Consumes the pending startup restoration outcome for the UI layer.
+    pub fn take_pending_startup_restore(&mut self) -> StartupRestoreOutcome {
+        std::mem::take(&mut self.sync.pending_startup_restore)
+    }
+
+    /// Records logical session state for the active workspace in device-local storage,
+    /// without touching `studio_prefs.json`, `sync_manifest.json`, or any notebook file.
+    pub fn set_local_logical_session_state(
+        &mut self,
+        state: LogicalSessionState,
+        persist_now: bool,
+    ) -> Result<bool, String> {
+        let Some(ws_key) = self.active_local_session_workspace_key() else {
+            return Ok(false);
+        };
+        let clean = state.sanitized();
+        let changed = self.sync.local_session_store.set(&ws_key, clean);
+        if changed {
+            self.sync.local_session_dirty = true;
+        }
+        if persist_now {
+            let _ = self.persist_local_session_state()?;
+        }
+        Ok(changed)
+    }
+
+    /// Clears the active workspace's saved open notebook from device-local logical session state.
+    pub fn clear_local_logical_session_state(&mut self, persist_now: bool) -> Result<bool, String> {
+        self.set_local_logical_session_state(LogicalSessionState::default(), persist_now)
+    }
+
+    /// Clears the saved logical session target if it points to `notebook_id` (e.g. after trashing).
+    pub(crate) fn clear_local_session_if_matching_notebook(&mut self, notebook_id: &str) {
+        let clean_id = sanitize_notebook_id(notebook_id);
+        if clean_id.is_empty() {
+            return;
+        }
+        let matches = self
+            .local_session_state()
+            .and_then(|s| s.last_notebook_id.as_deref())
+            == Some(clean_id.as_str());
+        if matches {
+            let _ = self.clear_local_logical_session_state(true);
+        }
+    }
+
+    /// Atomically flushes dirty device-local logical session state to `<desktop_root>/local_session_state.json`.
+    pub fn persist_local_session_state(&mut self) -> Result<bool, String> {
+        if !self.sync.local_session_dirty {
+            return Ok(false);
+        }
+        if self.sync.root_storage_locked
+            || self.sync.lock_released_for_handoff
+            || self.sync.local_session_file_locked
+        {
+            return Ok(false);
+        }
+        let Some(ref root) = self.sync.desktop_root else {
+            self.sync.local_session_dirty = false;
+            return Ok(false);
+        };
+        save_local_session_state(root, &self.sync.local_session_store)
+            .map_err(|err| err.to_string())?;
+        self.sync.local_session_dirty = false;
+        Ok(true)
+    }
+
+    /// Resolves the active workspace's device-local logical session state on launch or unlock,
+    /// selecting the saved notebook and restoring its page index in memory (without dirtying
+    /// synced notebook files) or falling back gracefully if the saved notebook is missing.
+    pub(crate) fn resolve_local_session_startup_restore(&mut self) {
+        self.sync.pending_startup_restore = StartupRestoreOutcome::None;
+        if self.sync.cloud_e2ee_locked
+            || self.needs_initial_nickname()
+            || !self.has_loaded_workspace()
+        {
+            return;
+        }
+        let Some(ws_key) = self.active_local_session_workspace_key() else {
+            return;
+        };
+        let Some(saved) = self.sync.local_session_store.get(&ws_key).cloned() else {
+            return;
+        };
+        let Some(saved_id) = saved.last_notebook_id.filter(|id| !id.is_empty()) else {
+            return;
+        };
+
+        let target_idx = self.notebooks.iter().position(|d| d.id == saved_id);
+        match target_idx {
+            Some(idx) => {
+                if self.active_notebook != idx || self.doc.id != self.notebooks[idx].id {
+                    self.active_notebook = idx;
+                    self.doc = Arc::clone(&self.notebooks[idx]);
+                    self.history.clear();
+                }
+                let raw_view = saved.last_view.unwrap_or_default().sanitized();
+                let max_page = self.doc.page_count().saturating_sub(1);
+                let clamped_page = raw_view.page_index.min(max_page);
+                if self.doc.active_page_index() != clamped_page {
+                    let doc_mut = Arc::make_mut(&mut self.doc);
+                    let _ = doc_mut.select_page(clamped_page);
+                    self.notebooks[idx] = Arc::clone(&self.doc);
+                }
+                let restored_view =
+                    NotebookViewPosition::new(clamped_page, raw_view.zoom, raw_view.pan);
+                if clamped_page != raw_view.page_index {
+                    let updated = LogicalSessionState::with_notebook(
+                        saved_id.clone(),
+                        restored_view.clone(),
+                        saved.updated_at_ms,
+                    );
+                    if self.sync.local_session_store.set(&ws_key, updated) {
+                        self.sync.local_session_dirty = true;
+                    }
+                }
+                self.sync.pending_startup_restore = StartupRestoreOutcome::ReopenNotebook {
+                    notebook_index: idx,
+                    notebook_id: saved_id,
+                    view: restored_view,
+                };
+            }
+            None => {
+                if self.sync.local_session_store.remove(&ws_key) {
+                    self.sync.local_session_dirty = true;
+                    let _ = self.persist_local_session_state();
+                }
+                if !self.notebooks.is_empty() && self.active_notebook >= self.notebooks.len() {
+                    self.active_notebook = 0;
+                    self.doc = Arc::clone(&self.notebooks[0]);
+                }
+                self.sync.pending_startup_restore =
+                    StartupRestoreOutcome::MissingNotebookFallback {
+                        missing_notebook_id: saved_id,
+                    };
+            }
+        }
     }
 
     pub fn active_account_session(&self) -> Option<&ActiveAccountSession> {
@@ -2319,6 +2566,16 @@ impl Session {
                 .global
                 .remove_storage_binding(&owner, Some(&new_url));
         }
+        let old_ws_key = workspace_session_key(&owner, Some(&old_url));
+        let new_ws_key = workspace_session_key(&owner, Some(&new_url));
+        if self
+            .sync
+            .local_session_store
+            .transfer(&old_ws_key, &new_ws_key)
+        {
+            self.sync.local_session_dirty = true;
+            let _ = self.persist_local_session_state();
+        }
 
         self.sync.active_server_session = Some(updated_session.clone());
         self.sync.global.server_url = new_url.clone();
@@ -2702,6 +2959,11 @@ impl Session {
             .sync
             .global
             .remove_storage_binding(&acct_owner, Some(&norm_url));
+        let acct_ws_key = workspace_session_key(&acct_owner, Some(&norm_url));
+        if self.sync.local_session_store.remove(&acct_ws_key) {
+            self.sync.local_session_dirty = true;
+            let _ = self.persist_local_session_state();
+        }
         if acct_loc.is_default()
             && let Some(ref root) = self.sync.desktop_root
         {
@@ -2941,6 +3203,9 @@ impl Session {
             next.sync.lock_released_for_handoff = self.sync.lock_released_for_handoff;
             next.sync.root_storage_locked = self.sync.root_storage_locked;
             next.sync.root_lock_reason = self.sync.root_lock_reason.clone();
+            next.sync.local_session_store = self.sync.local_session_store.clone();
+            next.sync.local_session_file_locked = self.sync.local_session_file_locked;
+            next.sync.local_session_dirty = self.sync.local_session_dirty;
             next.sync.disk_space_probe = self.sync.disk_space_probe.clone();
             next.sync.repository_factory = self.sync.repository_factory.clone();
             next.sync.key_store = self.sync.key_store.clone();
@@ -3115,6 +3380,9 @@ impl Session {
             next.sync.lock_released_for_handoff = self.sync.lock_released_for_handoff;
             next.sync.root_storage_locked = self.sync.root_storage_locked;
             next.sync.root_lock_reason = self.sync.root_lock_reason.clone();
+            next.sync.local_session_store = self.sync.local_session_store.clone();
+            next.sync.local_session_file_locked = self.sync.local_session_file_locked;
+            next.sync.local_session_dirty = self.sync.local_session_dirty;
             next.sync.disk_space_probe = self.sync.disk_space_probe.clone();
             next.sync.repository_factory = self.sync.repository_factory.clone();
             next.sync.key_store = self.sync.key_store.clone();
@@ -3190,6 +3458,9 @@ impl Session {
         let keep_handoff = self.sync.lock_released_for_handoff;
         let keep_root_locked = self.sync.root_storage_locked;
         let keep_root_reason = self.sync.root_lock_reason.clone();
+        let keep_local_session = self.sync.local_session_store.clone();
+        let keep_local_session_locked = self.sync.local_session_file_locked;
+        let keep_local_session_dirty = self.sync.local_session_dirty;
         let keep_disk_probe = self.sync.disk_space_probe.clone();
         let keep_repo_factory = self.sync.repository_factory.clone();
         let keep_key_store = self.sync.key_store.clone();
@@ -3262,6 +3533,9 @@ impl Session {
             next.sync.lock_released_for_handoff = keep_handoff;
             next.sync.root_storage_locked = keep_root_locked;
             next.sync.root_lock_reason = keep_root_reason;
+            next.sync.local_session_store = keep_local_session;
+            next.sync.local_session_file_locked = keep_local_session_locked;
+            next.sync.local_session_dirty = keep_local_session_dirty;
             next.sync.disk_space_probe = keep_disk_probe;
             next.sync.repository_factory = keep_repo_factory;
             next.sync.key_store = keep_key_store;
@@ -3376,6 +3650,9 @@ impl Session {
         let keep_handoff = self.sync.lock_released_for_handoff;
         let keep_root_locked = self.sync.root_storage_locked;
         let keep_root_reason = self.sync.root_lock_reason.clone();
+        let keep_local_session = self.sync.local_session_store.clone();
+        let keep_local_session_locked = self.sync.local_session_file_locked;
+        let keep_local_session_dirty = self.sync.local_session_dirty;
         let keep_disk_probe = self.sync.disk_space_probe.clone();
         let keep_repo_factory = self.sync.repository_factory.clone();
         let keep_key_store = self.sync.key_store.clone();
@@ -3406,6 +3683,9 @@ impl Session {
         next.sync.lock_released_for_handoff = keep_handoff;
         next.sync.root_storage_locked = keep_root_locked;
         next.sync.root_lock_reason = keep_root_reason;
+        next.sync.local_session_store = keep_local_session;
+        next.sync.local_session_file_locked = keep_local_session_locked;
+        next.sync.local_session_dirty = keep_local_session_dirty;
         next.sync.disk_space_probe = keep_disk_probe;
         next.sync.repository_factory = keep_repo_factory;
         next.sync.key_store = keep_key_store;
@@ -3632,6 +3912,16 @@ impl Session {
                 }
             }
         }
+        let src_ws_key = workspace_session_key(&src_owner, None);
+        let dst_ws_key = workspace_session_key(&dst_owner, Some(&auth.server_url));
+        if self
+            .sync
+            .local_session_store
+            .transfer(&src_ws_key, &dst_ws_key)
+        {
+            self.sync.local_session_dirty = true;
+            let _ = self.persist_local_session_state();
+        }
         if self.sync.web_cache_enabled
             && let Some(mut bundle) = self.sync.web_local_bundles.remove(source_profile_id)
         {
@@ -3803,6 +4093,7 @@ impl Session {
             }
             self.save_current_web_bundle();
         }
+        let _ = self.persist_local_session_state();
         self.capture_active_web_delta_into_pending(true);
     }
 
@@ -3813,6 +4104,9 @@ impl Session {
             let keep_handoff = self.sync.lock_released_for_handoff;
             let keep_root_locked = self.sync.root_storage_locked;
             let keep_root_reason = self.sync.root_lock_reason.clone();
+            let keep_local_session = self.sync.local_session_store.clone();
+            let keep_local_session_locked = self.sync.local_session_file_locked;
+            let keep_local_session_dirty = self.sync.local_session_dirty;
             let keep_disk_probe = self.sync.disk_space_probe.clone();
             let keep_repo_factory = self.sync.repository_factory.clone();
             let keep_key_store = self.sync.key_store.clone();
@@ -3839,6 +4133,9 @@ impl Session {
             self.sync.lock_released_for_handoff = keep_handoff;
             self.sync.root_storage_locked = keep_root_locked;
             self.sync.root_lock_reason = keep_root_reason;
+            self.sync.local_session_store = keep_local_session;
+            self.sync.local_session_file_locked = keep_local_session_locked;
+            self.sync.local_session_dirty = keep_local_session_dirty;
             self.sync.disk_space_probe = keep_disk_probe;
             self.sync.repository_factory = keep_repo_factory;
             self.sync.key_store = keep_key_store;
@@ -3991,6 +4288,11 @@ impl Session {
         let owner = OwnerId::LocalProfile(profile_id.to_string());
         let loc = AccountDirectoryManager::configured_location(&self.sync.global, &owner, None);
         self.sync.global.remove_storage_binding(&owner, None);
+        let prof_ws_key = workspace_session_key(&owner, None);
+        if self.sync.local_session_store.remove(&prof_ws_key) {
+            self.sync.local_session_dirty = true;
+            let _ = self.persist_local_session_state();
+        }
         if loc.is_default()
             && !self.is_local_storage_locked()
             && let Some(ref root) = self.sync.desktop_root
@@ -4465,7 +4767,7 @@ impl Session {
     }
 
     pub(crate) fn sync_active_notebook_id(&mut self) {
-        if !self.sync.track_manifest {
+        if !self.sync.track_manifest || self.is_active_storage_custom() {
             return;
         }
         let next_id = self

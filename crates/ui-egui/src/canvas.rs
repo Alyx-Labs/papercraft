@@ -146,6 +146,26 @@ fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt
         if app.view.fit_requested {
             fit_page_into_rect(app, avail);
             app.view.fit_requested = false;
+            app.view.restored_camera_needs_bounds_check = false;
+            cancel_camera_glide(app);
+            cancel_flow_scroll(app);
+        } else if app.view.restored_camera_needs_bounds_check {
+            app.view.restored_camera_needs_bounds_check = false;
+            if is_infinite_flow_mode(app) {
+                let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+                app.view.pan = layout.clamp_pan_to_stack(avail, app.view.zoom, app.view.pan);
+            } else {
+                let scale = f64::from(app.view.zoom.max(0.01));
+                let pw = f64::from(app.session.doc.width.clamp(64, 8192)) * scale;
+                let ph = f64::from(app.session.doc.height.clamp(64, 8192)) * scale;
+                let page_rect = Rect::from_min_size(
+                    pos2(app.view.pan[0] as f32, app.view.pan[1] as f32),
+                    Vec2::new(pw as f32, ph as f32),
+                );
+                if !page_rect.intersects(avail) {
+                    fit_page_into_rect(app, avail);
+                }
+            }
             cancel_camera_glide(app);
             cancel_flow_scroll(app);
         } else if app.view.motion.fit_glide_requested {

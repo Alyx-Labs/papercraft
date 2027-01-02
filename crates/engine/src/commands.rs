@@ -756,6 +756,11 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Restore Default Account Storage Folder",
         description: "Migrate the active account back to its automatic default local folder",
     },
+    CommandSpec {
+        id: "session.setLogicalState",
+        label: "Set Local Logical Session State",
+        description: "Save or clear the device-local last opened notebook ID and active view position outside synced folders",
+    },
 ];
 
 pub fn specs() -> &'static [CommandSpec] {
@@ -1857,6 +1862,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "storage.precheck" => cmd_storage_precheck(session, id, params),
         "storage.setLocation" => cmd_storage_set_location(session, id, params),
         "storage.restoreDefault" => cmd_storage_restore_default(session, id, params),
+        "session.setLogicalState" => cmd_session_set_logical_state(session, id, params),
         _ => return Err(EngineError::UnknownCommand(id.to_string())),
     };
     if result.is_ok() {
@@ -1960,6 +1966,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "storage.precheck"
                     | "storage.setLocation"
                     | "storage.restoreDefault"
+                    | "session.setLogicalState"
                     | "sync.setPreferenceSync"
                     | "sync.signOut"
                     | "package.export"
@@ -6325,9 +6332,11 @@ fn cmd_notebook_delete(
     session
         .move_notebook_to_trash(idx)
         .map_err(|reason| invalid(id, reason))?;
+    let deleted_id = session.notebooks[idx].id.clone();
     session.sync_before_remove_slot(idx);
     session.notebooks.remove(idx);
     session.library.remove_slot(idx);
+    session.clear_local_session_if_matching_notebook(&deleted_id);
     if session.notebooks.is_empty() {
         session.active_notebook = 0;
         let mut blank = papercraft_doc::Document::default();
@@ -9970,6 +9979,55 @@ fn cmd_storage_restore_default(
         "renamedDuplicateFiles": outcome.renamed_duplicate_files,
         "preservedExistingOnly": outcome.preserved_existing_only,
         "notebookCount": session.notebooks.len(),
+    }))
+}
+
+#[derive(Default, Deserialize)]
+struct SetLogicalSessionParams {
+    #[serde(default)]
+    notebook_id: Option<String>,
+    #[serde(default)]
+    page_index: Option<usize>,
+    #[serde(default)]
+    zoom: Option<f32>,
+    #[serde(default)]
+    pan: Option<[f64; 2]>,
+    #[serde(default)]
+    persist: Option<bool>,
+}
+
+fn cmd_session_set_logical_state(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetLogicalSessionParams = parse_optional_params(id, params)?;
+    let persist = p.persist.unwrap_or(true);
+    let clean_id = p
+        .notebook_id
+        .as_deref()
+        .map(papercraft_doc::sanitize_notebook_id)
+        .filter(|s| !s.is_empty());
+    let next_state = match clean_id {
+        Some(notebook_id) => {
+            let view =
+                papercraft_doc::NotebookViewPosition::new(p.page_index.unwrap_or(0), p.zoom, p.pan);
+            papercraft_doc::LogicalSessionState::with_notebook(
+                notebook_id,
+                view,
+                papercraft_sync_protocol::now_unix_ms(),
+            )
+        }
+        None => papercraft_doc::LogicalSessionState::default(),
+    };
+    let changed = session
+        .set_local_logical_session_state(next_state.clone(), persist)
+        .map_err(|err| invalid(id, err))?;
+    Ok(json!({
+        "changed": changed,
+        "lastNotebookId": next_state.last_notebook_id,
+        "pageIndex": next_state.last_view.as_ref().map(|v| v.page_index),
+        "hasCamera": next_state.last_view.as_ref().is_some_and(|v| v.has_camera()),
     }))
 }
 

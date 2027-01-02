@@ -541,3 +541,127 @@ fn saf_inflight_autosave_and_staging_artifacts_survive_focus_rescan() {
             .any(|n| n.title.starts_with("In-Flight SAF Draft"))
     );
 }
+
+#[test]
+fn android_saf_local_session_stays_in_private_storage_and_restores_across_restarts() {
+    let temp = temp_dir("android_saf_local_session");
+    let internal_root = papercraft_android::android_storage_dir(Some(&temp.0)).unwrap();
+    let saf_repo = WireSimulatedAndroidSafRepo::new(
+        "content://com.android.externalstorage.documents/tree/primary%3ASyncedNotes",
+        "SyncedNotes",
+    );
+
+    let mut session = open_saf_migrated_session(&internal_root, &saf_repo, "AndroidTablet");
+    let mut doc_a = make_doc("nb-android-a", "Anatomy");
+    let _ = doc_a.add_page_with_size(None, None, None, None);
+    let _ = doc_a.add_page_with_size(None, None, None, None);
+    doc_a.sync_active_to_pages();
+    let doc_b = make_doc("nb-android-b", "Biochemistry");
+    let nb_a_id = doc_a.id.clone();
+    let nb_b_id = doc_b.id.clone();
+
+    let pkg = WorkspacePackage {
+        exported_at_ms: now_ms(),
+        source_name: "AndroidSeed".to_string(),
+        prefs: session.prefs.clone(),
+        notebooks: vec![doc_a, doc_b],
+        trashed_notebooks: Vec::new(),
+    };
+    session.import_parsed_package(pkg).unwrap();
+    session.save_library().unwrap();
+    session.save_prefs().unwrap();
+
+    // Save logical session state targeting Anatomy page 2 with custom camera.
+    session
+        .set_local_logical_session_state(
+            papercraft_engine::LogicalSessionState::with_notebook(
+                nb_a_id.clone(),
+                papercraft_engine::NotebookViewPosition::new(2, Some(1.6), Some([48.0, -180.0])),
+                now_ms(),
+            ),
+            true,
+        )
+        .unwrap();
+    session.flush_for_exit();
+    drop(session);
+
+    // Local session file MUST live in Android app-private storage, NEVER inside the SAF tree.
+    assert!(
+        internal_root
+            .join(papercraft_engine::LOCAL_SESSION_STATE_FILE)
+            .is_file()
+    );
+    let saf_root_names: Vec<String> = saf_repo
+        .list_entries(RepositoryArea::Root)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert!(
+        !saf_root_names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(papercraft_engine::LOCAL_SESSION_STATE_FILE)),
+        "SAF folder must never receive local_session_state.json: {saf_root_names:?}"
+    );
+
+    // Simulate another device modifying sync_manifest.json inside the synced SAF folder.
+    let mut foreign_manifest = papercraft_sync::load_manifest_checked_from_repo(&saf_repo);
+    if let papercraft_sync::StoreLoadOutcome::Loaded(ref mut m) = foreign_manifest {
+        m.active_notebook_id = nb_b_id.clone();
+        papercraft_sync::save_manifest_to_repo(&saf_repo, m).unwrap();
+    }
+
+    // Reopen on Android -> restores Anatomy page 2 + zoom/pan from app-private storage.
+    let reopened = Session::open_desktop_library_with_adapters(
+        internal_root.clone(),
+        Duration::ZERO,
+        None,
+        Some(saf_repo.build_factory()),
+    );
+    assert_eq!(reopened.doc.id, nb_a_id);
+    assert_eq!(reopened.doc.active_page_index(), 2);
+    assert_eq!(
+        reopened.pending_startup_restore(),
+        &papercraft_engine::StartupRestoreOutcome::ReopenNotebook {
+            notebook_index: reopened.active_notebook,
+            notebook_id: nb_a_id.clone(),
+            view: papercraft_engine::NotebookViewPosition::new(2, Some(1.6), Some([48.0, -180.0])),
+        }
+    );
+    drop(reopened);
+
+    // Delete Anatomy externally from the SAF folder -> reopen falls back gracefully.
+    let mut removed_nb_a = false;
+    for entry in saf_repo.list_entries(RepositoryArea::Root).unwrap() {
+        if entry.name.ends_with(".pcraft") {
+            let raw = saf_repo
+                .read_bytes(RepositoryArea::Root, &entry.name)
+                .unwrap();
+            let mut probe = Session::default();
+            if probe
+                .load_notebook_bytes(&raw, Some(&entry.name), true)
+                .is_ok()
+                && probe.doc.id == nb_a_id
+            {
+                saf_repo
+                    .remove_file(RepositoryArea::Root, &entry.name)
+                    .unwrap();
+                removed_nb_a = true;
+            }
+        }
+    }
+    assert!(removed_nb_a);
+    let fallback = Session::open_desktop_library_with_adapters(
+        internal_root,
+        Duration::ZERO,
+        None,
+        Some(saf_repo.build_factory()),
+    );
+    assert_eq!(
+        fallback.pending_startup_restore(),
+        &papercraft_engine::StartupRestoreOutcome::MissingNotebookFallback {
+            missing_notebook_id: nb_a_id,
+        }
+    );
+    assert!(fallback.notebooks.iter().any(|d| d.id == nb_b_id));
+}

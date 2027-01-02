@@ -1016,3 +1016,272 @@ fn saf_library_survives_home_return_backup_roundtrip_single_open_and_trash_resca
     );
     assert!(reopened.notebooks.iter().any(|n| n.title == "Organic Chem"));
 }
+
+#[test]
+fn local_session_persists_outside_synced_folder_and_isolates_studio_prefs() {
+    let guard = temp_dir("local_session_synced_isolation");
+    let root = guard.0.join("device_local_root");
+    let synced_dir = guard.0.join("SyncedFolder");
+    fs::create_dir_all(&synced_dir).unwrap();
+
+    let mut session = Session::open_desktop_library(root.clone());
+    session
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "DeviceA" }),
+        )
+        .unwrap();
+    session
+        .migrate_storage_location_sync(
+            StorageLocation::CustomPath {
+                path: synced_dir.clone(),
+            },
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+
+    // Create two multi-page notebooks inside the synced folder.
+    session
+        .execute("notebook.create", &json!({ "title": "Physics Notes" }))
+        .unwrap();
+    let nb_a_id = session.doc.id.clone();
+    for _ in 0..3 {
+        session.execute("page.add", &json!({})).unwrap();
+    }
+    session
+        .execute("notebook.create", &json!({ "title": "History Notes" }))
+        .unwrap();
+    let nb_b_id = session.doc.id.clone();
+    session.execute("page.add", &json!({})).unwrap();
+    session.save_library().unwrap();
+    session.save_prefs().unwrap();
+
+    // Record logical session state for Device A via the engine command.
+    session
+        .execute(
+            "session.setLogicalState",
+            &json!({
+                "notebook_id": nb_a_id,
+                "page_index": 2,
+                "zoom": 1.85,
+                "pan": [120.5, -340.0],
+                "persist": true,
+            }),
+        )
+        .unwrap();
+    session.flush_for_exit();
+    drop(session);
+
+    // 1. Local session file lives strictly in device-local root, NEVER in the synced folder.
+    let local_session_path = root.join(papercraft_engine::LOCAL_SESSION_STATE_FILE);
+    assert!(
+        local_session_path.is_file(),
+        "local_session_state.json must be written in device-local root"
+    );
+    assert!(
+        !synced_dir
+            .join(papercraft_engine::LOCAL_SESSION_STATE_FILE)
+            .exists(),
+        "local_session_state.json must never be written inside the synced notebook folder"
+    );
+    let session_json = fs::read_to_string(&local_session_path).unwrap();
+    assert!(!session_json.contains("window_width"));
+    assert!(!session_json.contains("window_height"));
+    assert!(!session_json.contains("maximized"));
+
+    // 2. studio_prefs.json in the synced folder stays strictly workspace preferences only.
+    let prefs_path = synced_dir.join("studio_prefs.json");
+    assert!(prefs_path.is_file());
+    let prefs_raw = fs::read_to_string(&prefs_path).unwrap();
+    for forbidden in [
+        "last_notebook_id",
+        "last_view",
+        "page_index",
+        "window_width",
+        "window_height",
+        "maximized",
+    ] {
+        assert!(
+            !prefs_raw.contains(forbidden),
+            "studio_prefs.json must not contain session/window field `{forbidden}`"
+        );
+    }
+
+    // Inject unknown legacy session/window keys into studio_prefs.json to confirm tolerant read
+    // and clean separation on rewrite.
+    let mut prefs_val: serde_json::Value = serde_json::from_str(&prefs_raw).unwrap();
+    prefs_val["legacy_last_notebook_id"] = json!(nb_b_id);
+    prefs_val["legacy_window_bounds"] = json!({ "w": 1920, "h": 1080 });
+    fs::write(&prefs_path, serde_json::to_vec_pretty(&prefs_val).unwrap()).unwrap();
+
+    // 3. Simulate another device overwriting sync_manifest.json and nb_a's current_page via
+    //    manual folder sync.
+    let mut other_manifest = papercraft_sync::load_manifest(&synced_dir);
+    other_manifest.active_notebook_id = nb_b_id.clone();
+    papercraft_sync::save_manifest(&synced_dir, &other_manifest).unwrap();
+    for entry in fs::read_dir(&synced_dir).unwrap().flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("pcraft") {
+            let bytes = fs::read(&p).unwrap();
+            let mut doc = papercraft_format::load_document_bytes(&bytes).unwrap();
+            if doc.id == nb_a_id {
+                let _ = doc.select_page(0);
+                fs::write(&p, save_document_bytes_fast(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    // 4. Reopen on Device A: synced folder reads normally, Device A's local startup state wins.
+    let reopened = Session::open_desktop_library(root);
+    assert!(!reopened.is_local_storage_locked());
+    assert!(!reopened.local_storage_status().prefs_locked);
+    assert_eq!(reopened.notebooks.len(), 2);
+    assert_eq!(reopened.doc.id, nb_a_id);
+    assert_eq!(reopened.doc.active_page_index(), 2);
+    assert_eq!(
+        reopened.pending_startup_restore(),
+        &papercraft_engine::StartupRestoreOutcome::ReopenNotebook {
+            notebook_index: reopened.active_notebook,
+            notebook_id: nb_a_id.clone(),
+            view: papercraft_engine::NotebookViewPosition::new(
+                2,
+                Some(1.85),
+                Some([120.5, -340.0]),
+            ),
+        }
+    );
+    // Re-saving studio_prefs.json writes pure preferences without unknown legacy session keys.
+    reopened.save_prefs().unwrap();
+    let rewritten_prefs = fs::read_to_string(&prefs_path).unwrap();
+    assert!(!rewritten_prefs.contains("legacy_last_notebook_id"));
+    assert!(!rewritten_prefs.contains("legacy_window_bounds"));
+}
+
+#[test]
+fn local_session_missing_moved_or_deleted_notebook_and_corrupt_file_fallback() {
+    let guard = temp_dir("local_session_missing_fallback");
+    let root = guard.0.join("device_root");
+    let synced_dir = guard.0.join("SyncedFolder");
+    fs::create_dir_all(&synced_dir).unwrap();
+
+    let mut session = Session::open_desktop_library(root.clone());
+    session
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "FallbackUser" }),
+        )
+        .unwrap();
+    session
+        .migrate_storage_location_sync(
+            StorageLocation::CustomPath {
+                path: synced_dir.clone(),
+            },
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+
+    session
+        .execute("notebook.create", &json!({ "title": "Will Move" }))
+        .unwrap();
+    let moved_id = session.doc.id.clone();
+    session.execute("page.add", &json!({})).unwrap();
+    session.execute("page.add", &json!({})).unwrap();
+
+    session
+        .execute("notebook.create", &json!({ "title": "Still Here" }))
+        .unwrap();
+    let kept_id = session.doc.id.clone();
+    session.save_library().unwrap();
+
+    session
+        .execute(
+            "session.setLogicalState",
+            &json!({
+                "notebook_id": moved_id,
+                "page_index": 2,
+                "zoom": 1.4,
+                "pan": [35.0, -75.0],
+                "persist": true,
+            }),
+        )
+        .unwrap();
+    session.flush_for_exit();
+    drop(session);
+
+    // Move/delete the saved notebook file externally out of the synced folder.
+    let mut removed_count = 0usize;
+    for entry in fs::read_dir(&synced_dir).unwrap().flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("pcraft") {
+            let bytes = fs::read(&p).unwrap();
+            let doc = papercraft_format::load_document_bytes(&bytes).unwrap();
+            if doc.id == moved_id {
+                fs::remove_file(&p).unwrap();
+                removed_count += 1;
+            }
+        }
+    }
+    assert_eq!(removed_count, 1);
+
+    // 1. Reopen: falls back gracefully to MissingNotebookFallback without crashing.
+    let mut reopened = Session::open_desktop_library(root.clone());
+    assert_eq!(
+        reopened.pending_startup_restore(),
+        &papercraft_engine::StartupRestoreOutcome::MissingNotebookFallback {
+            missing_notebook_id: moved_id,
+        }
+    );
+    assert_eq!(reopened.notebooks.len(), 1);
+    assert_eq!(reopened.notebooks[0].id, kept_id);
+    assert!(
+        reopened.local_session_state().is_none(),
+        "stale missing notebook entry should be cleared after fallback"
+    );
+
+    // 2. Page-count shrinkage: saved page_index > page_count clamps cleanly without panic.
+    reopened
+        .execute(
+            "session.setLogicalState",
+            &json!({
+                "notebook_id": kept_id,
+                "page_index": 99,
+                "zoom": 1.25,
+                "pan": [10.0, 20.0],
+                "persist": true,
+            }),
+        )
+        .unwrap();
+    reopened.flush_for_exit();
+    drop(reopened);
+
+    let clamped = Session::open_desktop_library(root.clone());
+    let expected_clamped_page = clamped.doc.page_count().saturating_sub(1);
+    assert!(expected_clamped_page < 99);
+    assert_eq!(clamped.doc.id, kept_id);
+    assert_eq!(clamped.doc.active_page_index(), expected_clamped_page);
+    assert_eq!(
+        clamped.pending_startup_restore(),
+        &papercraft_engine::StartupRestoreOutcome::ReopenNotebook {
+            notebook_index: 0,
+            notebook_id: kept_id,
+            view: papercraft_engine::NotebookViewPosition::new(
+                expected_clamped_page,
+                Some(1.25),
+                Some([10.0, 20.0]),
+            ),
+        }
+    );
+    drop(clamped);
+
+    // 3. Corrupt local_session_state.json: graceful fallback to None and preserves file bytes.
+    let local_path = root.join(papercraft_engine::LOCAL_SESSION_STATE_FILE);
+    fs::write(&local_path, b"{corrupt session").unwrap();
+    let recovered = Session::open_desktop_library(root);
+    assert_eq!(
+        recovered.pending_startup_restore(),
+        &papercraft_engine::StartupRestoreOutcome::None
+    );
+    assert!(recovered.is_local_session_file_locked());
+    assert!(!recovered.is_local_storage_locked());
+    assert_eq!(fs::read(&local_path).unwrap(), b"{corrupt session");
+}

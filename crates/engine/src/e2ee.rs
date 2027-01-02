@@ -355,6 +355,7 @@ impl Session {
         *self = reopened;
         self.sync_init_from_loaded_manifest(is_placeholder, owner, manifest_outcome);
         self.library.write_frozen = false;
+        self.resolve_local_session_startup_restore();
         self.bump_revision();
         Ok(())
     }
@@ -603,6 +604,9 @@ impl Session {
         target.sync.desktop_lock = self.sync.desktop_lock.take();
         target.sync.root_storage_locked = self.sync.root_storage_locked;
         target.sync.root_lock_reason = self.sync.root_lock_reason.take();
+        target.sync.local_session_store = std::mem::take(&mut self.sync.local_session_store);
+        target.sync.local_session_file_locked = self.sync.local_session_file_locked;
+        target.sync.local_session_dirty = self.sync.local_session_dirty;
         target.sync.disk_space_probe = self.sync.disk_space_probe.take();
         target.sync.repository_factory = self.sync.repository_factory.take();
         target.sync.key_store = self.sync.key_store.take();

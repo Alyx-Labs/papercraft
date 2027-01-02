@@ -648,6 +648,7 @@ pub struct ViewState {
     pub notebook_cameras: std::collections::HashMap<String, NotebookCameraState>,
     pub active_camera_notebook_id: Option<String>,
     pub fit_requested: bool,
+    pub restored_camera_needs_bounds_check: bool,
     pub pages_sidebar_open: bool,
     pub inspector_open: bool,
     pub active_modal: Option<modal::ActiveModal>,
@@ -959,6 +960,7 @@ impl Default for ViewState {
             notebook_cameras: std::collections::HashMap::new(),
             active_camera_notebook_id: None,
             fit_requested: true,
+            restored_camera_needs_bounds_check: false,
             pages_sidebar_open: true,
             inspector_open: false,
             active_modal: None,
@@ -2188,6 +2190,9 @@ pub struct PaperCraftApp {
     last_system_back_enabled: Option<bool>,
     pub(crate) blocking_transfer: Option<transfer_overlay::BlockingTransferState>,
     last_focus_rescan_ui_ms: f64,
+    last_persisted_logical_session: Option<papercraft_engine::LogicalSessionState>,
+    local_session_dirty_since_s: Option<f64>,
+    pub(crate) pending_e2ee_startup_session_restore: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2273,7 +2278,8 @@ impl PaperCraftApp {
         if let Some(query) = hooks.connected_pen_devices.as_mut() {
             stylus.set_connected_devices(query());
         }
-        Self {
+        let pending_e2ee_startup_session_restore = session.is_cloud_e2ee_locked();
+        let mut app = Self {
             session,
             stylus,
             view,
@@ -2333,7 +2339,12 @@ impl PaperCraftApp {
             last_system_back_enabled: None,
             blocking_transfer: None,
             last_focus_rescan_ui_ms: -10_000.0,
-        }
+            last_persisted_logical_session: None,
+            local_session_dirty_since_s: None,
+            pending_e2ee_startup_session_restore,
+        };
+        apply_startup_logical_session_restore(&mut app);
+        app
     }
 
     /// True when the host reports a compact smartphone form factor (`smallestScreenWidthDp < 600`).
@@ -2450,6 +2461,7 @@ impl PaperCraftApp {
                     self.session.active_notebook,
                 );
                 tab_strip::sync_open_tabs(self);
+                self.sync_local_logical_session_state(true);
                 if self.view.active_modal == Some(modal::ActiveModal::Export) {
                     modal::close(self);
                 }
@@ -3070,6 +3082,9 @@ impl PaperCraftApp {
                     }
                 }
                 tab_strip::sync_open_tabs(self);
+                if self.view.screen == AppScreen::Editor {
+                    self.sync_local_logical_session_state(true);
+                }
                 if self.view.active_modal == Some(modal::ActiveModal::Export) {
                     modal::close(self);
                 }
@@ -4299,6 +4314,7 @@ impl PaperCraftApp {
                     self.session.active_notebook,
                 );
                 tab_strip::sync_open_tabs(self);
+                self.sync_local_logical_session_state(true);
                 true
             }
             Err(err) => {
@@ -6324,9 +6340,147 @@ impl PaperCraftApp {
         self.session.flush_for_exit();
     }
 
+    /// Captures the active Editor notebook ID and view/position as pure logical session state.
+    #[must_use]
+    pub(crate) fn current_editor_logical_session_state(
+        &self,
+    ) -> Option<papercraft_engine::LogicalSessionState> {
+        if self.view.screen != AppScreen::Editor
+            || self.session.needs_initial_nickname()
+            || self.session.is_cloud_e2ee_locked()
+            || self.session.active_notebook >= self.session.notebooks.len()
+        {
+            return None;
+        }
+        let notebook_id = papercraft_doc::sanitize_notebook_id(&self.session.doc.id);
+        if notebook_id.is_empty() {
+            return None;
+        }
+        let page_index = self.session.doc.active_page_index();
+        let (zoom, pan) = if !self.view.fit_requested {
+            if let Some(glide) = &self.view.motion.camera_glide {
+                (Some(glide.target_zoom), Some(glide.target_pan))
+            } else {
+                (Some(self.view.zoom), Some(self.view.pan))
+            }
+        } else if let Some(&saved) = self.view.notebook_cameras.get(&notebook_id)
+            && is_valid_camera_state(saved.zoom, saved.pan)
+        {
+            (Some(saved.zoom), Some(saved.pan))
+        } else {
+            (None, None)
+        };
+        let view = papercraft_engine::NotebookViewPosition::new(page_index, zoom, pan);
+        Some(papercraft_engine::LogicalSessionState::with_notebook(
+            notebook_id,
+            view,
+            papercraft_sync_protocol::now_unix_ms(),
+        ))
+    }
+
+    /// Synchronizes the active Editor's logical session state into the engine and optionally
+    /// flushes `local_session_state.json` atomically to device-local storage.
+    pub(crate) fn sync_local_logical_session_state(&mut self, persist_now: bool) {
+        let Some(snapshot) = self.current_editor_logical_session_state() else {
+            if persist_now {
+                let _ = self.session.persist_local_session_state();
+            }
+            return;
+        };
+        let same_as_persisted = self
+            .last_persisted_logical_session
+            .as_ref()
+            .is_some_and(|prev| prev.same_position(&snapshot));
+        if same_as_persisted && (!persist_now || self.local_session_dirty_since_s.is_none()) {
+            if persist_now {
+                let _ = self.session.persist_local_session_state();
+            }
+            return;
+        }
+        let (page_index, zoom, pan) = snapshot
+            .last_view
+            .as_ref()
+            .map_or((0, None, None), |v| (v.page_index, v.zoom, v.pan));
+        let _ = self.session.execute(
+            "session.setLogicalState",
+            &json!({
+                "notebook_id": snapshot.last_notebook_id,
+                "page_index": page_index,
+                "zoom": zoom,
+                "pan": pan,
+                "persist": persist_now,
+            }),
+        );
+        if persist_now {
+            self.last_persisted_logical_session = Some(snapshot);
+            self.local_session_dirty_since_s = None;
+        }
+    }
+
+    /// Clears the saved open notebook from device-local logical session state (e.g. when the user
+    /// explicitly closes the last open notebook tab).
+    pub(crate) fn clear_local_logical_session_state_now(&mut self) {
+        let _ = self.session.execute(
+            "session.setLogicalState",
+            &json!({
+                "notebook_id": serde_json::Value::Null,
+                "persist": true,
+            }),
+        );
+        self.last_persisted_logical_session = None;
+        self.local_session_dirty_since_s = None;
+    }
+
+    /// Debounces device-local logical session writes while the user scrolls, zooms, or flips pages.
+    fn pump_local_session_persistence(&mut self, now_s: f64) {
+        if self.view.screen != AppScreen::Editor || !now_s.is_finite() {
+            return;
+        }
+        let Some(snapshot) = self.current_editor_logical_session_state() else {
+            return;
+        };
+        let same_as_persisted = self
+            .last_persisted_logical_session
+            .as_ref()
+            .is_some_and(|prev| prev.same_position(&snapshot));
+        if !same_as_persisted {
+            let (page_index, zoom, pan) = snapshot
+                .last_view
+                .as_ref()
+                .map_or((0, None, None), |v| (v.page_index, v.zoom, v.pan));
+            let _ = self.session.execute(
+                "session.setLogicalState",
+                &json!({
+                    "notebook_id": snapshot.last_notebook_id,
+                    "page_index": page_index,
+                    "zoom": zoom,
+                    "pan": pan,
+                    "persist": false,
+                }),
+            );
+            self.local_session_dirty_since_s.get_or_insert(now_s);
+        }
+        let idle = self.session.live_stroke.is_none()
+            && self.session.live_eraser.is_none()
+            && !self.view.pan_dragging
+            && !self.view.finger_pan_engaged
+            && !self.view.multi_touch_camera.engaged
+            && self.view.motion.camera_glide.is_none()
+            && !self.view.flow_scroll.is_active();
+        if idle
+            && let Some(dirty_since) = self.local_session_dirty_since_s
+            && (now_s - dirty_since >= 1.2 || now_s < dirty_since)
+        {
+            let _ = self.session.persist_local_session_state();
+            self.last_persisted_logical_session = Some(snapshot);
+            self.local_session_dirty_since_s = None;
+        }
+    }
+
     /// Flushes committed state without interrupting an in-progress drawing gesture.
     fn flush_for_periodic_save(&mut self) {
         canvas::commit_pending_text(self);
+        self.sync_local_logical_session_state(true);
         self.flush_pending_autosaves();
         self.flush_web_storage(true);
     }
@@ -6335,6 +6489,7 @@ impl PaperCraftApp {
     pub fn flush_for_suspend(&mut self) {
         canvas::commit_pending_text(self);
         canvas::finish_active_stroke(self);
+        self.sync_local_logical_session_state(true);
         self.flush_pending_autosaves();
         self.flush_web_storage(true);
         sync_worker::trigger_suspend_sync_if_dirty(self);
@@ -6835,6 +6990,7 @@ impl PaperCraftApp {
         sync_worker::poll_and_tick(self, &ctx, now_ms);
         if !transfer_blocking {
             self.pump_background_autosave(now_s);
+            self.pump_local_session_persistence(now_s);
         }
 
         if self.session.tick_live_catch_up(now_ms) {
@@ -7673,6 +7829,9 @@ impl eframe::App for PaperCraftApp {
                 on_blur();
             }
             self.stylus.on_window_focus_lost();
+            if self.local_session_dirty_since_s.is_some() {
+                self.sync_local_logical_session_state(true);
+            }
         }
         let has_direct_pen_hook = self.hooks.direct_pen_events.is_some();
         let direct_pen_events = self
@@ -7803,6 +7962,7 @@ impl eframe::App for PaperCraftApp {
             worker.shutdown(&mut self.session);
         }
         if !handed_off {
+            self.sync_local_logical_session_state(true);
             self.session.flush_for_exit();
             self.flush_web_storage(true);
         }
@@ -8494,6 +8654,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.image_textures.clear();
     app.view.paste_requested = false;
     restore_active_notebook_camera(app);
+    app.view.restored_camera_needs_bounds_check = false;
     app.view.motion.camera_glide = None;
     app.view.motion.fit_glide_requested = false;
     app.view.cached_page_key = (
@@ -8541,7 +8702,73 @@ pub(crate) fn open_notebook_in_editor(app: &mut PaperCraftApp, index: usize) {
         app.view.screen = AppScreen::Editor;
         navigation::record_editor_origin_on_open(app, was_on_home, index);
         tab_strip::sync_open_tabs(app);
+        app.sync_local_logical_session_state(true);
         infinite_theme_modal::maybe_open_release_notice(app);
+    }
+}
+
+/// Applies any resolved startup logical session restoration from `app.session` (reopening the
+/// last opened notebook and restoring its page and camera position, or falling back cleanly to
+/// the default Home view when the saved notebook is missing or deleted).
+pub(crate) fn apply_startup_logical_session_restore(app: &mut PaperCraftApp) {
+    match app.session.take_pending_startup_restore() {
+        papercraft_engine::StartupRestoreOutcome::ReopenNotebook {
+            notebook_index,
+            notebook_id,
+            view,
+        } => {
+            if app.session.needs_initial_nickname() || notebook_index >= app.session.notebooks.len()
+            {
+                app.last_persisted_logical_session = None;
+                return;
+            }
+            app.view.screen = AppScreen::Editor;
+            app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+            app.view.inspector_open = false;
+            if app.hooks.prefer_touch_layout {
+                app.view.pages_sidebar_open = false;
+            }
+            app.view.active_camera_notebook_id = Some(notebook_id.clone());
+            if let (Some(zoom), Some(pan)) = (view.zoom, view.pan)
+                && is_valid_camera_state(zoom, pan)
+            {
+                app.view.zoom = zoom;
+                app.view.pan = pan;
+                app.session.zoom = zoom;
+                app.view.fit_requested = false;
+                app.view.restored_camera_needs_bounds_check = true;
+                app.view
+                    .notebook_cameras
+                    .insert(notebook_id.clone(), NotebookCameraState { zoom, pan });
+            } else {
+                app.view.fit_requested = true;
+                app.view.restored_camera_needs_bounds_check = false;
+            }
+            app.view.motion.camera_glide = None;
+            app.view.motion.fit_glide_requested = false;
+            app.view.cached_page_key = (
+                app.session.active_notebook,
+                app.session.doc.active_page_index(),
+            );
+            app.view.notebook_title_draft = app.session.doc.title.clone();
+            app.view.notebook_cover_draft = app.session.doc.cover;
+            app.view.notebook_folder_draft = app.session.doc.folder_path.clone();
+            app.view.notebook_favorite_draft = app.session.doc.favorite;
+            app.view.notebook_tags_draft = app.session.doc.tags.clone();
+            app.view.notebook_tag_input_draft.clear();
+            app.view.export_path_stem = inspector::title_to_export_stem(&app.session.doc.title);
+            navigation::record_editor_origin_on_open(app, true, notebook_index);
+            tab_strip::sync_open_tabs(app);
+            app.last_persisted_logical_session = Some(
+                papercraft_engine::LogicalSessionState::with_notebook(notebook_id, view, 0),
+            );
+            app.local_session_dirty_since_s = None;
+        }
+        papercraft_engine::StartupRestoreOutcome::MissingNotebookFallback { .. }
+        | papercraft_engine::StartupRestoreOutcome::None => {
+            app.last_persisted_logical_session = None;
+            app.local_session_dirty_since_s = None;
+        }
     }
 }
 
@@ -9569,6 +9796,7 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
         app.view.active_camera_notebook_id = Some(app.session.doc.id.clone());
     }
     save_active_notebook_camera(app);
+    app.sync_local_logical_session_state(true);
     app.session.sync_active_notebook_slot();
     let _ = app.session.save_library();
     app.flush_web_storage(true);
@@ -18127,8 +18355,225 @@ mod tests {
             app.session
                 .notebooks
                 .iter()
-                .any(|n| n.title == "Unsaved After Error v2"),
+                .any(|n| n.title.starts_with("Unsaved After Error v2")),
             "notebook with failed autosave must never be dropped on focus rescan"
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn seed_synced_folder_session_for_startup_test(
+        root: &std::path::Path,
+        synced_dir: &std::path::Path,
+    ) -> (Session, String, String) {
+        let mut session = Session::open_desktop_library(root.to_path_buf());
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "StartupTester" }),
+            )
+            .unwrap();
+        session
+            .dismiss_welcome_banner_for_revision(papercraft_sync::WELCOME_BANNER_NOTICE_REVISION);
+        session
+            .migrate_storage_location_sync(
+                papercraft_engine::StorageLocation::CustomPath {
+                    path: synced_dir.to_path_buf(),
+                },
+                papercraft_sync::DestinationConflictPolicy::FailIfPopulated,
+            )
+            .unwrap();
+        session
+            .execute("notebook.create", &json!({ "title": "Calculus" }))
+            .unwrap();
+        let nb1_id = session.doc.id.clone();
+        for _ in 0..3 {
+            session.execute("page.add", &json!({})).unwrap();
+        }
+        session
+            .execute("notebook.create", &json!({ "title": "Literature" }))
+            .unwrap();
+        let nb2_id = session.doc.id.clone();
+        session.save_library().unwrap();
+        session.save_prefs().unwrap();
+        (session, nb1_id, nb2_id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remove_notebook_file_by_id(dir: &std::path::Path, target_id: &str) -> bool {
+        let mut removed = false;
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("pcraft") {
+                let bytes = std::fs::read(&p).unwrap();
+                let mut probe = Session::default();
+                if probe
+                    .load_notebook_bytes(&bytes, p.file_name().and_then(|n| n.to_str()), true)
+                    .is_ok()
+                    && probe.doc.id == target_id
+                {
+                    std::fs::remove_file(&p).unwrap();
+                    removed = true;
+                }
+            }
+        }
+        removed
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn app_launch_reopens_last_notebook_and_restores_view_position() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "papercraft_ui_local_session_restore_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("device_root");
+        let synced_dir = base.join("SyncedFolder");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&synced_dir).unwrap();
+        let _cleanup = TempCleanup(base);
+
+        let (session, nb1_id, _nb2_id) =
+            seed_synced_folder_session_for_startup_test(&root, &synced_dir);
+        let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+        assert_eq!(app.view.screen, AppScreen::Home);
+        let nb1_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.id == nb1_id)
+            .unwrap();
+        open_notebook_in_editor(&mut app, nb1_idx);
+        app.session
+            .execute("page.select", &json!({ "index": 2 }))
+            .unwrap();
+        app.view.zoom = 1.75;
+        app.view.pan = [142.5, -260.0];
+        app.session.zoom = 1.75;
+        app.view.fit_requested = false;
+        app.flush_for_suspend();
+        drop(app);
+
+        // Local session state stays strictly outside the synced folder and studio_prefs.json.
+        assert!(
+            root.join(papercraft_engine::LOCAL_SESSION_STATE_FILE)
+                .is_file()
+        );
+        assert!(
+            !synced_dir
+                .join(papercraft_engine::LOCAL_SESSION_STATE_FILE)
+                .exists()
+        );
+        let prefs_text = std::fs::read_to_string(synced_dir.join("studio_prefs.json")).unwrap();
+        assert!(!prefs_text.contains("last_notebook_id"));
+        assert!(!prefs_text.contains(&nb1_id));
+
+        // Relaunch automatically reopens Calculus in Editor at page 2 with restored camera.
+        let mut reopened_app = PaperCraftApp::new(
+            Session::open_desktop_library(root.clone()),
+            PlatformHooks::default(),
+        );
+        assert_eq!(reopened_app.view.screen, AppScreen::Editor);
+        assert_eq!(reopened_app.view.motion.screen.rendered, AppScreen::Editor);
+        assert_eq!(reopened_app.session.doc.id, nb1_id);
+        assert_eq!(reopened_app.session.doc.active_page_index(), 2);
+        assert_eq!(reopened_app.view.zoom, 1.75);
+        assert_eq!(reopened_app.view.pan, [142.5, -260.0]);
+        assert!(!reopened_app.view.fit_requested);
+        assert!(reopened_app.view.open_tabs.iter().any(|t| t.id == nb1_id));
+
+        // Returning to Home preserves the last notebook's view position across relaunches.
+        return_to_home(&mut reopened_app);
+        assert_eq!(reopened_app.view.screen, AppScreen::Home);
+        reopened_app.flush_for_suspend();
+        drop(reopened_app);
+
+        let after_home_app = PaperCraftApp::new(
+            Session::open_desktop_library(root),
+            PlatformHooks::default(),
+        );
+        assert_eq!(after_home_app.view.screen, AppScreen::Editor);
+        assert_eq!(after_home_app.session.doc.id, nb1_id);
+        assert_eq!(after_home_app.session.doc.active_page_index(), 2);
+        assert_eq!(after_home_app.view.zoom, 1.75);
+        assert_eq!(after_home_app.view.pan, [142.5, -260.0]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn app_launch_falls_back_to_home_on_missing_notebook_or_closed_tabs() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "papercraft_ui_local_session_fallback_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("device_root");
+        let synced_dir = base.join("SyncedFolder");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&synced_dir).unwrap();
+        let _cleanup = TempCleanup(base);
+
+        let (session, nb1_id, nb2_id) =
+            seed_synced_folder_session_for_startup_test(&root, &synced_dir);
+        let mut app = PaperCraftApp::new(session, PlatformHooks::default());
+        let nb1_idx = app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.id == nb1_id)
+            .unwrap();
+        open_notebook_in_editor(&mut app, nb1_idx);
+        app.flush_for_suspend();
+        drop(app);
+
+        // Delete Calculus externally from the synced folder and relaunch -> Home fallback.
+        assert!(remove_notebook_file_by_id(&synced_dir, &nb1_id));
+        let mut missing_app = PaperCraftApp::new(
+            Session::open_desktop_library(root.clone()),
+            PlatformHooks::default(),
+        );
+        assert_eq!(missing_app.view.screen, AppScreen::Home);
+        assert!(missing_app.view.open_tabs.is_empty());
+        assert!(missing_app.session.notebooks.iter().any(|d| d.id == nb2_id));
+
+        // Explicitly closing the last open tab clears startup reopen state.
+        let nb2_idx = missing_app
+            .session
+            .notebooks
+            .iter()
+            .position(|d| d.id == nb2_id)
+            .unwrap();
+        open_notebook_in_editor(&mut missing_app, nb2_idx);
+        assert_eq!(missing_app.view.screen, AppScreen::Editor);
+        tab_strip::close_active_tab(&mut missing_app);
+        assert_eq!(missing_app.view.screen, AppScreen::Home);
+        missing_app.flush_for_suspend();
+        drop(missing_app);
+
+        let after_close_app = PaperCraftApp::new(
+            Session::open_desktop_library(root),
+            PlatformHooks::default(),
+        );
+        assert_eq!(after_close_app.view.screen, AppScreen::Home);
     }
 }

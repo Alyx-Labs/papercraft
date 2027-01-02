@@ -45,23 +45,29 @@ pub use papercraft_compose::{
     scan_mixed_math_segments, strip_math_delimiters, system_font_exists,
     text_has_mixed_math_delimiters, try_cached_system_font_families, with_pdf_renderer,
 };
+pub use papercraft_doc::{
+    LogicalSessionState, MAX_SESSION_CAMERA_PAN_ABS, MAX_SESSION_CAMERA_ZOOM,
+    MIN_SESSION_CAMERA_ZOOM, NotebookViewPosition,
+};
 pub use papercraft_format::{
     FormatError, WorkspacePackage, looks_like_encrypted_sync_bytes, looks_like_package_bytes,
     looks_like_sticker_pack_bytes,
 };
 pub use papercraft_sync::{
     AccountDek, AccountKeyContext, ArtifactKind, CryptoError, DiskSpaceProbeFn,
-    EncryptedNotebookRepository, FileDiskStamp, KeyStoreError, LocalNotebookRepository,
+    EncryptedNotebookRepository, FileDiskStamp, KeyStoreError, LOCAL_SESSION_STATE_FILE,
+    LOCAL_SESSION_STATE_SCHEMA_VERSION, LocalNotebookRepository, LocalSessionStateStore,
     MemoryOnlyKeyStore, RecoveryKey, RepositoryArea, RepositoryFileEntry, SecureKeyStore,
     StorageError, StorageLocation, account_keystore_id, create_key_bundle, is_pce1_envelope,
-    rewrap_bundle_with_new_password, rotate_recovery_key_in_bundle, unwrap_dek_with_password,
-    unwrap_dek_with_recovery_key, validate_repo_filename,
+    load_local_session_state_checked, local_session_state_path, rewrap_bundle_with_new_password,
+    rotate_recovery_key_in_bundle, save_local_session_state, unwrap_dek_with_password,
+    unwrap_dek_with_recovery_key, validate_repo_filename, workspace_session_key,
 };
 pub use storage_migration::{
     AccountStorageSummary, CompletedStorageMigration, PreparedPackageExport,
     PreparedStorageMigration, RepositoryFactory, StoragePrecheck, decode_package_bytes_for_import,
 };
-pub use sync_state::{RebindServerUrlOutcome, WorkspaceLockHandoff};
+pub use sync_state::{RebindServerUrlOutcome, StartupRestoreOutcome, WorkspaceLockHandoff};
 
 use std::collections::HashSet;
 use std::sync::Arc;
