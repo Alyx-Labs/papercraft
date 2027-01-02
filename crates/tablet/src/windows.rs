@@ -4839,3 +4839,280 @@ pub fn credential_delete_secret(target: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Multi-monitor display enumeration for desktop window restoration
+// ---------------------------------------------------------------------------
+
+const MONITORINFOF_PRIMARY: u32 = 0x0000_0001;
+const MONITOR_DEFAULTTONEAREST: u32 = 0x0000_0002;
+const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 0x0000_0001;
+const MDT_EFFECTIVE_DPI: u32 = 0;
+const CCHDEVICENAME: usize = 32;
+const MAX_ENUMERATED_MONITORS: usize = 32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MonitorInfoExW {
+    cb_size: u32,
+    rc_monitor: WinRect,
+    rc_work: WinRect,
+    dw_flags: u32,
+    sz_device: [u16; CCHDEVICENAME],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayDeviceW {
+    cb: u32,
+    device_name: [u16; 32],
+    device_string: [u16; 128],
+    state_flags: u32,
+    device_id: [u16; 128],
+    device_key: [u16; 128],
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumDisplayMonitors(
+        hdc: *mut std::ffi::c_void,
+        lprc_clip: *const WinRect,
+        lpfn_enum: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *mut std::ffi::c_void,
+            *mut WinRect,
+            isize,
+        ) -> i32,
+        dw_data: isize,
+    ) -> i32;
+    fn GetMonitorInfoW(h_monitor: *mut std::ffi::c_void, lpmi: *mut MonitorInfoExW) -> i32;
+    fn MonitorFromWindow(hwnd: *mut std::ffi::c_void, dw_flags: u32) -> *mut std::ffi::c_void;
+    fn EnumDisplayDevicesW(
+        lp_device: *const u16,
+        i_dev_num: u32,
+        lp_display_device: *mut DisplayDeviceW,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut std::ffi::c_void;
+    fn GetProcAddress(
+        h_module: *mut std::ffi::c_void,
+        lp_proc_name: *const u8,
+    ) -> *const std::ffi::c_void;
+    fn FreeLibrary(h_lib_module: *mut std::ffi::c_void) -> i32;
+}
+
+struct OwnedWinModule(*mut std::ffi::c_void);
+
+impl Drop for OwnedWinModule {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `LoadLibraryW` and is freed exactly once.
+            unsafe {
+                let _ = FreeLibrary(self.0);
+            }
+            self.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+fn decode_utf16_nul_terminated(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+fn query_monitor_scale_factor(hmonitor: *mut std::ffi::c_void) -> f64 {
+    type GetDpiForMonitorFn =
+        unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut u32, *mut u32) -> i32;
+    let dll_name: Vec<u16> = OsStr::new("Shcore.dll")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `dll_name` is a NUL-terminated UTF-16 DLL name; returned handle is owned by `OwnedWinModule`.
+    let module = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+    if module.is_null() {
+        return 1.0;
+    }
+    let _module_guard = OwnedWinModule(module);
+    // SAFETY: `c"GetDpiForMonitor"` is a valid NUL-terminated ASCII symbol name in `Shcore.dll`.
+    let proc = unsafe { GetProcAddress(module, c"GetDpiForMonitor".as_ptr().cast::<u8>()) };
+    if proc.is_null() {
+        return 1.0;
+    }
+    // SAFETY: `GetDpiForMonitor` in `Shcore.dll` has the exact `extern "system"` signature of `GetDpiForMonitorFn`.
+    let get_dpi: GetDpiForMonitorFn = unsafe { std::mem::transmute(proc) };
+    let mut dpi_x: u32 = 96;
+    let mut dpi_y: u32 = 96;
+    // SAFETY: `hmonitor` is an active monitor handle and `dpi_x`/`dpi_y` are valid writable out-pointers.
+    let hr = unsafe { get_dpi(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+    if hr == S_OK && dpi_x >= 48 {
+        crate::display::sanitize_monitor_scale_factor(f64::from(dpi_x) / 96.0)
+    } else {
+        1.0
+    }
+}
+
+fn query_monitor_hardware_identity(
+    adapter_wide: &[u16; CCHDEVICENAME],
+) -> (Option<String>, Option<String>) {
+    // SAFETY: Zero-initializing `DisplayDeviceW` and setting `cb` matches Win32 `EnumDisplayDevicesW`.
+    let mut dd: DisplayDeviceW = unsafe { std::mem::zeroed() };
+    dd.cb = std::mem::size_of::<DisplayDeviceW>() as u32;
+    // SAFETY: `adapter_wide` is NUL-terminated by `GetMonitorInfoW` and `dd` has `cb` initialized.
+    let ok = unsafe {
+        EnumDisplayDevicesW(
+            adapter_wide.as_ptr(),
+            0,
+            &mut dd,
+            EDD_GET_DEVICE_INTERFACE_NAME,
+        )
+    };
+    if ok == 0 {
+        return (None, None);
+    }
+    let dev_id = decode_utf16_nul_terminated(&dd.device_id);
+    let dev_name = decode_utf16_nul_terminated(&dd.device_string);
+    let id = (!dev_id.is_empty()).then(|| format!("win-monitor:{dev_id}"));
+    let name = (!dev_name.is_empty()).then_some(dev_name);
+    (id, name)
+}
+
+fn monitor_info_from_hmonitor(
+    hmonitor: *mut std::ffi::c_void,
+) -> Option<crate::DisplayMonitorInfo> {
+    if hmonitor.is_null() {
+        return None;
+    }
+    // SAFETY: Zero-initializing `MonitorInfoExW` and setting `cb_size` matches Win32 `GetMonitorInfoW`.
+    let mut info: MonitorInfoExW = unsafe { std::mem::zeroed() };
+    info.cb_size = std::mem::size_of::<MonitorInfoExW>() as u32;
+    // SAFETY: `info` is validly sized with `cb_size` set for `MONITORINFOEXW`.
+    if unsafe { GetMonitorInfoW(hmonitor, &mut info) } == 0 {
+        return None;
+    }
+    let bounds = crate::DisplayRect::new(
+        f64::from(info.rc_monitor.left),
+        f64::from(info.rc_monitor.top),
+        f64::from(info.rc_monitor.right.saturating_sub(info.rc_monitor.left)),
+        f64::from(info.rc_monitor.bottom.saturating_sub(info.rc_monitor.top)),
+    );
+    if !bounds.is_valid() {
+        return None;
+    }
+    let raw_work = crate::DisplayRect::new(
+        f64::from(info.rc_work.left),
+        f64::from(info.rc_work.top),
+        f64::from(info.rc_work.right.saturating_sub(info.rc_work.left)),
+        f64::from(info.rc_work.bottom.saturating_sub(info.rc_work.top)),
+    );
+    let work_area = if raw_work.is_valid() {
+        raw_work
+    } else {
+        bounds
+    };
+    let adapter_name = decode_utf16_nul_terminated(&info.sz_device);
+    let (hw_id, friendly_name) = query_monitor_hardware_identity(&info.sz_device);
+    let id = hw_id.unwrap_or_else(|| {
+        if adapter_name.is_empty() {
+            format!(
+                "win-bounds:{},{},{}x{}",
+                info.rc_monitor.left,
+                info.rc_monitor.top,
+                info.rc_monitor.right.saturating_sub(info.rc_monitor.left),
+                info.rc_monitor.bottom.saturating_sub(info.rc_monitor.top),
+            )
+        } else {
+            format!("win-adapter:{adapter_name}")
+        }
+    });
+    let name = friendly_name.unwrap_or(adapter_name);
+    let scale_factor = query_monitor_scale_factor(hmonitor);
+    let is_primary = (info.dw_flags & MONITORINFOF_PRIMARY) != 0;
+    Some(crate::DisplayMonitorInfo {
+        id,
+        name,
+        bounds,
+        work_area,
+        scale_factor,
+        is_primary,
+    })
+}
+
+unsafe extern "system" fn enum_display_monitors_cb(
+    hmonitor: *mut std::ffi::c_void,
+    _hdc: *mut std::ffi::c_void,
+    _rect: *mut WinRect,
+    data: isize,
+) -> i32 {
+    if data == 0 {
+        return 0;
+    }
+    let list_ptr =
+        std::ptr::with_exposed_provenance_mut::<Vec<crate::DisplayMonitorInfo>>(data as usize);
+    // SAFETY: `data` points to the live stack `Vec<DisplayMonitorInfo>` inside `connected_display_monitors`.
+    let list = unsafe { &mut *list_ptr };
+    if list.len() >= MAX_ENUMERATED_MONITORS {
+        return 0;
+    }
+    if let Some(info) = monitor_info_from_hmonitor(hmonitor) {
+        list.push(info);
+    }
+    1
+}
+
+/// Enumerates all currently connected Windows display monitors with physical-pixel bounds,
+/// taskbar-excluded work areas, per-monitor DPI scale factors, and stable monitor identifiers.
+#[must_use]
+pub fn connected_display_monitors() -> Vec<crate::DisplayMonitorInfo> {
+    let mut monitors: Vec<crate::DisplayMonitorInfo> = Vec::new();
+    let data = (&raw mut monitors).expose_provenance() as isize;
+    // SAFETY: `EnumDisplayMonitors` invokes `enum_display_monitors_cb` synchronously on this thread
+    // while `monitors` remains alive on the stack.
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            enum_display_monitors_cb,
+            data,
+        );
+    }
+    monitors
+}
+
+/// Queries display monitor metadata for a Win32 `HMONITOR` handle without panicking.
+#[must_use]
+pub fn display_monitor_info_for_hmonitor(hmonitor: isize) -> Option<crate::DisplayMonitorInfo> {
+    if hmonitor == 0 {
+        return None;
+    }
+    let handle = std::ptr::without_provenance_mut::<std::ffi::c_void>(hmonitor as usize);
+    monitor_info_from_hmonitor(handle)
+}
+
+/// Queries display monitor metadata for the monitor nearest to a Win32 `HWND`.
+#[must_use]
+pub fn display_monitor_info_for_hwnd(hwnd: isize) -> Option<crate::DisplayMonitorInfo> {
+    if hwnd == 0 {
+        return None;
+    }
+    let handle = std::ptr::without_provenance_mut::<std::ffi::c_void>(hwnd as usize);
+    // SAFETY: `IsWindow` validates `handle` before querying `MonitorFromWindow`.
+    if unsafe { IsWindow(handle) } == 0 {
+        return None;
+    }
+    // SAFETY: `handle` is a validated live `HWND`.
+    let hmonitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) };
+    monitor_info_from_hmonitor(hmonitor)
+}

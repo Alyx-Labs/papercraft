@@ -12,6 +12,7 @@
 mod graphics;
 #[cfg(not(target_os = "windows"))]
 mod unix_platform;
+mod window_state;
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -620,14 +621,17 @@ fn log_graphics_probe_records(library_dir: Option<&Path>, records: &[graphics::P
     }
 }
 
-fn build_native_options(profile: graphics::GraphicsProfile) -> eframe::NativeOptions {
+fn build_native_options(
+    profile: graphics::GraphicsProfile,
+    window_plan: &window_state::StartupWindowPlan,
+) -> eframe::NativeOptions {
     let app = papercraft_updater::AppId::PaperCraft;
     let is_dev = cfg!(debug_assertions);
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(app.window_title_for_build(is_dev))
             .with_app_id(app.desktop_app_id_for_build(is_dev))
-            .with_inner_size([1440.0, 900.0])
+            .with_inner_size(window_plan.initial_inner_size())
             .with_min_inner_size([840.0, 560.0])
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../assets/branding/papercraft-256.rgba").to_vec(),
@@ -859,6 +863,7 @@ fn main() -> ExitCode {
         papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraft);
     }
 
+    let window_plan = window_state::StartupWindowPlan::load(library_dir.as_deref());
     let mut pending_app = Some((session, hooks));
     let mut succeeded = false;
 
@@ -880,7 +885,7 @@ fn main() -> ExitCode {
             }
         }));
 
-        let native_options = build_native_options(profile);
+        let native_options = build_native_options(profile, &window_plan);
         let mut slot = Some((session, hooks));
         let setup_waker_slot = Arc::clone(&ipc_repaint_waker);
         let diag_dir = library_dir.clone();
@@ -899,15 +904,12 @@ fn main() -> ExitCode {
                         repaint_ctx.request_repaint();
                     }));
                 }
-                let Some((session, hooks)) = slot.take() else {
+                let Some((session, mut hooks)) = slot.take() else {
                     return Err("PaperCraft app state was already initialized.".into());
                 };
                 #[cfg(target_os = "linux")]
-                let hooks = {
-                    let mut hooks = hooks;
-                    unix_platform::attach_wayland_tablet_hooks(cc, &mut hooks);
-                    hooks
-                };
+                unix_platform::attach_wayland_tablet_hooks(cc, &mut hooks);
+                window_state::restore_and_attach_window_tracker(cc, &window_plan, &mut hooks);
                 let texel_guard = papercraft_ui_egui::texel_guard::install_if_needed(
                     &cc.egui_ctx,
                     cc.wgpu_render_state.as_ref(),

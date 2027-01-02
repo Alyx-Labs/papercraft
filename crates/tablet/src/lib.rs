@@ -16,7 +16,10 @@
 pub mod android_ime;
 pub mod android_motion;
 pub mod appkit;
+pub mod display;
 pub mod input;
+
+pub use display::{DisplayMonitorInfo, DisplayRect};
 pub mod ios_bookmarks;
 pub mod ios_keychain;
 pub mod ios_uikit;

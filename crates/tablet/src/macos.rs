@@ -556,3 +556,343 @@ pub fn keychain_delete_secret(service: &str, account: &str) -> Result<(), String
         Err(format!("macOS Keychain delete failed (OSStatus {status})."))
     }
 }
+
+// ---------------------------------------------------------------------------
+// Multi-monitor display enumeration for desktop window restoration
+// ---------------------------------------------------------------------------
+
+const MAX_MACOS_DISPLAYS: usize = 32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct CgPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct CgSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct CgRect {
+    origin: CgPoint,
+    size: CgSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CfUuidBytes {
+    bytes: [u8; 16],
+}
+
+#[cfg(target_arch = "x86_64")]
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_msgSend_stret();
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGGetActiveDisplayList(
+        max_displays: u32,
+        active_displays: *mut u32,
+        display_count: *mut u32,
+    ) -> i32;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CgRect;
+    fn CGDisplayModelNumber(display: u32) -> u32;
+    fn CGDisplayVendorNumber(display: u32) -> u32;
+    fn CGDisplaySerialNumber(display: u32) -> u32;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFUUIDGetUUIDBytes(uuid: *const c_void) -> CfUuidBytes;
+}
+
+unsafe fn msg_send_usize(target: *mut c_void, selector: *mut c_void) -> usize {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
+    // SAFETY: Reinterprets `objc_msgSend` for `NSUInteger (*)(id, SEL)`.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target` and `selector` match Objective-C method signature.
+    unsafe { f(target, selector) }
+}
+
+unsafe fn msg_send_ptr_usize(
+    target: *mut c_void,
+    selector: *mut c_void,
+    arg: usize,
+) -> *mut c_void {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void;
+    // SAFETY: Reinterprets `objc_msgSend` for `id (*)(id, SEL, NSUInteger)`.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target`, `selector`, and `arg` match Objective-C method signature.
+    unsafe { f(target, selector, arg) }
+}
+
+unsafe fn msg_send_u32(target: *mut c_void, selector: *mut c_void) -> u32 {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
+    // SAFETY: Reinterprets `objc_msgSend` for `unsigned int (*)(id, SEL)`.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target` and `selector` match Objective-C method signature.
+    unsafe { f(target, selector) }
+}
+
+unsafe fn msg_send_f64(target: *mut c_void, selector: *mut c_void) -> f64 {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64;
+    // SAFETY: Reinterprets `objc_msgSend` for `CGFloat (*)(id, SEL)`.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target` and `selector` match Objective-C method signature.
+    unsafe { f(target, selector) }
+}
+
+unsafe fn msg_send_bool_ptr(
+    target: *mut c_void,
+    selector: *mut c_void,
+    arg: *mut c_void,
+) -> ObjcBool {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> ObjcBool;
+    // SAFETY: Reinterprets `objc_msgSend` for `BOOL (*)(id, SEL, SEL)`.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target`, `selector`, and `arg` match Objective-C method signature.
+    unsafe { f(target, selector, arg) }
+}
+
+unsafe fn msg_send_cstr(target: *mut c_void, selector: *mut c_void) -> *const c_char {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const c_char;
+    // SAFETY: Reinterprets `objc_msgSend` for `const char *(*)(id, SEL)`.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target` and `selector` match Objective-C method signature.
+    unsafe { f(target, selector) }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn msg_send_cgrect(target: *mut c_void, selector: *mut c_void) -> CgRect {
+    type FnTy = unsafe extern "C" fn(*mut c_void, *mut c_void) -> CgRect;
+    // SAFETY: On ARM64 macOS, `objc_msgSend` directly returns `NSRect` (`CgRect`).
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend) };
+    // SAFETY: Caller ensures `target` and `selector` return `NSRect`.
+    unsafe { f(target, selector) }
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn msg_send_cgrect(target: *mut c_void, selector: *mut c_void) -> CgRect {
+    type FnTy = unsafe extern "C" fn(*mut CgRect, *mut c_void, *mut c_void);
+    // SAFETY: On x86_64 macOS, 32-byte `NSRect` returns use the hidden-pointer `objc_msgSend_stret` ABI.
+    let f = unsafe { std::mem::transmute::<unsafe extern "C" fn(), FnTy>(objc_msgSend_stret) };
+    let mut out = CgRect {
+        origin: CgPoint { x: 0.0, y: 0.0 },
+        size: CgSize {
+            width: 0.0,
+            height: 0.0,
+        },
+    };
+    // SAFETY: `out` is a valid aligned `CgRect` buffer for `objc_msgSend_stret`.
+    unsafe { f(&mut out, target, selector) };
+    out
+}
+
+fn stable_display_id_for_cg_display(display_id: u32) -> String {
+    // SAFETY: `CGDisplayCreateUUIDFromDisplayID` returns a +1 retained `CFUUIDRef` or NULL.
+    let uuid_ptr = unsafe { CGDisplayCreateUUIDFromDisplayID(display_id) };
+    if !uuid_ptr.is_null() {
+        let uuid_guard = OwnedCf(uuid_ptr);
+        // SAFETY: `uuid_guard.0` is a valid non-null `CFUUIDRef`.
+        let raw = unsafe { CFUUIDGetUUIDBytes(uuid_guard.0) };
+        return crate::display::format_macos_display_uuid(raw.bytes);
+    }
+    // SAFETY: CoreGraphics hardware identity getters accept any `CGDirectDisplayID`.
+    let (vendor, model, serial) = unsafe {
+        (
+            CGDisplayVendorNumber(display_id),
+            CGDisplayModelNumber(display_id),
+            CGDisplaySerialNumber(display_id),
+        )
+    };
+    format!("cg-hw:{vendor:08x}-{model:08x}-{serial:08x}-{display_id}")
+}
+
+struct NsScreenMetadata {
+    display_id: u32,
+    visible_top_left: crate::DisplayRect,
+    scale_factor: f64,
+    localized_name: Option<String>,
+}
+
+unsafe fn extract_ns_screen_localized_name(screen: *mut c_void) -> Option<String> {
+    // SAFETY: Checks `respondsToSelector:` before invoking `-[NSScreen localizedName]`
+    // (macOS 10.15+) and converts its `UTF8String` inside the caller's autorelease pool.
+    unsafe {
+        let sel_localized_name = sel(c"localizedName");
+        if msg_send_bool_ptr(screen, sel(c"respondsToSelector:"), sel_localized_name) == OBJC_NO {
+            return None;
+        }
+        let ns_name = msg_send_ptr(screen, sel_localized_name);
+        if ns_name.is_null() {
+            return None;
+        }
+        let cstr = msg_send_cstr(ns_name, sel(c"UTF8String"));
+        if cstr.is_null() {
+            return None;
+        }
+        let text = CStr::from_ptr(cstr).to_string_lossy().trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+fn query_ns_screen_metadata(main_display_height: f64) -> Vec<NsScreenMetadata> {
+    let _pool = AutoreleasePool::new();
+    let mut out = Vec::new();
+    // SAFETY: Queries `[NSScreen screens]` inside an autorelease pool and extracts display ID,
+    // `visibleFrame`, `backingScaleFactor`, and optional `localizedName`.
+    unsafe {
+        let Ok(screen_cls) = cls(c"NSScreen") else {
+            return out;
+        };
+        let screens = msg_send_ptr(screen_cls, sel(c"screens"));
+        if screens.is_null() {
+            return out;
+        }
+        let count = msg_send_usize(screens, sel(c"count")).min(MAX_MACOS_DISPLAYS);
+        let Some(screen_num_key) = create_ns_string("NSScreenNumber") else {
+            return out;
+        };
+        let sel_object_at = sel(c"objectAtIndex:");
+        let sel_device_desc = sel(c"deviceDescription");
+        let sel_object_for_key = sel(c"objectForKey:");
+        let sel_unsigned_int = sel(c"unsignedIntValue");
+        let sel_visible_frame = sel(c"visibleFrame");
+        let sel_scale = sel(c"backingScaleFactor");
+
+        for idx in 0..count {
+            let screen = msg_send_ptr_usize(screens, sel_object_at, idx);
+            if screen.is_null() {
+                continue;
+            }
+            let desc = msg_send_ptr(screen, sel_device_desc);
+            if desc.is_null() {
+                continue;
+            }
+            let num = msg_send_ptr_arg(desc, sel_object_for_key, screen_num_key.ptr);
+            if num.is_null() {
+                continue;
+            }
+            let display_id = msg_send_u32(num, sel_unsigned_int);
+            let visible = msg_send_cgrect(screen, sel_visible_frame);
+            let visible_top_left = crate::display::flip_macos_rect_to_top_left(
+                visible.origin.x,
+                visible.origin.y,
+                visible.size.width,
+                visible.size.height,
+                main_display_height,
+            );
+            let scale_factor =
+                crate::display::sanitize_monitor_scale_factor(msg_send_f64(screen, sel_scale));
+            let localized_name = extract_ns_screen_localized_name(screen);
+            out.push(NsScreenMetadata {
+                display_id,
+                visible_top_left,
+                scale_factor,
+                localized_name,
+            });
+        }
+    }
+    out
+}
+
+fn build_macos_monitor_info(
+    display_id: u32,
+    main_display_id: u32,
+    ns_screens: &[NsScreenMetadata],
+) -> Option<crate::DisplayMonitorInfo> {
+    // SAFETY: `CGDisplayBounds` returns logical top-left bounds for `display_id`.
+    let raw_bounds = unsafe { CGDisplayBounds(display_id) };
+    let bounds = crate::DisplayRect::new(
+        raw_bounds.origin.x,
+        raw_bounds.origin.y,
+        raw_bounds.size.width,
+        raw_bounds.size.height,
+    );
+    if !bounds.is_valid() {
+        return None;
+    }
+    let matched_screen = ns_screens.iter().find(|s| s.display_id == display_id);
+    let work_area = matched_screen
+        .map(|s| s.visible_top_left)
+        .filter(crate::DisplayRect::is_valid)
+        .unwrap_or(bounds);
+    let scale_factor = matched_screen.map_or(1.0, |s| s.scale_factor);
+    let name = matched_screen
+        .and_then(|s| s.localized_name.clone())
+        .unwrap_or_else(|| {
+            // SAFETY: `CGDisplayModelNumber` safely queries model number for `display_id`.
+            let model = unsafe { CGDisplayModelNumber(display_id) };
+            format!("Display #{model}")
+        });
+    Some(crate::DisplayMonitorInfo {
+        id: stable_display_id_for_cg_display(display_id),
+        name,
+        bounds,
+        work_area,
+        scale_factor,
+        is_primary: display_id == main_display_id,
+    })
+}
+
+/// Enumerates all currently active macOS displays with logical-point top-left bounds,
+/// menu-bar/dock-excluded `visibleFrame` work areas, Retina scale factors, and stable display UUIDs.
+#[must_use]
+pub fn connected_display_monitors() -> Vec<crate::DisplayMonitorInfo> {
+    // SAFETY: `CGMainDisplayID` and `CGDisplayBounds` are read-only CoreGraphics display queries.
+    let main_display_id = unsafe { CGMainDisplayID() };
+    // SAFETY: Queries bounds of the main display for Cocoa bottom-left to top-left coordinate flip.
+    let main_bounds = unsafe { CGDisplayBounds(main_display_id) };
+    let main_height = if main_bounds.size.height.is_finite() && main_bounds.size.height > 0.0 {
+        main_bounds.size.height
+    } else {
+        0.0
+    };
+    let mut ids = [0_u32; MAX_MACOS_DISPLAYS];
+    let mut count: u32 = 0;
+    // SAFETY: `ids` has capacity `MAX_MACOS_DISPLAYS` and `count` is a valid out-pointer.
+    let err =
+        unsafe { CGGetActiveDisplayList(MAX_MACOS_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
+    if err != 0 {
+        return Vec::new();
+    }
+    let ns_screens = query_ns_screen_metadata(main_height);
+    let actual_count = (count as usize).min(MAX_MACOS_DISPLAYS);
+    ids[..actual_count]
+        .iter()
+        .filter_map(|&id| build_macos_monitor_info(id, main_display_id, &ns_screens))
+        .collect()
+}
+
+/// Queries display monitor metadata for a specific macOS `CGDirectDisplayID`.
+#[must_use]
+pub fn display_monitor_info_for_display_id(display_id: u32) -> Option<crate::DisplayMonitorInfo> {
+    if display_id == 0 {
+        return None;
+    }
+    // SAFETY: Queries main display ID and bounds for coordinate flipping.
+    let main_display_id = unsafe { CGMainDisplayID() };
+    // SAFETY: Queries bounds of the main display.
+    let main_bounds = unsafe { CGDisplayBounds(main_display_id) };
+    let main_height = if main_bounds.size.height.is_finite() && main_bounds.size.height > 0.0 {
+        main_bounds.size.height
+    } else {
+        0.0
+    };
+    let ns_screens = query_ns_screen_metadata(main_height);
+    build_macos_monitor_info(display_id, main_display_id, &ns_screens)
+}

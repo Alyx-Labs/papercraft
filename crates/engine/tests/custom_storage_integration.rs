@@ -1285,3 +1285,137 @@ fn local_session_missing_moved_or_deleted_notebook_and_corrupt_file_fallback() {
     assert!(!recovered.is_local_storage_locked());
     assert_eq!(fs::read(&local_path).unwrap(), b"{corrupt session");
 }
+
+#[test]
+fn desktop_window_state_stays_local_outside_synced_folders_and_isolated_from_session_sync() {
+    let guard = temp_dir("desktop_window_local_isolation");
+    let root = guard.0.join("device_root");
+    let synced_a = guard.0.join("SyncedA");
+    let synced_b = guard.0.join("SyncedB");
+    fs::create_dir_all(&synced_a).unwrap();
+    fs::create_dir_all(&synced_b).unwrap();
+
+    let mut session = Session::open_desktop_library(root.clone());
+    session
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "DesktopWinUser" }),
+        )
+        .unwrap();
+    session
+        .migrate_storage_location_sync(
+            StorageLocation::CustomPath {
+                path: synced_a.clone(),
+            },
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+    session
+        .execute("notebook.create", &json!({ "title": "Physics" }))
+        .unwrap();
+    let nb_id = session.doc.id.clone();
+    session.save_library().unwrap();
+    session.save_prefs().unwrap();
+    session
+        .execute(
+            "session.setLogicalState",
+            &json!({
+                "notebook_id": nb_id,
+                "page_index": 1,
+                "zoom": 1.3,
+                "pan": [15.0, -25.0],
+                "persist": true,
+            }),
+        )
+        .unwrap();
+    session.flush_for_exit();
+
+    // Persist desktop window geometry/state/monitor strictly under `device_root`.
+    let primary = papercraft_sync::DesktopMonitorSnapshot {
+        id: "win-monitor:BUILTIN".to_string(),
+        name: "Built-in".to_string(),
+        bounds: papercraft_sync::DesktopDisplayRect::new(0.0, 0.0, 1920.0, 1080.0),
+        work_area: papercraft_sync::DesktopDisplayRect::new(0.0, 0.0, 1920.0, 1040.0),
+        scale_factor: 1.0,
+        is_primary: true,
+    };
+    let external = papercraft_sync::DesktopMonitorSnapshot {
+        id: "win-monitor:EXTERNAL-2".to_string(),
+        name: "External".to_string(),
+        bounds: papercraft_sync::DesktopDisplayRect::new(1920.0, 0.0, 2560.0, 1440.0),
+        work_area: papercraft_sync::DesktopDisplayRect::new(1920.0, 0.0, 2560.0, 1400.0),
+        scale_factor: 1.25,
+        is_primary: false,
+    };
+    let win_state = papercraft_sync::DesktopWindowState {
+        coordinate_space: papercraft_sync::WindowCoordinateSpace::PhysicalPixels,
+        mode: papercraft_sync::DesktopWindowMode::Maximized,
+        normal_geometry: papercraft_sync::DesktopWindowGeometry {
+            outer_x: 2100.0,
+            outer_y: 120.0,
+            inner_width: 1360.0,
+            inner_height: 860.0,
+            scale_factor: 1.25,
+        },
+        last_monitor: Some(external),
+        frame_chrome_size: Some([20.0, 48.0]),
+        updated_at_ms: 1_700_000_999,
+        ..papercraft_sync::DesktopWindowState::default()
+    };
+    papercraft_sync::save_desktop_window_state(&root, &win_state).unwrap();
+
+    // Migrating the synced notebook folder must NEVER copy `desktop_window_state.json`.
+    session
+        .migrate_storage_location_sync(
+            StorageLocation::CustomPath {
+                path: synced_b.clone(),
+            },
+            DestinationConflictPolicy::FailIfPopulated,
+        )
+        .unwrap();
+    session.flush_for_exit();
+    drop(session);
+
+    let local_win_path = papercraft_sync::desktop_window_state_path(&root);
+    assert!(local_win_path.is_file());
+    assert!(
+        !synced_a
+            .join(papercraft_sync::DESKTOP_WINDOW_STATE_FILE)
+            .exists()
+    );
+    assert!(
+        !synced_b
+            .join(papercraft_sync::DESKTOP_WINDOW_STATE_FILE)
+            .exists()
+    );
+
+    // Neither `local_session_state.json` nor `studio_prefs.json` may contain desktop window metadata.
+    let session_raw =
+        fs::read_to_string(root.join(papercraft_engine::LOCAL_SESSION_STATE_FILE)).unwrap();
+    let prefs_raw = fs::read_to_string(synced_b.join("studio_prefs.json")).unwrap();
+    for forbidden in [
+        "normal_geometry",
+        "last_monitor",
+        "outer_x",
+        "frame_chrome_size",
+    ] {
+        assert!(!session_raw.contains(forbidden));
+        assert!(!prefs_raw.contains(forbidden));
+    }
+
+    // Reloading `desktop_window_state.json` with the external monitor disconnected falls back onto `primary`.
+    let papercraft_sync::StoreLoadOutcome::Loaded(loaded) =
+        papercraft_sync::load_desktop_window_state_checked(&root)
+    else {
+        panic!("desktop_window_state.json must survive workspace folder migration");
+    };
+    let resolved =
+        papercraft_sync::resolve_window_placement(&loaded, std::slice::from_ref(&primary))
+            .expect("disconnected external monitor must fall back to available primary monitor");
+    assert_eq!(
+        resolved.match_reason,
+        papercraft_sync::MonitorMatchReason::DisconnectedFallback
+    );
+    assert_eq!(resolved.target_monitor.id, primary.id);
+    assert_eq!(resolved.mode, papercraft_sync::DesktopWindowMode::Maximized);
+}

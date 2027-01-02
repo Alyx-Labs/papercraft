@@ -3141,6 +3141,7 @@ dependencies = [
  "papercraft-ui-egui",
  "papercraft-updater",
  "raw-window-handle",
+ "winit",
  "winres",
  "zbus",
 ]

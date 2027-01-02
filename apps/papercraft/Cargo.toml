@@ -16,6 +16,7 @@ papercraft-updater.workspace = true
 eframe.workspace = true
 egui.workspace = true
 log.workspace = true
+winit.workspace = true
 
 [build-dependencies]
 winres = "0.1.12"

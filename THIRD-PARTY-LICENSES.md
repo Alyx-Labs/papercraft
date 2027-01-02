@@ -95,7 +95,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `wayland-client` | `0.31.15` | Elinor Berger | `MIT` | `papercraft-tablet` | [github.com/smithay/wayland-rs](https://github.com/smithay/wayland-rs) |
 | `wayland-protocols` | `0.32.13` | Elinor Berger | `MIT` | `papercraft-tablet` | [github.com/smithay/wayland-rs](https://github.com/smithay/wayland-rs) |
 | `web-sys` | `0.3.107` | The wasm-bindgen Developers | `MIT OR Apache-2.0` | `papercraft-web` | [github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys) |
-| `winit` | `0.30.13` | The winit contributors, Pierre Krieger | `Apache-2.0` | `papercraft-android`, `papercraft-server`, `papercraft-ui-egui`, `workspace` | [github.com/rust-windowing/winit](https://github.com/rust-windowing/winit) |
+| `winit` | `0.30.13` | The winit contributors, Pierre Krieger | `Apache-2.0` | `papercraft`, `papercraft-android`, `papercraft-server`, `papercraft-ui-egui`, `workspace` | [github.com/rust-windowing/winit](https://github.com/rust-windowing/winit) |
 | `winres` | `0.1.12` | Max Resch | `MIT` | `papercraft (build)`, `papercraft-server (build)` | [github.com/mxre/winres](https://github.com/mxre/winres) |
 | `x11rb` | `0.13.2` | Uli Schlachter, Eduardo Sánchez Muñoz, notgull | `MIT OR Apache-2.0` | `papercraft-tablet` | [github.com/psychon/x11rb](https://github.com/psychon/x11rb) |
 | `zbus` | `5.19.2` | Zeeshan Ali Khan | `MIT` | `papercraft` | [github.com/z-galaxy/zbus/](https://github.com/z-galaxy/zbus/) |

@@ -603,6 +603,19 @@ fn android_saf_local_session_stays_in_private_storage_and_restores_across_restar
             .any(|n| n.eq_ignore_ascii_case(papercraft_engine::LOCAL_SESSION_STATE_FILE)),
         "SAF folder must never receive local_session_state.json: {saf_root_names:?}"
     );
+    // Desktop window metadata is strictly desktop-only and must never be created on Android.
+    assert!(
+        !internal_root
+            .join(papercraft_sync::DESKTOP_WINDOW_STATE_FILE)
+            .exists(),
+        "Android internal storage must never create desktop_window_state.json"
+    );
+    assert!(
+        !saf_root_names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(papercraft_sync::DESKTOP_WINDOW_STATE_FILE)),
+        "SAF folder must never receive desktop_window_state.json: {saf_root_names:?}"
+    );
 
     // Simulate another device modifying sync_manifest.json inside the synced SAF folder.
     let mut foreign_manifest = papercraft_sync::load_manifest_checked_from_repo(&saf_repo);

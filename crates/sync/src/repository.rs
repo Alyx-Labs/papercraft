@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 use crate::local_session::LOCAL_SESSION_STATE_FILE;
+use crate::local_window::DESKTOP_WINDOW_STATE_FILE;
 use crate::store::{
     WORKSPACE_LOCK_FILE, rename_with_retry, write_bytes_atomic as fs_write_bytes_atomic,
 };
@@ -260,6 +261,7 @@ pub fn is_atomic_temp_filename(name: &str) -> bool {
 pub fn is_secret_or_lock_filename(name: &str) -> bool {
     name.eq_ignore_ascii_case(GLOBAL_SYNC_FILE)
         || name.eq_ignore_ascii_case(LOCAL_SESSION_STATE_FILE)
+        || name.eq_ignore_ascii_case(DESKTOP_WINDOW_STATE_FILE)
         || name.eq_ignore_ascii_case(WORKSPACE_LOCK_FILE)
         || name.eq_ignore_ascii_case("papercraft.log")
 }

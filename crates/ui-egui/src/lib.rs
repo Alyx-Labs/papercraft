@@ -1620,6 +1620,7 @@ pub type SetFullscreenFn = Box<dyn FnMut(bool)>;
 pub type SyncSystemBackEnabledFn = Box<dyn FnMut(bool)>;
 pub type FallbackSystemBackFn = Box<dyn FnMut()>;
 pub type FirstFrameCallbackFn = Box<dyn FnOnce()>;
+pub type WindowStateSyncFn = Box<dyn FnMut(bool)>;
 pub type PickFolderFn = Box<dyn FnMut(Option<&std::path::Path>) -> Option<PickedFolderEvent>>;
 pub type PollFolderEventsFn = Box<dyn FnMut() -> Vec<PickedFolderEvent>>;
 pub type OpenFolderFn = Box<dyn FnMut(&std::path::Path)>;
@@ -1696,6 +1697,7 @@ pub struct PlatformHooks {
     pub is_fullscreen: Option<IsFullscreenFn>,
     pub set_fullscreen: Option<SetFullscreenFn>,
     pub on_first_frame: Option<FirstFrameCallbackFn>,
+    pub sync_window_state: Option<WindowStateSyncFn>,
     pub pick_folder: Option<PickFolderFn>,
     pub poll_folder_events: Option<PollFolderEventsFn>,
     pub open_folder_in_file_manager: Option<OpenFolderFn>,
@@ -6481,6 +6483,9 @@ impl PaperCraftApp {
     fn flush_for_periodic_save(&mut self) {
         canvas::commit_pending_text(self);
         self.sync_local_logical_session_state(true);
+        if let Some(sync_win) = self.hooks.sync_window_state.as_mut() {
+            sync_win(true);
+        }
         self.flush_pending_autosaves();
         self.flush_web_storage(true);
     }
@@ -7292,6 +7297,9 @@ impl PaperCraftApp {
         self.sync_system_back_enabled(&ctx);
         self.flush_web_cache_if_needed();
         self.advance_first_frame_guard(&ctx);
+        if let Some(sync_win) = self.hooks.sync_window_state.as_mut() {
+            sync_win(false);
+        }
     }
 
     fn advance_first_frame_guard(&mut self, ctx: &egui::Context) {
@@ -7832,6 +7840,9 @@ impl eframe::App for PaperCraftApp {
             if self.local_session_dirty_since_s.is_some() {
                 self.sync_local_logical_session_state(true);
             }
+            if let Some(sync_win) = self.hooks.sync_window_state.as_mut() {
+                sync_win(true);
+            }
         }
         let has_direct_pen_hook = self.hooks.direct_pen_events.is_some();
         let direct_pen_events = self
@@ -7948,6 +7959,9 @@ impl eframe::App for PaperCraftApp {
     }
 
     fn on_exit(&mut self) {
+        if let Some(mut sync_win) = self.hooks.sync_window_state.take() {
+            sync_win(true);
+        }
         if let Some(cleanup) = self.hooks.on_platform_exit.take() {
             cleanup();
         }

@@ -18,6 +18,7 @@ pub mod encrypted_repository;
 pub mod engine;
 pub mod keystore;
 pub mod local_session;
+pub mod local_window;
 pub mod merge;
 pub mod migration;
 pub mod repository;
@@ -54,6 +55,15 @@ pub use local_session::{
     LOCAL_SESSION_STATE_FILE, LOCAL_SESSION_STATE_SCHEMA_VERSION, LocalSessionStateStore,
     MAX_LOCAL_SESSION_FILE_BYTES, MAX_LOCAL_SESSION_WORKSPACES, load_local_session_state_checked,
     local_session_state_path, save_local_session_state, workspace_session_key,
+};
+pub use local_window::{
+    DEFAULT_WINDOW_INNER_HEIGHT, DEFAULT_WINDOW_INNER_WIDTH, DESKTOP_WINDOW_STATE_FILE,
+    DESKTOP_WINDOW_STATE_SCHEMA_VERSION, DesktopDisplayRect, DesktopMonitorSnapshot,
+    DesktopWindowGeometry, DesktopWindowMode, DesktopWindowState, MAX_DESKTOP_WINDOW_FILE_BYTES,
+    MIN_WINDOW_INNER_HEIGHT, MIN_WINDOW_INNER_WIDTH, MonitorMatchReason, ResolvedWindowPlacement,
+    WindowCoordinateSpace, desktop_window_state_path, is_desktop_window_os,
+    is_desktop_window_persistence_supported, load_desktop_window_state_checked,
+    resolve_window_placement, save_desktop_window_state,
 };
 pub use merge::{
     DocumentMergeBase, MergeDecision, MergeKind, PageElementFingerprints,
