@@ -14,6 +14,7 @@ mod graphics;
 mod icons;
 mod platform;
 mod settings;
+mod squircle;
 mod theme;
 mod tray;
 mod ui;

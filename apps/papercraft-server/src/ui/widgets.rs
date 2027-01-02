@@ -1,27 +1,49 @@
-//! Shared low-noise UI primitives, formatting helpers, and clipboard guards.
+//! Shared low-noise UI primitives matching PaperCraft's modern squircle cards, tactile buttons,
+//! form inputs, pills, and typography.
 
 use egui::{Color32, CornerRadius, Margin, Sense, Stroke, Vec2};
 
 use crate::controller::{NoticeBanner, NoticeTone, ServerStatus};
 use crate::icons::{Icon, icon_button, paint_icon};
-use crate::theme::Tokens;
+use crate::squircle::{
+    SquircleFrame, SquircleSurface, paint_squircle_stroke, paint_squircle_surface,
+};
+use crate::theme::{
+    Tokens, layout_button_label, lerp_color, lerp_f32, ui_caption, ui_heading, ui_label,
+    ui_label_strong, ui_subtitle,
+};
 
-pub const CARD_RADIUS: f32 = 10.0;
-pub const CONTROL_RADIUS: f32 = 7.0;
-pub const INPUT_HEIGHT: f32 = 30.0;
+pub const CARD_RADIUS: u8 = 12;
+pub const WELL_RADIUS: u8 = 10;
+pub const CONTROL_RADIUS: u8 = 9;
+pub const INPUT_HEIGHT: f32 = 34.0;
+pub const ACTION_BUTTON_HEIGHT: f32 = 32.0;
 pub const COMPACT_HEADER_BREAKPOINT: f32 = 600.0;
 
-pub fn draw_section_panel(ui: &mut egui::Ui, t: &Tokens, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
+/// Elevated surface card matching PaperCraft's inspector/modal `card_frame`.
+pub fn card_frame(t: &Tokens) -> SquircleFrame {
+    SquircleFrame::new()
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(CARD_RADIUS)
         .inner_margin(Margin::symmetric(18, 16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            body(ui);
-        });
+}
+
+/// Soft recessed inner container matching PaperCraft's `recessed_well_frame`.
+pub fn recessed_well_frame(t: &Tokens) -> SquircleFrame {
+    SquircleFrame::new()
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.hairline()))
+        .corner_radius(WELL_RADIUS)
+        .inner_margin(Margin::symmetric(12, 10))
+}
+
+pub fn draw_section_panel(ui: &mut egui::Ui, t: &Tokens, body: impl FnOnce(&mut egui::Ui)) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        body(ui);
+    });
 }
 
 pub fn draw_soft_strip(
@@ -31,10 +53,10 @@ pub fn draw_soft_strip(
     margin: Margin,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::Frame::new()
+    SquircleFrame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(WELL_RADIUS)
         .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -61,8 +83,8 @@ pub fn draw_page_header(
     let avail_w = ui.available_width();
     if avail_w >= COMPACT_HEADER_BREAKPOINT {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(egui::RichText::new(title).size(18.0).strong().color(t.text));
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(ui_heading(title, 20.0, t.text));
             if let Some(b) = badge {
                 draw_compact_pill(ui, None, b.label, b.fill, b.border, b.fg);
             }
@@ -73,26 +95,20 @@ pub fn draw_page_header(
         });
         if !subtitle.is_empty() {
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(egui::RichText::new(subtitle).size(12.5).color(t.text_muted))
-                    .wrap(),
-            );
+            ui.add(egui::Label::new(ui_subtitle(subtitle, t.text_muted)).wrap());
         }
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(egui::RichText::new(title).size(17.5).strong().color(t.text));
+            ui.label(ui_heading(title, 18.5, t.text));
             if let Some(b) = badge {
                 draw_compact_pill(ui, None, b.label, b.fill, b.border, b.fg);
             }
         });
         if !subtitle.is_empty() {
             ui.add_space(3.0);
-            ui.add(
-                egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_muted))
-                    .wrap(),
-            );
+            ui.add(egui::Label::new(ui_caption(subtitle, t.text_muted)).wrap());
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -103,18 +119,18 @@ pub fn draw_page_header(
     }
 }
 
+/// Renders a card section header matching PaperCraft's `section_card_header` (`18px` icon tinted
+/// with `t.accent_icon_fg()`, bold heading, and muted plain-English subtitle).
 pub fn draw_section_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle: &str, t: &Tokens) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, icon, t.accent);
-        ui.label(egui::RichText::new(title).size(15.0).strong().color(t.text));
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        paint_icon(ui.painter(), ir, icon, t.accent_icon_fg());
+        ui.add(egui::Label::new(ui_heading(title, 15.5, t.text)).wrap());
     });
     if !subtitle.is_empty() {
         ui.add_space(3.0);
-        ui.add(
-            egui::Label::new(egui::RichText::new(subtitle).size(12.5).color(t.text_muted)).wrap(),
-        );
+        ui.add(egui::Label::new(ui_subtitle(subtitle, t.text_muted)).wrap());
     }
 }
 
@@ -130,16 +146,16 @@ pub fn draw_status_pill(ui: &mut egui::Ui, status: &ServerStatus, on_header: boo
         ServerStatus::Stopped => {
             if on_header {
                 (
-                    t.header_control_hover,
-                    t.header_border,
-                    t.header_fg_muted,
+                    t.header_track_bg,
+                    t.surface_rim(),
+                    t.text_muted,
                     Icon::Server,
                     "Stopped",
                 )
             } else {
                 (
                     t.toolbar_bg,
-                    t.border,
+                    t.surface_rim(),
                     t.text_muted,
                     Icon::Server,
                     "Stopped",
@@ -157,14 +173,14 @@ pub fn draw_status_pill(ui: &mut egui::Ui, status: &ServerStatus, on_header: boo
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(13))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 paint_icon(ui.painter(), ir, icon, fg);
-                ui.label(egui::RichText::new(label).size(12.5).color(fg));
+                ui.label(ui_label_strong(label, 12.0, fg));
             });
         });
 }
@@ -176,11 +192,18 @@ pub fn draw_banner(
     t: &Tokens,
 ) -> bool {
     let mut dismissed = false;
-    let (bg, border, fg, icon) = match banner.tone {
-        NoticeTone::Info => (t.accent_soft, t.accent, t.text, Icon::Info),
+    let (bg, border, fg, icon_fg, icon) = match banner.tone {
+        NoticeTone::Info => (
+            t.accent_soft,
+            t.accent,
+            t.text,
+            t.accent_icon_fg(),
+            Icon::Info,
+        ),
         NoticeTone::Success => (
             t.success_bg,
             t.success_border,
+            t.success_fg,
             t.success_fg,
             Icon::CheckCircle,
         ),
@@ -188,33 +211,35 @@ pub fn draw_banner(
             t.warning_bg,
             t.warning_border,
             t.warning_fg,
+            t.warning_fg,
             Icon::AlertCircle,
         ),
-        NoticeTone::Error => (t.danger_bg, t.danger_border, t.danger_fg, Icon::AlertCircle),
+        NoticeTone::Error => (
+            t.danger_bg,
+            t.danger_border,
+            t.danger_fg,
+            t.danger_fg,
+            Icon::AlertCircle,
+        ),
     };
-    egui::Frame::new()
+    SquircleFrame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(WELL_RADIUS)
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let close_reserve = if dismissible { 36.0 } else { 0.0 };
+            let close_reserve = if dismissible { 38.0 } else { 0.0 };
             let text_w = (ui.available_width() - 22.0 - close_reserve).max(80.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                paint_icon(ui.painter(), ir, icon, fg);
+                paint_icon(ui.painter(), ir, icon, icon_fg);
                 ui.allocate_ui_with_layout(
                     Vec2::new(text_w, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&banner.text).size(11.5).color(fg),
-                            )
-                            .wrap(),
-                        );
+                        ui.add(egui::Label::new(ui_label(&banner.text, 12.0, fg)).wrap());
                     },
                 );
                 if dismissible {
@@ -232,6 +257,55 @@ pub fn draw_banner(
     dismissed
 }
 
+/// Paints PaperCraft's canonical outlined input shell with smooth hover lift and accent focus ring.
+pub fn paint_input_shell(
+    ui: &egui::Ui,
+    box_rect: egui::Rect,
+    edit_id: egui::Id,
+    border_override: Option<Color32>,
+    t: &Tokens,
+) {
+    let enabled = ui.is_enabled();
+    let has_focus = enabled && ui.ctx().memory(|m| m.has_focus(edit_id));
+    let is_hovered = enabled && !has_focus && ui.rect_contains_pointer(box_rect);
+    let focus_t = crate::theme::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);
+    let hover_t = crate::theme::hover_factor(ui.ctx(), edit_id.with("hover_t"), is_hovered);
+
+    let rest_fill = if enabled {
+        t.field_bg
+    } else {
+        lerp_color(t.field_bg, t.panel_bg, 0.5)
+    };
+    let hover_fill = lerp_color(rest_fill, t.accent_soft, 0.24);
+    let fill = lerp_color(rest_fill, hover_fill, hover_t);
+
+    let stroke = if let Some(semantic) = border_override {
+        Stroke::new(
+            lerp_f32(1.2, 1.5, focus_t),
+            lerp_color(semantic, t.accent, focus_t),
+        )
+    } else if focus_t > 0.01 {
+        Stroke::new(
+            lerp_f32(1.0, 1.5, focus_t),
+            lerp_color(t.control_border(), t.accent, focus_t),
+        )
+    } else {
+        let hover_border = lerp_color(t.control_border(), t.text_muted, 0.35);
+        Stroke::new(1.0, lerp_color(t.control_border(), hover_border, hover_t))
+    };
+
+    paint_squircle_surface(
+        ui.painter(),
+        box_rect,
+        SquircleSurface {
+            fill,
+            stroke,
+            corner_radius: CONTROL_RADIUS,
+            shadow: None,
+        },
+    );
+}
+
 pub fn draw_singleline_input(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -240,29 +314,33 @@ pub fn draw_singleline_input(
     value: &mut String,
     t: &Tokens,
 ) {
-    egui::Frame::new()
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CONTROL_RADIUS)
-        .inner_margin(Margin::symmetric(8, 0))
-        .show(ui, |ui| {
-            ui.set_width((width - 16.0).max(40.0));
-            ui.set_height(INPUT_HEIGHT);
-            ui.horizontal_centered(|ui| {
-                ui.add_sized(
-                    [ui.available_width(), INPUT_HEIGHT - 2.0],
-                    egui::TextEdit::singleline(value)
-                        .id_salt(id_salt)
-                        .hint_text(egui::RichText::new(hint).color(t.text_muted).size(12.0))
-                        .frame(egui::Frame::NONE)
-                        .font(egui::FontId::proportional(12.0))
-                        .text_color(t.text),
-                );
-            });
-        });
+    let input_w = width.max(60.0).min(ui.available_width().max(60.0));
+    let (box_rect, _) = ui.allocate_exact_size(Vec2::new(input_w, INPUT_HEIGHT), Sense::hover());
+    let edit_id = ui.make_persistent_id(id_salt);
+    paint_input_shell(ui, box_rect, edit_id, None, t);
+
+    let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.add_sized(
+        inner_rect.size(),
+        egui::TextEdit::singleline(value)
+            .id(edit_id)
+            .desired_width(inner_rect.width())
+            .hint_text(ui_label(hint, 12.5, t.text_muted))
+            .margin(Margin::ZERO)
+            .align(egui::Align2::LEFT_CENTER)
+            .frame(egui::Frame::NONE)
+            .font(crate::theme::ui_regular_font(12.5))
+            .text_color(t.text),
+    );
 }
 
-pub fn draw_metric_cell(
+/// Recessed metric tile used inside Overview's Activity & Storage card.
+pub fn draw_metric_tile(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
     label: &str,
@@ -270,18 +348,21 @@ pub fn draw_metric_cell(
     value_size: f32,
     t: &Tokens,
 ) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            if let Some(ic) = icon {
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                paint_icon(ui.painter(), ir, ic, t.text_muted);
-            }
-            ui.label(egui::RichText::new(label).size(12.0).color(t.text_muted));
+    recessed_well_frame(t)
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if let Some(ic) = icon {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                    paint_icon(ui.painter(), ir, ic, t.icon_fg_muted);
+                }
+                ui.add(egui::Label::new(ui_label(label, 11.5, t.text_muted)).wrap());
+            });
+            ui.label(ui_heading(value, value_size, t.text));
         });
-        ui.label(egui::RichText::new(value).size(value_size).color(t.text));
-    });
 }
 
 pub fn draw_hairline(ui: &mut egui::Ui, t: &Tokens) {
@@ -290,7 +371,7 @@ pub fn draw_hairline(ui: &mut egui::Ui, t: &Tokens) {
     ui.painter().hline(
         rect.x_range(),
         rect.center().y,
-        Stroke::new(1.0, t.border.gamma_multiply(0.65)),
+        Stroke::new(1.0, t.hairline()),
     );
 }
 
@@ -305,16 +386,16 @@ pub fn draw_compact_pill(
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
                 if let Some(ic) = icon {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(12.5), Sense::hover());
                     paint_icon(ui.painter(), ir, ic, fg);
                 }
-                ui.label(egui::RichText::new(label).size(11.0).color(fg));
+                ui.label(ui_label_strong(label, 11.5, fg));
             });
         });
 }
@@ -328,10 +409,9 @@ pub fn draw_interactive_pill(
     fg: Color32,
     tooltip: &str,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(11.2);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let icon_dim = 12.0_f32;
-    let pad_x = 9.0_f32;
+    let galley = layout_button_label(ui.painter(), label, 11.5, fg);
+    let icon_dim = 12.5_f32;
+    let pad_x = 10.0_f32;
     let icon_gap = 5.0_f32;
     let icon_w = if icon.is_some() {
         icon_dim + icon_gap
@@ -339,15 +419,16 @@ pub fn draw_interactive_pill(
         0.0
     };
     let width = pad_x * 2.0 + icon_w + galley.size().x;
-    let height = 24.0_f32;
+    let height = 26.0_f32;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let active_border = if resp.hovered() { fg } else { border };
-        p.rect_filled(rect, CornerRadius::same(12), fill);
+        let hov_t = crate::theme::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let active_border = lerp_color(border, fg, hov_t);
+        p.rect_filled(rect, CornerRadius::same(13), fill);
         p.rect_stroke(
             rect,
-            CornerRadius::same(12),
+            CornerRadius::same(13),
             Stroke::new(1.0, active_border),
             egui::StrokeKind::Inside,
         );
@@ -373,20 +454,180 @@ pub fn draw_interactive_pill(
 }
 
 pub fn measure_compact_pill_width(ui: &egui::Ui, has_icon: bool, label: &str) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(11.0),
-        Color32::WHITE,
-    );
-    let icon_w = if has_icon { 12.0 + 4.0 } else { 0.0 };
+    let galley = layout_button_label(ui.painter(), label, 11.5, Color32::WHITE);
+    let icon_w = if has_icon { 12.5 + 5.0 } else { 0.0 };
     16.0 + icon_w + galley.size().x + 2.0
 }
 
-pub struct ActionButtonStyle {
-    pub fill: Color32,
-    pub hover_fill: Color32,
-    pub border: Color32,
-    pub fg: Color32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PillButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+#[derive(Clone, Copy)]
+struct TactilePillSpec<'a> {
+    icon: Option<Icon>,
+    label: &'a str,
+    variant: PillButtonVariant,
+    min_width: f32,
+    height: f32,
+    enabled: bool,
+}
+
+fn draw_tactile_pill_button(
+    ui: &mut egui::Ui,
+    spec: TactilePillSpec<'_>,
+    t: &Tokens,
+) -> egui::Response {
+    let TactilePillSpec {
+        icon,
+        label,
+        variant,
+        min_width,
+        height,
+        enabled,
+    } = spec;
+    let is_primary = variant == PillButtonVariant::Primary;
+    let is_danger = variant == PillButtonVariant::Danger;
+    let rest_fg = match variant {
+        PillButtonVariant::Primary => t.primary_btn_fg,
+        PillButtonVariant::Secondary => t.text,
+        PillButtonVariant::Danger => t.danger_fg,
+    };
+    let disabled_fg = if is_primary {
+        t.text_muted.gamma_multiply(0.8)
+    } else {
+        t.text_muted.gamma_multiply(0.68)
+    };
+    let galley = layout_button_label(
+        ui.painter(),
+        label,
+        12.5,
+        if enabled { rest_fg } else { disabled_fg },
+    );
+    let pad_x = 13.0_f32;
+    let icon_dim = 14.0_f32;
+    let gap = 6.0_f32;
+    let icon_w = if icon.is_some() { icon_dim + gap } else { 0.0 };
+    let width = (pad_x * 2.0 + icon_w + galley.size().x).max(min_width);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && resp.hovered();
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let hover_t = crate::theme::hover_factor(ui.ctx(), resp.id.with("hov"), hovered);
+        let press_t = crate::theme::press_factor(ui.ctx(), resp.id.with("prs"), pressed);
+        let enabled_t = crate::theme::enabled_factor(ui.ctx(), resp.id.with("en"), enabled);
+
+        let (off_fill, on_fill, hov_fill, off_border, on_border, hov_border) = match variant {
+            PillButtonVariant::Primary => (
+                t.primary_btn_disabled_bg(),
+                t.primary_btn_bg,
+                t.primary_btn_hover,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+                Color32::TRANSPARENT,
+            ),
+            PillButtonVariant::Secondary => (
+                t.secondary_btn_disabled_bg(),
+                t.secondary_btn_bg(),
+                t.secondary_btn_hover_bg(),
+                t.hairline(),
+                t.control_border(),
+                lerp_color(t.border, t.text_muted, 0.35),
+            ),
+            PillButtonVariant::Danger => (
+                t.secondary_btn_disabled_bg(),
+                t.danger_bg,
+                lerp_color(t.danger_bg, t.danger_fg, 0.14),
+                t.hairline(),
+                t.danger_border,
+                t.danger_fg,
+            ),
+        };
+        let on_hover_fill = lerp_color(on_fill, hov_fill, hover_t);
+        let mut fill = lerp_color(off_fill, on_hover_fill, enabled_t);
+        if press_t > 0.001 {
+            let press_tint = if is_primary {
+                Color32::from_black_alpha(if t.is_dark { 60 } else { 44 })
+            } else if is_danger {
+                t.danger_fg.gamma_multiply(0.18)
+            } else {
+                t.text.gamma_multiply(0.10)
+            };
+            fill = lerp_color(fill, press_tint, press_t * 0.45);
+        }
+        let on_hover_border = lerp_color(on_border, hov_border, hover_t);
+        let border = lerp_color(off_border, on_hover_border, enabled_t);
+        let fg = lerp_color(disabled_fg, rest_fg, enabled_t);
+        let stroke = if is_primary {
+            if enabled_t > 0.01 {
+                Stroke::new(0.75, t.button_inner_rim(true).gamma_multiply(enabled_t))
+            } else {
+                Stroke::NONE
+            }
+        } else {
+            Stroke::new(1.0, border)
+        };
+        let elev = enabled_t * (1.0 - press_t * 0.85);
+        let shadow = (elev > 0.02).then(|| {
+            if is_primary {
+                t.primary_button_shadow(elev)
+            } else {
+                t.button_shadow(elev)
+            }
+        });
+        let paint_rect = rect.shrink(0.5 * press_t);
+        paint_squircle_surface(
+            ui.painter(),
+            paint_rect,
+            SquircleSurface {
+                fill,
+                stroke,
+                corner_radius: CONTROL_RADIUS,
+                shadow,
+            },
+        );
+        if enabled && resp.has_focus() {
+            paint_squircle_stroke(
+                ui.painter(),
+                paint_rect.expand(1.5),
+                f32::from(CONTROL_RADIUS + 1),
+                Stroke::new(2.0, t.focus_ring_color()),
+            );
+        }
+
+        let content_w = icon_w + galley.size().x;
+        let start_x = paint_rect.center().x - content_w * 0.5;
+        let text_x = match icon {
+            Some(ic) => {
+                let ir = egui::Rect::from_center_size(
+                    egui::pos2(start_x + icon_dim * 0.5, paint_rect.center().y),
+                    Vec2::splat(icon_dim),
+                );
+                paint_icon(ui.painter(), ir, ic, fg);
+                ir.right() + gap
+            }
+            None => start_x,
+        };
+        let text_pos = egui::pos2(text_x, paint_rect.center().y - galley.size().y * 0.5);
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley, fg);
+    }
+
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 pub fn primary_button(
@@ -396,21 +637,17 @@ pub fn primary_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    styled_action_button(
+    draw_tactile_pill_button(
         ui,
-        icon,
-        label,
-        ActionButtonStyle {
-            fill: if enabled { t.accent } else { t.toolbar_bg },
-            hover_fill: if enabled {
-                t.accent_hover
-            } else {
-                t.toolbar_bg
-            },
-            border: if enabled { t.accent } else { t.border },
-            fg: if enabled { t.on_accent } else { t.text_muted },
+        TactilePillSpec {
+            icon: Some(icon),
+            label,
+            variant: PillButtonVariant::Primary,
+            min_width: 82.0,
+            height: ACTION_BUTTON_HEIGHT,
+            enabled,
         },
-        enabled,
+        t,
     )
 }
 
@@ -421,22 +658,18 @@ pub fn header_primary_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let style = if t.is_dark {
-        ActionButtonStyle {
-            fill: t.accent,
-            hover_fill: t.accent_hover,
-            border: t.accent,
-            fg: t.on_accent,
-        }
-    } else {
-        ActionButtonStyle {
-            fill: t.header_active_bg,
-            hover_fill: t.accent_soft,
-            border: t.header_active_bg,
-            fg: t.header_active_fg,
-        }
-    };
-    styled_action_button(ui, icon, label, style, enabled)
+    draw_tactile_pill_button(
+        ui,
+        TactilePillSpec {
+            icon: Some(icon),
+            label,
+            variant: PillButtonVariant::Primary,
+            min_width: 82.0,
+            height: ACTION_BUTTON_HEIGHT,
+            enabled,
+        },
+        t,
+    )
 }
 
 pub fn secondary_button(
@@ -445,18 +678,18 @@ pub fn secondary_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let fg = if enabled { t.text } else { t.text_muted };
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(fg))
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CONTROL_RADIUS)
-        .min_size(Vec2::new(72.0, INPUT_HEIGHT));
-    let resp = ui.add_enabled(enabled, btn);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+    draw_tactile_pill_button(
+        ui,
+        TactilePillSpec {
+            icon: None,
+            label,
+            variant: PillButtonVariant::Secondary,
+            min_width: 74.0,
+            height: ACTION_BUTTON_HEIGHT,
+            enabled,
+        },
+        t,
+    )
 }
 
 pub fn fixed_secondary_button(
@@ -466,18 +699,18 @@ pub fn fixed_secondary_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let fg = if enabled { t.text } else { t.text_muted };
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(fg))
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CONTROL_RADIUS)
-        .min_size(Vec2::new(width, INPUT_HEIGHT));
-    let resp = ui.add_enabled(enabled, btn);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+    draw_tactile_pill_button(
+        ui,
+        TactilePillSpec {
+            icon: None,
+            label,
+            variant: PillButtonVariant::Secondary,
+            min_width: width,
+            height: ACTION_BUTTON_HEIGHT,
+            enabled,
+        },
+        t,
+    )
 }
 
 pub fn danger_button(
@@ -487,27 +720,23 @@ pub fn danger_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    styled_action_button(
+    draw_tactile_pill_button(
         ui,
-        icon,
-        label,
-        ActionButtonStyle {
-            fill: t.danger_bg,
-            hover_fill: t.danger_bg.gamma_multiply(0.92),
-            border: t.danger_border,
-            fg: if enabled { t.danger_fg } else { t.text_muted },
+        TactilePillSpec {
+            icon: Some(icon),
+            label,
+            variant: PillButtonVariant::Danger,
+            min_width: 80.0,
+            height: ACTION_BUTTON_HEIGHT,
+            enabled,
         },
-        enabled,
+        t,
     )
 }
 
 pub fn danger_labeled_button_width(ui: &egui::Ui, label: &str) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(12.2),
-        Color32::WHITE,
-    );
-    (9.0 + 15.0 + 6.0 + galley.size().x + 10.0).max(28.0)
+    let galley = layout_button_label(ui.painter(), label, 12.5, Color32::WHITE);
+    (10.0 + 15.0 + 6.0 + galley.size().x + 11.0).max(30.0)
 }
 
 pub fn danger_labeled_button(
@@ -518,16 +747,12 @@ pub fn danger_labeled_button(
     t: &Tokens,
 ) -> egui::Response {
     let icon_dim = 15.0_f32;
-    let height = 28.0_f32;
-    let pad_left = 9.0_f32;
+    let height = 30.0_f32;
+    let pad_left = 10.0_f32;
     let gap = 6.0_f32;
-    let pad_right = 10.0_f32;
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(12.2),
-        t.danger_fg,
-    );
-    let width = (pad_left + icon_dim + gap + galley.size().x + pad_right).max(28.0);
+    let pad_right = 11.0_f32;
+    let galley = layout_button_label(ui.painter(), label, 12.5, t.danger_fg);
+    let width = (pad_left + icon_dim + gap + galley.size().x + pad_right).max(30.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -538,86 +763,40 @@ pub fn danger_labeled_button(
             resp.id.with("prs"),
             resp.is_pointer_button_down_on(),
         );
-        let rest_fill = crate::theme::lerp_color(
-            t.danger_bg.gamma_multiply(0.7),
+        let rest_fill = lerp_color(
             t.danger_bg,
+            lerp_color(t.danger_bg, t.danger_fg, 0.14),
             (hov_t + press_t * 0.35).clamp(0.0, 1.0),
         );
-        let fill = crate::theme::lerp_color(rest_fill, t.danger_border.gamma_multiply(0.45), sel_t);
-        let border = crate::theme::lerp_color(t.danger_border, t.danger_fg, sel_t.max(hov_t));
-        p.rect_filled(rect, CornerRadius::same(7), fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(7),
-            Stroke::new(crate::theme::lerp_f32(1.0, 1.5, sel_t), border),
-            egui::StrokeKind::Inside,
+        let fill = lerp_color(rest_fill, t.danger_border.gamma_multiply(0.55), sel_t);
+        let border = lerp_color(t.danger_border, t.danger_fg, sel_t.max(hov_t));
+        let paint_rect = rect.shrink(0.5 * press_t);
+        let elev = 1.0 - press_t * 0.85;
+        paint_squircle_surface(
+            p,
+            paint_rect,
+            SquircleSurface {
+                fill,
+                stroke: Stroke::new(lerp_f32(1.0, 1.4, sel_t), border),
+                corner_radius: CONTROL_RADIUS,
+                shadow: (elev > 0.02).then(|| t.button_shadow(elev)),
+            },
         );
         let ir = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + pad_left + icon_dim * 0.5, rect.center().y),
+            egui::pos2(
+                paint_rect.left() + pad_left + icon_dim * 0.5,
+                paint_rect.center().y,
+            ),
             Vec2::splat(icon_dim),
         );
         paint_icon(p, ir, icon, t.danger_fg);
-        let text_pos = egui::pos2(ir.right() + gap, rect.center().y - galley.size().y * 0.5);
+        let text_pos = egui::pos2(
+            ir.right() + gap,
+            paint_rect.center().y - galley.size().y * 0.5,
+        );
         p.galley(text_pos, galley, t.danger_fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn styled_action_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    style: ActionButtonStyle,
-    enabled: bool,
-) -> egui::Response {
-    let font = egui::FontId::proportional(12.2);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, style.fg);
-    let pad_x = 12.0_f32;
-    let icon_dim = 14.0_f32;
-    let gap = 6.0_f32;
-    let width = (pad_x * 2.0 + icon_dim + gap + galley.size().x).max(76.0);
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, INPUT_HEIGHT), sense);
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let hov_t =
-            crate::theme::hover_factor(ui.ctx(), resp.id.with("hov"), enabled && resp.hovered());
-        let press_t = crate::theme::press_factor(
-            ui.ctx(),
-            resp.id.with("prs"),
-            enabled && resp.is_pointer_button_down_on(),
-        );
-        let bg = crate::theme::lerp_color(
-            style.fill,
-            style.hover_fill,
-            (hov_t + press_t * 0.35).clamp(0.0, 1.0),
-        );
-        p.rect_filled(rect, CornerRadius::same(7), bg);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0, style.border),
-            egui::StrokeKind::Inside,
-        );
-        let ir = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + pad_x + icon_dim * 0.5, rect.center().y),
-            Vec2::splat(icon_dim),
-        );
-        paint_icon(p, ir, icon, style.fg);
-        let text_pos = egui::pos2(ir.right() + gap, rect.center().y - galley.size().y * 0.5);
-        p.galley(text_pos, galley, style.fg);
-    }
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
 }
 
 pub struct ManualConfirmInputSpec<'a> {
@@ -720,29 +899,10 @@ pub fn draw_manual_confirm_input(
     t: &Tokens,
 ) -> ManualConfirmInputResult {
     let input_width = spec.width.max(0.0).min(ui.available_width().max(0.0));
-    let (box_rect, box_resp) =
+    let (box_rect, _) =
         ui.allocate_exact_size(Vec2::new(input_width, INPUT_HEIGHT), Sense::hover());
     let edit_id = ui.make_persistent_id(spec.id_salt);
-    let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
-    let stroke = if has_focus {
-        Stroke::new(1.5, t.accent)
-    } else if box_resp.hovered() {
-        Stroke::new(1.0, t.text_muted.gamma_multiply(0.55))
-    } else {
-        Stroke::new(1.2, spec.border_color)
-    };
-    let p = ui.painter();
-    p.rect_filled(
-        box_rect,
-        CornerRadius::same(CONTROL_RADIUS as u8),
-        t.field_bg,
-    );
-    p.rect_stroke(
-        box_rect,
-        CornerRadius::same(CONTROL_RADIUS as u8),
-        stroke,
-        egui::StrokeKind::Inside,
-    );
+    paint_input_shell(ui, box_rect, edit_id, Some(spec.border_color), t);
 
     let paste_blocked = suppress_clipboard_events(ui, edit_id, box_rect);
     let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
@@ -762,16 +922,12 @@ pub fn draw_manual_confirm_input(
         egui::TextEdit::singleline(value)
             .id(edit_id)
             .desired_width(text_w)
-            .font(egui::FontId::proportional(12.2))
-            .margin(egui::Margin::ZERO)
+            .font(crate::theme::ui_regular_font(12.5))
+            .margin(Margin::ZERO)
             .align(egui::Align2::LEFT_CENTER)
             .frame(egui::Frame::NONE)
             .text_color(t.text)
-            .hint_text(
-                egui::RichText::new(spec.hint)
-                    .color(t.text_muted)
-                    .size(12.0),
-            ),
+            .hint_text(ui_label(spec.hint, 12.5, t.text_muted)),
     );
     let enter_pressed = resp.lost_focus() && child.input(|i| i.key_pressed(egui::Key::Enter));
     if spec.matched {

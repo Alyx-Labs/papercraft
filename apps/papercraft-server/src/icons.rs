@@ -412,19 +412,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
 /// Measures the rendered width of an [`icon_button`] with `label`.
 pub fn icon_button_width(ui: &egui::Ui, label: Option<&str>) -> f32 {
     let icon_dim = 15.0_f32;
-    let pad_left = 9.0_f32;
+    let pad_left = 10.0_f32;
     let gap = 6.0_f32;
-    let pad_right = 10.0_f32;
+    let pad_right = 11.0_f32;
     match label.filter(|txt| !txt.is_empty()) {
         Some(txt) => {
-            let galley = ui.painter().layout_no_wrap(
-                txt.to_string(),
-                FontId::proportional(12.2),
-                Color32::WHITE,
-            );
-            (pad_left + icon_dim + gap + galley.size().x + pad_right).max(28.0)
+            let galley = crate::theme::layout_button_label(ui.painter(), txt, 12.5, Color32::WHITE);
+            (pad_left + icon_dim + gap + galley.size().x + pad_right).max(30.0)
         }
-        None => 28.0,
+        None => 30.0,
     }
 }
 
@@ -440,7 +436,7 @@ pub fn icon_button(
     draw_icon_button(ui, icon, label, selected, enabled, false, t)
 }
 
-/// Top-header variant of [`icon_button`] using header contrast tokens.
+/// Flat borderless top-header variant of [`icon_button`] matching PaperCraft's toolbar controls.
 pub fn header_icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -461,30 +457,34 @@ fn draw_icon_button(
     on_header: bool,
     t: &Tokens,
 ) -> Response {
-    let icon_dim = 15.0_f32;
-    let height = 28.0_f32;
-    let pad_left = 9.0_f32;
+    let icon_dim = if on_header && label.is_none() {
+        17.0_f32
+    } else {
+        15.0_f32
+    };
+    let height = if on_header { 34.0_f32 } else { 30.0_f32 };
+    let pad_left = 10.0_f32;
     let gap = 6.0_f32;
-    let pad_right = 10.0_f32;
+    let pad_right = 11.0_f32;
     let (rest_fg, muted_fg) = if on_header {
         (t.header_fg, t.header_fg_muted)
     } else {
         (t.text, t.text_muted)
     };
-    let base_color = if enabled {
-        rest_fg
-    } else {
-        muted_fg.gamma_multiply(0.55)
-    };
+    let disabled_fg = muted_fg.gamma_multiply(0.65);
 
     let label = label.filter(|txt| !txt.is_empty());
     let galley = label.map(|txt| {
-        ui.painter()
-            .layout_no_wrap(txt.to_string(), FontId::proportional(12.2), base_color)
+        crate::theme::layout_button_label(
+            ui.painter(),
+            txt,
+            12.5,
+            if enabled { rest_fg } else { disabled_fg },
+        )
     });
     let width = match &galley {
-        Some(g) => (pad_left + icon_dim + gap + g.size().x + pad_right).max(28.0),
-        None => 28.0,
+        Some(g) => (pad_left + icon_dim + gap + g.size().x + pad_right).max(height),
+        None => height,
     };
 
     let sense = if enabled {
@@ -496,68 +496,113 @@ fn draw_icon_button(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
         let hover_t = hover_factor(ui.ctx(), response.id.with("hov"), hovered && !selected);
         let select_t = if enabled {
             hover_factor(ui.ctx(), response.id.with("sel"), selected)
         } else {
             0.0
         };
-        let (rest_fill_base, hov_fill, act_fill, rest_s, hov_s, act_s, act_fg) = if on_header {
-            (
-                if t.is_dark {
-                    t.field_bg
-                } else {
-                    Color32::TRANSPARENT
-                },
+        let press_t = crate::theme::press_factor(ui.ctx(), response.id.with("prs"), pressed);
+        let enabled_t = crate::theme::enabled_factor(ui.ctx(), response.id.with("en"), enabled);
+
+        let paint_rect = rect.shrink(0.5 * press_t);
+        if on_header {
+            let rest_fill = lerp_color(
+                Color32::TRANSPARENT,
                 t.header_control_hover,
-                t.header_active_bg,
-                t.header_border,
-                t.header_fg_muted.gamma_multiply(0.65),
-                if t.is_dark {
-                    t.accent
-                } else {
-                    t.header_active_bg
-                },
-                t.header_active_fg,
-            )
-        } else {
-            (
-                t.field_bg,
-                t.border.gamma_multiply(0.45),
-                t.accent_soft,
-                t.border,
-                t.text_muted.gamma_multiply(0.5),
-                t.accent,
-                t.accent,
-            )
-        };
-        let rest_fill = lerp_color(rest_fill_base, hov_fill, hover_t);
-        let fill = lerp_color(rest_fill, act_fill, select_t);
-        let rest_stroke = lerp_color(rest_s, hov_s, hover_t);
-        let stroke_color = lerp_color(rest_stroke, act_s, select_t);
-        let stroke = Stroke::new(lerp_f32(1.0, 1.5, select_t), stroke_color);
-        let foreground = if enabled {
-            lerp_color(rest_fg, act_fg, select_t)
-        } else {
-            base_color
-        };
-
-        painter.rect_filled(rect, CornerRadius::same(7), fill);
-        painter.rect_stroke(rect, CornerRadius::same(7), stroke, StrokeKind::Inside);
-
-        let icon_rect = match &galley {
-            Some(g) => {
-                let ir = Rect::from_center_size(
-                    pos2(rect.left() + pad_left + icon_dim * 0.5, rect.center().y),
-                    Vec2::splat(icon_dim),
-                );
-                let text_pos = pos2(ir.right() + gap, rect.center().y - g.size().y * 0.5);
-                painter.galley_with_override_text_color(text_pos, g.clone(), foreground);
-                ir
+                (hover_t + press_t * 0.35).clamp(0.0, 1.0),
+            );
+            let fill = lerp_color(rest_fill, t.header_active_bg, select_t);
+            if fill.a() > 0 {
+                crate::squircle::paint_squircle_filled(painter, paint_rect, 9.0, fill);
             }
-            None => Rect::from_center_size(rect.center(), Vec2::splat(icon_dim)),
-        };
-        paint_icon(painter, icon_rect, icon, foreground);
+            let icon_fg = lerp_color(
+                disabled_fg,
+                lerp_color(t.header_fg, t.header_active_fg, select_t),
+                enabled_t,
+            );
+            let icon_rect = match &galley {
+                Some(g) => {
+                    let ir = Rect::from_center_size(
+                        pos2(
+                            paint_rect.left() + pad_left + icon_dim * 0.5,
+                            paint_rect.center().y,
+                        ),
+                        Vec2::splat(icon_dim),
+                    );
+                    let text_pos = pos2(ir.right() + gap, paint_rect.center().y - g.size().y * 0.5);
+                    painter.galley_with_override_text_color(text_pos, g.clone(), icon_fg);
+                    ir
+                }
+                None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
+            };
+            paint_icon(painter, icon_rect, icon, icon_fg);
+        } else {
+            let hover_fill = lerp_color(t.secondary_btn_bg(), t.secondary_btn_hover_bg(), hover_t);
+            let active_fill = lerp_color(hover_fill, t.accent_soft, select_t);
+            let mut fill = lerp_color(t.secondary_btn_disabled_bg(), active_fill, enabled_t);
+            if press_t > 0.001 {
+                fill = lerp_color(fill, t.text.gamma_multiply(0.10), press_t * 0.40);
+            }
+            let hov_border = lerp_color(t.control_border(), t.text_muted, 0.32);
+            let on_border = lerp_color(
+                lerp_color(t.control_border(), hov_border, hover_t),
+                t.accent,
+                select_t,
+            );
+            let border = lerp_color(t.hairline(), on_border, enabled_t);
+            let stroke = Stroke::new(lerp_f32(1.0, 1.35, select_t), border);
+            let elev = enabled_t * (1.0 - press_t * 0.85);
+            crate::squircle::paint_squircle_surface(
+                painter,
+                paint_rect,
+                crate::squircle::SquircleSurface {
+                    fill,
+                    stroke,
+                    corner_radius: 9,
+                    shadow: (elev > 0.02).then(|| t.button_shadow(elev)),
+                },
+            );
+            if enabled && response.has_focus() {
+                crate::squircle::paint_squircle_stroke(
+                    painter,
+                    paint_rect.expand(1.5),
+                    10.0,
+                    Stroke::new(2.0, t.focus_ring_color()),
+                );
+            }
+            let label_fg = lerp_color(
+                disabled_fg,
+                lerp_color(t.text, t.accent, select_t),
+                enabled_t,
+            );
+            let icon_fg = lerp_color(
+                disabled_fg,
+                lerp_color(
+                    lerp_color(t.icon_fg_muted, t.icon_fg, hover_t.max(0.45)),
+                    t.accent_icon_fg(),
+                    select_t,
+                ),
+                enabled_t,
+            );
+            let icon_rect = match &galley {
+                Some(g) => {
+                    let ir = Rect::from_center_size(
+                        pos2(
+                            paint_rect.left() + pad_left + icon_dim * 0.5,
+                            paint_rect.center().y,
+                        ),
+                        Vec2::splat(icon_dim),
+                    );
+                    let text_pos = pos2(ir.right() + gap, paint_rect.center().y - g.size().y * 0.5);
+                    painter.galley_with_override_text_color(text_pos, g.clone(), label_fg);
+                    ir
+                }
+                None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
+            };
+            paint_icon(painter, icon_rect, icon, icon_fg);
+        }
     }
 
     if enabled {
@@ -585,7 +630,8 @@ impl<'a> SwitchOption<'a> {
     }
 }
 
-/// Renders a full-width animated segmented selector matching PaperCraft's switches.
+/// Renders a borderless, recessed segmented control with an elevated gliding squircle pill
+/// matching PaperCraft's current Settings and Account tab switches.
 pub fn segmented_switch(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
@@ -597,8 +643,8 @@ pub fn segmented_switch(
         return None;
     }
 
-    let track_h = 30.0_f32;
-    let track_pad = 2.0_f32;
+    let track_h = 34.0_f32;
+    let track_pad = 3.0_f32;
     let seg_gap = 2.0_f32;
     let seg_h = track_h - track_pad * 2.0;
     let n = options.len();
@@ -609,17 +655,12 @@ pub fn segmented_switch(
     let natural_widths: Vec<f32> = options
         .iter()
         .map(|opt| {
-            let text_w = ui
-                .painter()
-                .layout_no_wrap(
-                    opt.label.to_string(),
-                    FontId::proportional(11.8),
-                    Color32::WHITE,
-                )
-                .size()
-                .x;
-            let icon_w = if opt.icon.is_some() { 14.0 + 5.0 } else { 0.0 };
-            (icon_w + text_w + 16.0).max(24.0)
+            let text_w =
+                crate::theme::layout_button_label(ui.painter(), opt.label, 12.2, Color32::WHITE)
+                    .size()
+                    .x;
+            let icon_w = if opt.icon.is_some() { 14.0 + 6.0 } else { 0.0 };
+            (icon_w + text_w + 18.0).max(24.0)
         })
         .collect();
     let sum_natural: f32 = natural_widths.iter().sum();
@@ -655,6 +696,7 @@ pub fn segmented_switch(
 
     let mut clicked = None;
     let mut hovered = Vec::with_capacity(n);
+    let mut pressed = Vec::with_capacity(n);
     for (idx, opt) in options.iter().enumerate() {
         let mut resp = ui
             .interact(seg_rects[idx], track_id.with(("seg", idx)), Sense::click())
@@ -666,16 +708,15 @@ pub fn segmented_switch(
             clicked = Some(idx);
         }
         hovered.push(resp.hovered());
+        pressed.push(resp.is_pointer_button_down_on());
     }
 
     if ui.is_rect_visible(track_rect) {
-        let p = ui.painter();
-        p.rect(
+        crate::squircle::paint_squircle_filled(
+            ui.painter(),
             track_rect,
-            CornerRadius::same(8),
-            t.toolbar_bg,
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
+            10.0,
+            t.segmented_track_bg(),
         );
 
         paint_switch_pill_and_labels(
@@ -685,8 +726,9 @@ pub fn segmented_switch(
                 track_rect,
                 seg_rects: &seg_rects,
                 options,
-                active,
+                active: clicked.unwrap_or(active),
                 hovered: &hovered,
+                pressed: &pressed,
                 t,
             },
         );
@@ -702,6 +744,7 @@ struct SwitchPaintArgs<'a> {
     options: &'a [SwitchOption<'a>],
     active: usize,
     hovered: &'a [bool],
+    pressed: &'a [bool],
     t: &'a Tokens,
 }
 
@@ -714,12 +757,19 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
             args.track_id.with(("hov", idx)),
             args.hovered[idx] && idx != args.active,
         );
-        if hover_t > 0.02 {
-            p.rect_filled(
-                args.seg_rects[idx],
-                CornerRadius::same(6),
-                t.border.gamma_multiply(0.35 * hover_t),
-            );
+        let press_t = crate::theme::press_factor(
+            ui.ctx(),
+            args.track_id.with(("prs", idx)),
+            args.pressed[idx] && idx != args.active,
+        );
+        let intensity = (hover_t + press_t * 0.45).clamp(0.0, 1.0);
+        if intensity > 0.02 {
+            let hov_fill = if t.is_dark {
+                Color32::from_white_alpha((14.0 * intensity).round() as u8)
+            } else {
+                Color32::from_black_alpha((12.0 * intensity).round() as u8)
+            };
+            crate::squircle::paint_squircle_filled(p, args.seg_rects[idx], 8.0, hov_fill);
         }
     }
 
@@ -746,12 +796,20 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
             pos2(anim_x0, target_r.top()),
             pos2(anim_x1, target_r.bottom()),
         );
-        p.rect(
+        let rim = if t.is_dark {
+            Color32::from_white_alpha(18)
+        } else {
+            t.surface_rim().gamma_multiply(0.55)
+        };
+        crate::squircle::paint_squircle_surface(
+            p,
             pill_rect,
-            CornerRadius::same(6),
-            t.accent_soft,
-            Stroke::new(1.2, t.accent),
-            StrokeKind::Inside,
+            crate::squircle::SquircleSurface {
+                fill: t.segmented_pill_bg(),
+                stroke: Stroke::new(0.75, rim),
+                corner_radius: 8,
+                shadow: Some(t.segmented_pill_shadow(1.0)),
+            },
         );
     }
 
@@ -764,23 +822,32 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
             args.track_id.with(("hov", idx)),
             args.hovered[idx] && !is_active,
         );
-        let rest_fg = lerp_color(t.text_muted, t.text, 0.35);
+        let rest_fg = lerp_color(t.text_muted, t.text, 0.58);
         let hovered_fg = lerp_color(rest_fg, t.text, hover_t);
-        let fg = lerp_color(hovered_fg, t.accent, select_t);
-        let galley = p.layout_no_wrap(opt.label.to_string(), FontId::proportional(11.8), fg);
+        let fg = lerp_color(hovered_fg, t.text, select_t);
+        let icon_fg = lerp_color(
+            lerp_color(t.icon_fg_muted, t.icon_fg, hover_t),
+            t.accent_icon_fg(),
+            select_t,
+        );
+        let galley = if select_t >= 0.5 {
+            crate::theme::layout_button_label(p, opt.label, 12.2, fg)
+        } else {
+            p.layout_no_wrap(opt.label.to_string(), FontId::proportional(12.2), fg)
+        };
         let seg_rect = args.seg_rects[idx];
         let seg_painter = p.with_clip_rect(seg_rect);
         match opt.icon {
             Some(icon) => {
                 let icon_dim = 14.0_f32;
-                let gap = 5.0_f32;
+                let gap = 6.0_f32;
                 let total_w = icon_dim + gap + galley.size().x;
                 let start_x = seg_rect.center().x - total_w * 0.5;
                 let icon_rect = Rect::from_center_size(
                     pos2(start_x + icon_dim * 0.5, seg_rect.center().y),
                     Vec2::splat(icon_dim),
                 );
-                paint_icon(&seg_painter, icon_rect, icon, fg);
+                paint_icon(&seg_painter, icon_rect, icon, icon_fg);
                 let text_pos = pos2(
                     start_x + icon_dim + gap,
                     seg_rect.center().y - galley.size().y * 0.5,

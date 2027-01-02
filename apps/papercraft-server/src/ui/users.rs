@@ -7,14 +7,15 @@ use crate::controller::{
     account_delete_confirmation_phrase,
 };
 use crate::icons::{Icon, icon_button, icon_button_width, paint_icon};
-use crate::theme::Tokens;
+use crate::squircle::{SquircleFrame, SquircleSurface, paint_squircle_surface};
+use crate::theme::{Tokens, ui_caption, ui_heading, ui_label, ui_label_strong};
 use crate::ui::USER_TABLE_BREAKPOINT;
 use crate::ui::widgets::{
-    CARD_RADIUS, CONTROL_RADIUS, INPUT_HEIGHT, ManualConfirmInputSpec, PageHeaderBadge,
-    danger_button, danger_labeled_button, danger_labeled_button_width, draw_banner,
-    draw_compact_pill, draw_hairline, draw_interactive_pill, draw_manual_confirm_input,
-    draw_page_header, draw_soft_strip, format_trash_remaining, format_utc_date, primary_button,
-    secondary_button, short_user_id, user_monogram,
+    CARD_RADIUS, INPUT_HEIGHT, ManualConfirmInputSpec, PageHeaderBadge, danger_button,
+    danger_labeled_button, danger_labeled_button_width, draw_banner, draw_compact_pill,
+    draw_hairline, draw_interactive_pill, draw_manual_confirm_input, draw_page_header,
+    draw_soft_strip, format_trash_remaining, format_utc_date, paint_input_shell, primary_button,
+    recessed_well_frame, secondary_button, short_user_id, user_monogram,
 };
 use papercraft_server_cli::db::{
     ACCOUNT_TRASH_RETENTION_DAYS, PasswordResetOutcome, TrashedUserSummary, UserSummary,
@@ -141,8 +142,8 @@ pub fn render_users_page(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
         "Registered Users",
         Some(PageHeaderBadge {
             label: &count_text,
-            fill: t.toolbar_bg,
-            border: t.border,
+            fill: t.field_bg,
+            border: t.surface_rim(),
             fg: t.text_muted,
         }),
         &subtitle,
@@ -265,7 +266,7 @@ pub fn render_trash_page(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
     let (badge_fill, badge_border, badge_fg) = if trashed_total > 0 {
         (t.danger_bg, t.danger_border, t.danger_fg)
     } else {
-        (t.toolbar_bg, t.border, t.text_muted)
+        (t.field_bg, t.surface_rim(), t.text_muted)
     };
 
     draw_page_header(
@@ -431,9 +432,9 @@ fn format_trash_summary(shown: usize, total_trashed: usize, total_notebooks: usi
 }
 
 fn draw_table_container(ui: &mut egui::Ui, t: &Tokens, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
+    SquircleFrame::new()
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.surface_rim()))
         .corner_radius(CARD_RADIUS)
         .inner_margin(Margin::ZERO)
         .show(ui, |ui| {
@@ -447,7 +448,7 @@ fn render_retention_rule_strip(has_items: bool, ui: &mut egui::Ui, t: &Tokens) {
     let (fill, border, icon_fg) = if has_items {
         (t.warning_bg, t.warning_border, t.warning_fg)
     } else {
-        (t.toolbar_bg, t.border, t.text_muted)
+        (t.field_bg, t.surface_rim(), t.icon_fg_muted)
     };
     draw_soft_strip(
         ui,
@@ -460,13 +461,13 @@ fn render_retention_rule_strip(has_items: bool, ui: &mut egui::Ui, t: &Tokens) {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), ir, Icon::Info, icon_fg);
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
+                    egui::Label::new(ui_label(
+                        format!(
                             "{ACCOUNT_TRASH_RETENTION_DAYS}-day retention: Deleted accounts and their synced notebooks remain in server Trash for {ACCOUNT_TRASH_RETENTION_DAYS} days before automatic permanent deletion. Restore an account anytime before its expiration date."
-                        ))
-                        .size(11.5)
-                        .color(t.text),
-                    )
+                        ),
+                        12.0,
+                        t.text,
+                    ))
                     .wrap(),
                 );
             });
@@ -484,7 +485,7 @@ fn render_search_and_summary_bar(
     let avail_w = ui.available_width();
     let show_summary_inline = avail_w >= 640.0;
     let has_query = !ctrl.user_search.is_empty();
-    let clear_w = if has_query { 34.0 } else { 0.0 };
+    let clear_w = if has_query { 36.0 } else { 0.0 };
     let search_cap = if show_summary_inline {
         (avail_w - 220.0).clamp(180.0, 420.0)
     } else {
@@ -494,30 +495,32 @@ fn render_search_and_summary_bar(
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        egui::Frame::new()
-            .fill(t.field_bg)
-            .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(CONTROL_RADIUS)
-            .inner_margin(Margin::symmetric(9, 0))
-            .show(ui, |ui| {
-                ui.set_width((box_w - 18.0).max(60.0));
-                ui.set_height(INPUT_HEIGHT);
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (sr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    paint_icon(ui.painter(), sr, Icon::Search, t.text_muted);
-                    let edit_w = (ui.available_width() - 4.0).max(40.0);
-                    ui.add_sized(
-                        [edit_w, INPUT_HEIGHT - 2.0],
-                        egui::TextEdit::singleline(&mut ctrl.user_search)
-                            .id_salt("bnc_srv_user_search")
-                            .hint_text(egui::RichText::new(hint).color(t.text_muted).size(12.0))
-                            .frame(egui::Frame::NONE)
-                            .font(egui::FontId::proportional(12.0))
-                            .text_color(t.text),
-                    );
-                });
-            });
+        let (box_rect, _) = ui.allocate_exact_size(Vec2::new(box_w, INPUT_HEIGHT), Sense::hover());
+        let edit_id = ui.make_persistent_id("bnc_srv_user_search");
+        paint_input_shell(ui, box_rect, edit_id, None, t);
+
+        let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = 7.0;
+        let (sr, _) = child.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+        paint_icon(child.painter(), sr, Icon::Search, t.icon_fg_muted);
+        let edit_w = (child.available_width() - 2.0).max(40.0);
+        child.add_sized(
+            [edit_w, inner_rect.height()],
+            egui::TextEdit::singleline(&mut ctrl.user_search)
+                .id(edit_id)
+                .desired_width(edit_w)
+                .hint_text(ui_label(hint, 12.5, t.text_muted))
+                .margin(Margin::ZERO)
+                .align(egui::Align2::LEFT_CENTER)
+                .frame(egui::Frame::NONE)
+                .font(crate::theme::ui_regular_font(12.5))
+                .text_color(t.text),
+        );
 
         if has_query
             && icon_button(ui, Icon::Close, None, false, true, t)
@@ -529,11 +532,7 @@ fn render_search_and_summary_bar(
 
         if show_summary_inline {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(summary_text)
-                        .size(11.5)
-                        .color(t.text_muted),
-                );
+                ui.label(ui_caption(summary_text, t.text_muted));
             });
         }
     });
@@ -545,28 +544,24 @@ fn render_password_reset_card(
     ui: &mut egui::Ui,
     t: &Tokens,
 ) {
-    egui::Frame::new()
+    SquircleFrame::new()
         .fill(t.accent_soft)
-        .stroke(Stroke::new(1.2, t.accent))
+        .stroke(Stroke::new(1.0, t.accent))
         .corner_radius(CARD_RADIUS)
-        .inner_margin(Margin::symmetric(16, 12))
+        .inner_margin(Margin::symmetric(16, 13))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.0;
 
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 7.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(ui.painter(), ir, Icon::Reset, t.accent);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Temporary recovery code for {}",
-                        outcome.account_label()
-                    ))
-                    .size(13.0)
-                    .strong()
-                    .color(t.text),
-                );
+                paint_icon(ui.painter(), ir, Icon::Reset, t.accent_icon_fg());
+                ui.label(ui_label_strong(
+                    format!("Temporary recovery code for {}", outcome.account_label()),
+                    13.5,
+                    t.text,
+                ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_button(ui, Icon::Close, None, false, true, t)
                         .on_hover_text("Dismiss recovery code card")
@@ -583,7 +578,9 @@ fn render_password_reset_card(
                 "Share this one-time code with the user. On their next sign-in, PaperCraft will prompt them to enter this recovery code and choose a new password."
             };
             ui.add(
-                egui::Label::new(egui::RichText::new(guidance).size(11.5).color(
+                egui::Label::new(ui_label(
+                    guidance,
+                    12.0,
                     if outcome.encryption_mode.is_end_to_end() {
                         t.warning_fg
                     } else {
@@ -594,30 +591,34 @@ fn render_password_reset_card(
             );
 
             let copied = ctrl.was_recently_copied(&outcome.temporary_password);
-            draw_soft_strip(ui, t.field_bg, Stroke::NONE, Margin::symmetric(12, 8), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(&outcome.temporary_password)
-                            .size(15.0)
-                            .monospace()
-                            .strong()
-                            .color(t.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (copy_icon, copy_lbl) = if copied {
-                            (Icon::Check, "Copied")
-                        } else {
-                            (Icon::Copy, "Copy Code")
-                        };
-                        if icon_button(ui, copy_icon, Some(copy_lbl), copied, true, t)
-                            .on_hover_text("Copy temporary recovery code to clipboard")
-                            .clicked()
-                        {
-                            ctrl.copy_url(&outcome.temporary_password);
-                        }
+            recessed_well_frame(t)
+                .fill(t.field_bg)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&outcome.temporary_password)
+                                .size(15.0)
+                                .monospace()
+                                .strong()
+                                .color(t.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (copy_icon, copy_lbl) = if copied {
+                                (Icon::Check, "Copied")
+                            } else {
+                                (Icon::Copy, "Copy Code")
+                            };
+                            if icon_button(ui, copy_icon, Some(copy_lbl), copied, true, t)
+                                .on_hover_text("Copy temporary recovery code to clipboard")
+                                .clicked()
+                            {
+                                ctrl.copy_url(&outcome.temporary_password);
+                            }
+                        });
                     });
                 });
-            });
         });
 }
 
@@ -711,10 +712,10 @@ fn render_active_users_rows(
 
 fn render_active_table_header(cols: &ActiveTableColumns, ui: &mut egui::Ui, t: &Tokens) {
     egui::Frame::new()
-        .fill(t.toolbar_bg)
+        .fill(t.panel_bg)
         .corner_radius(CornerRadius {
-            nw: 9,
-            ne: 9,
+            nw: CARD_RADIUS.saturating_sub(1),
+            ne: CARD_RADIUS.saturating_sub(1),
             sw: 0,
             se: 0,
         })
@@ -815,8 +816,8 @@ fn render_active_table_row(
                             ui,
                             Some(Icon::Notebook),
                             &nb_text,
-                            t.toolbar_bg,
-                            t.border,
+                            t.panel_bg,
+                            t.hairline(),
                             t.text,
                         );
                     },
@@ -880,8 +881,8 @@ fn render_active_compact_row(
                         ui,
                         Some(Icon::Notebook),
                         &nb_text,
-                        t.toolbar_bg,
-                        t.border,
+                        t.panel_bg,
+                        t.hairline(),
                         t.text,
                     );
                 });
@@ -1061,8 +1062,8 @@ fn render_delete_confirmation_drawer(
                 );
                 egui::Frame::new()
                     .fill(t.field_bg)
-                    .stroke(Stroke::new(1.0, t.border))
-                    .corner_radius(CornerRadius::same(5))
+                    .stroke(Stroke::new(1.0, t.control_border()))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(8, 3))
                     .show(ui, |ui| {
                         ui.add(
@@ -1203,10 +1204,10 @@ fn render_trashed_users_rows(
 
 fn render_trash_table_header(cols: &TrashTableColumns, ui: &mut egui::Ui, t: &Tokens) {
     egui::Frame::new()
-        .fill(t.toolbar_bg)
+        .fill(t.panel_bg)
         .corner_radius(CornerRadius {
-            nw: 9,
-            ne: 9,
+            nw: CARD_RADIUS.saturating_sub(1),
+            ne: CARD_RADIUS.saturating_sub(1),
             sw: 0,
             se: 0,
         })
@@ -1319,8 +1320,8 @@ fn render_trashed_table_row(
                             ui,
                             Some(Icon::Notebook),
                             &nb_text,
-                            t.toolbar_bg,
-                            t.border,
+                            t.panel_bg,
+                            t.hairline(),
                             t.text,
                         );
                     },
@@ -1394,8 +1395,8 @@ fn render_trashed_compact_row(
                     ui,
                     Some(Icon::Notebook),
                     &nb_text,
-                    t.toolbar_bg,
-                    t.border,
+                    t.panel_bg,
+                    t.hairline(),
                     t.text,
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1420,7 +1421,7 @@ fn draw_col_header(ui: &mut egui::Ui, width: f32, label: &str, right_align: bool
     };
     ui.allocate_ui_with_layout(Vec2::new(width, 16.0), layout, |ui| {
         ui.set_width(width);
-        ui.label(egui::RichText::new(label).size(11.5).color(t.text_muted));
+        ui.label(ui_label_strong(label, 11.0, t.text_muted));
     });
 }
 
@@ -1445,7 +1446,7 @@ fn draw_user_avatar(
         avatar_rect.center(),
         egui::Align2::CENTER_CENTER,
         initial,
-        egui::FontId::proportional(13.0),
+        crate::theme::ui_medium_font(13.0),
         fg,
     );
 }
@@ -1544,11 +1545,8 @@ fn draw_name_and_handle_row(
         };
         ui.scope(|ui| {
             ui.set_max_width(name_budget);
-            ui.add(
-                egui::Label::new(egui::RichText::new(&primary_name).size(13.5).color(t.text))
-                    .truncate(),
-            )
-            .on_hover_text(&primary_name);
+            ui.add(egui::Label::new(ui_label_strong(&primary_name, 13.5, t.text)).truncate())
+                .on_hover_text(&primary_name);
         });
         if show_handle {
             let handle_budget = (width - reset_pill_w - name_budget - 6.0).max(32.0);
@@ -1609,34 +1607,31 @@ fn render_users_empty_state(registration_open: bool, ui: &mut egui::Ui, t: &Toke
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                ui.painter().rect(
+                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                paint_squircle_surface(
+                    ui.painter(),
                     badge_rect,
-                    CornerRadius::same(10),
-                    t.accent_soft,
-                    Stroke::new(1.0, t.accent.gamma_multiply(0.35)),
-                    egui::StrokeKind::Inside,
+                    SquircleSurface {
+                        fill: t.accent_soft,
+                        stroke: Stroke::new(1.0, t.accent.gamma_multiply(0.35)),
+                        corner_radius: 11,
+                        shadow: None,
+                    },
                 );
-                paint_icon(ui.painter(), badge_rect.shrink(10.0), Icon::Account, t.accent);
+                paint_icon(
+                    ui.painter(),
+                    badge_rect.shrink(11.0),
+                    Icon::Account,
+                    t.accent_icon_fg(),
+                );
 
-                ui.label(
-                    egui::RichText::new("No registered users yet")
-                        .size(14.5)
-                        .color(t.text),
-                );
+                ui.label(ui_heading("No registered users yet", 15.0, t.text));
                 let hint = if registration_open {
                     "When someone creates an account in PaperCraft Desktop or Web, it will appear here."
                 } else {
                     "New account sign-ups are closed, and no accounts exist in this database yet."
                 };
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(hint)
-                            .size(12.0)
-                            .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
+                ui.add(egui::Label::new(ui_caption(hint, t.text_muted)).wrap());
             });
         });
 }
@@ -1648,34 +1643,32 @@ fn render_trash_empty_state(ui: &mut egui::Ui, t: &Tokens) {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                ui.painter().rect(
+                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                paint_squircle_surface(
+                    ui.painter(),
                     badge_rect,
-                    CornerRadius::same(10),
-                    t.toolbar_bg,
-                    Stroke::new(1.0, t.border),
-                    egui::StrokeKind::Inside,
+                    SquircleSurface {
+                        fill: t.panel_bg,
+                        stroke: Stroke::new(1.0, t.surface_rim()),
+                        corner_radius: 11,
+                        shadow: None,
+                    },
                 );
                 paint_icon(
                     ui.painter(),
-                    badge_rect.shrink(10.0),
+                    badge_rect.shrink(11.0),
                     Icon::Trash,
-                    t.text_muted,
+                    t.icon_fg_muted,
                 );
 
-                ui.label(
-                    egui::RichText::new("Server Trash is empty")
-                        .size(14.5)
-                        .color(t.text),
-                );
+                ui.label(ui_heading("Server Trash is empty", 15.0, t.text));
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
+                    egui::Label::new(ui_caption(
+                        format!(
                             "Deleted accounts stay in server Trash for {ACCOUNT_TRASH_RETENTION_DAYS} days so you can restore them before automatic permanent deletion."
-                        ))
-                        .size(12.0)
-                        .color(t.text_muted),
-                    )
+                        ),
+                        t.text_muted,
+                    ))
                     .wrap(),
                 );
             });

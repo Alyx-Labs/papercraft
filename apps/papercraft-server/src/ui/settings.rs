@@ -14,7 +14,7 @@ use crate::settings::{
     MAX_ACCESS_TTL_HOURS, MAX_MAX_NOTEBOOK_MB, MAX_REFRESH_TTL_DAYS, MIN_ACCESS_TTL_HOURS,
     MIN_MAX_NOTEBOOK_MB, MIN_REFRESH_TTL_DAYS,
 };
-use crate::theme::Tokens;
+use crate::theme::{Tokens, ui_caption, ui_label_strong};
 use crate::ui::widgets::{
     PageHeaderBadge, draw_compact_pill, draw_hairline, draw_page_header, draw_section_header,
     draw_section_panel, draw_singleline_input, draw_soft_strip, fixed_secondary_button,
@@ -102,11 +102,11 @@ fn render_storage_panel(
         );
         ui.add_space(12.0);
 
-        ui.label(
-            egui::RichText::new("Where to save your notebooks")
-                .size(13.0)
-                .color(t.text),
-        );
+        ui.label(ui_label_strong(
+            "Where to save your notebooks",
+            13.0,
+            t.text,
+        ));
         ui.add_space(6.0);
 
         let picking = ctrl.is_picking_folder();
@@ -206,16 +206,13 @@ fn render_numeric_setting_row<Num: egui::emath::Numeric>(
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(egui::RichText::new(title).size(13.0).color(t.text));
-                ui.add(
-                    egui::Label::new(egui::RichText::new(subtitle).size(12.0).color(t.text_muted))
-                        .wrap(),
-                );
+                ui.label(ui_label_strong(title, 13.0, t.text));
+                ui.add(egui::Label::new(ui_caption(subtitle, t.text_muted)).wrap());
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_sized(
-                [input_w, 26.0],
+                [input_w, 30.0],
                 egui::DragValue::new(value).range(range).speed(1.0),
             );
         });
@@ -418,15 +415,15 @@ fn render_updates_panel(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(
-                egui::RichText::new(format!(
+            ui.label(ui_label_strong(
+                format!(
                     "Installed version: {} · {}",
                     papercraft_doc::format_release_version(&current_ver),
                     papercraft_updater::PUBLISHER_NAME
-                ))
-                .size(13.0)
-                .color(t.text),
-            );
+                ),
+                13.0,
+                t.text,
+            ));
             #[cfg(target_os = "windows")]
             {
                 let install_channel = ctrl.updater.config().map_or_else(
@@ -437,7 +434,14 @@ fn render_updates_panel(
                     InstallChannel::WindowsMsi => "Installed",
                     InstallChannel::Portable => "Portable",
                 };
-                draw_compact_pill(ui, None, channel_label, t.field_bg, t.border, t.text_muted);
+                draw_compact_pill(
+                    ui,
+                    None,
+                    channel_label,
+                    t.panel_bg,
+                    t.hairline(),
+                    t.text_muted,
+                );
             }
             if papercraft_doc::is_dev_prerelease(&current_ver) {
                 draw_compact_pill(
@@ -588,16 +592,15 @@ fn render_update_available_box(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(ui.painter(), ir, Icon::MoveDown, t.accent);
-                ui.label(
-                    egui::RichText::new(format!(
+                paint_icon(ui.painter(), ir, Icon::MoveDown, t.accent_icon_fg());
+                ui.label(ui_label_strong(
+                    format!(
                         "Update available: v{} (current: v{})",
                         update.version, update.current_version
-                    ))
-                    .size(12.5)
-                    .strong()
-                    .color(t.text),
-                );
+                    ),
+                    13.0,
+                    t.text,
+                ));
                 if update.is_custom_feed && !is_custom_feed {
                     draw_compact_pill(ui, None, "Dev feed", t.field_bg, t.accent, t.accent);
                 }
@@ -702,7 +705,7 @@ fn render_update_downloading_box(
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(egui::RichText::new(title).size(13.0).color(t.text));
+                ui.label(ui_label_strong(title, 13.0, t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if secondary_button(ui, "Cancel", true, t).clicked() {
@@ -739,14 +742,11 @@ fn render_update_ready_box(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 paint_icon(ui.painter(), ir, Icon::CheckCircle, t.success_fg);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Update v{} verified and ready to install",
-                        update.version
-                    ))
-                    .size(13.0)
-                    .color(t.success_fg),
-                );
+                ui.label(ui_label_strong(
+                    format!("Update v{} verified and ready to install", update.version),
+                    13.0,
+                    t.success_fg,
+                ));
             });
             let body = if is_msi {
                 "Stops sync server safely, runs the Windows installer to upgrade in place, and relaunches."
@@ -790,11 +790,11 @@ pub fn draw_update_progress_bar(
     }
 
     let p = ui.painter();
-    p.rect_filled(bar_rect, CornerRadius::same(radius), t.field_bg);
+    p.rect_filled(bar_rect, CornerRadius::same(radius), t.panel_bg);
     p.rect_stroke(
         bar_rect,
         CornerRadius::same(radius),
-        Stroke::new(1.0, t.border),
+        Stroke::new(1.0, t.hairline()),
         egui::StrokeKind::Inside,
     );
 
@@ -812,7 +812,7 @@ pub fn draw_update_progress_bar(
             let fill_rect =
                 egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
             let fill_radius = (fill_w * 0.5).min(f32::from(radius)).round() as u8;
-            p.rect_filled(fill_rect, CornerRadius::same(fill_radius), t.accent);
+            p.rect_filled(fill_rect, CornerRadius::same(fill_radius), t.primary_btn_bg);
         }
     } else {
         let time_s = ui.ctx().input(|i| i.time);
@@ -822,8 +822,11 @@ pub fn draw_update_progress_bar(
         let left = bar_rect.left() - seg_w + travel * phase;
         let seg_rect =
             egui::Rect::from_min_size(egui::pos2(left, bar_rect.top()), Vec2::new(seg_w, track_h));
-        p.with_clip_rect(bar_rect)
-            .rect_filled(seg_rect, CornerRadius::same(radius), t.accent);
+        p.with_clip_rect(bar_rect).rect_filled(
+            seg_rect,
+            CornerRadius::same(radius),
+            t.primary_btn_bg,
+        );
         ui.ctx().request_repaint();
     }
 }

@@ -11,16 +11,22 @@ use papercraft_updater::UpdateStatus;
 
 use crate::controller::{ControlTab, NoticeBanner, NoticeTone, ServerController, ServerStatus};
 use crate::icons::{Icon, SwitchOption, header_icon_button, paint_icon, segmented_switch};
-use crate::theme::Tokens;
+use crate::squircle::{
+    SquircleFrame, SquircleSurface, paint_squircle_filled, paint_squircle_surface,
+};
+use crate::theme::{
+    Tokens, brand_wordmark_job, layout_button_label, lerp_color, ui_caption, ui_label,
+    ui_label_strong, ui_subtitle,
+};
 use crate::ui::widgets::{
-    danger_button, draw_banner, draw_status_pill, header_primary_button, primary_button,
-    secondary_button,
+    WELL_RADIUS, danger_button, draw_banner, draw_status_pill, header_primary_button,
+    primary_button, secondary_button,
 };
 
 pub const SIDEBAR_BREAKPOINT: f32 = 760.0;
 pub const TWO_COL_BREAKPOINT: f32 = 720.0;
 pub const USER_TABLE_BREAKPOINT: f32 = 660.0;
-const SIDEBAR_WIDTH: f32 = 216.0;
+const SIDEBAR_WIDTH: f32 = 224.0;
 const MAX_CONTENT_WIDTH: f32 = 1280.0;
 
 #[derive(Default)]
@@ -51,7 +57,7 @@ fn render_window_with_update_status(
         .frame(
             egui::Frame::new()
                 .fill(t.header_bg)
-                .inner_margin(Margin::symmetric(16, 10))
+                .inner_margin(Margin::symmetric(16, 8))
                 .stroke(Stroke::NONE),
         )
         .show(ui, |ui| {
@@ -60,13 +66,13 @@ fn render_window_with_update_status(
     ui.painter().hline(
         header_resp.response.rect.x_range(),
         header_resp.response.rect.bottom() - 0.5,
-        Stroke::new(1.0, t.header_border),
+        Stroke::new(1.0, t.header_outer_edge()),
     );
 
     let footer_resp = egui::Panel::bottom("bnc_srv_footer")
         .frame(
             egui::Frame::new()
-                .fill(t.panel_bg)
+                .fill(t.toolbar_bg)
                 .inner_margin(Margin::symmetric(16, 9))
                 .stroke(Stroke::NONE),
         )
@@ -76,7 +82,7 @@ fn render_window_with_update_status(
     ui.painter().hline(
         footer_resp.response.rect.x_range(),
         footer_resp.response.rect.top() + 0.5,
-        Stroke::new(1.0, t.border),
+        Stroke::new(1.0, t.hairline()),
     );
 
     if show_sidebar {
@@ -86,7 +92,7 @@ fn render_window_with_update_status(
             .exact_size(SIDEBAR_WIDTH)
             .frame(
                 egui::Frame::new()
-                    .fill(t.panel_bg)
+                    .fill(t.toolbar_bg)
                     .inner_margin(Margin::symmetric(12, 14))
                     .stroke(Stroke::NONE),
             )
@@ -96,14 +102,14 @@ fn render_window_with_update_status(
         ui.painter().vline(
             sidebar_resp.response.rect.right() - 0.5,
             sidebar_resp.response.rect.y_range(),
-            Stroke::new(1.0, t.border),
+            Stroke::new(1.0, t.hairline()),
         );
     }
 
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(t.canvas_bg)
+                .fill(t.panel_bg)
                 .inner_margin(Margin::ZERO),
         )
         .show(ui, |ui| {
@@ -176,44 +182,49 @@ fn render_window_with_update_status(
 
 fn render_header(ctrl: &mut ServerController, viewport_w: f32, ui: &mut egui::Ui, t: &Tokens) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.set_height(36.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
 
         let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-        let badge_border = if t.is_dark {
-            t.accent.gamma_multiply(0.45)
+        let (badge_fill, badge_border, badge_icon_fg) = if t.is_dark {
+            (t.header_active_bg, t.accent.gamma_multiply(0.35), t.accent)
         } else {
-            t.header_active_bg
+            (t.field_bg, t.surface_rim(), t.accent_icon_fg())
         };
-        ui.painter().rect(
+        paint_squircle_surface(
+            ui.painter(),
             badge_rect,
-            CornerRadius::same(8),
-            t.header_active_bg,
-            Stroke::new(1.0, badge_border),
-            egui::StrokeKind::Inside,
+            SquircleSurface {
+                fill: badge_fill,
+                stroke: Stroke::new(1.0, badge_border),
+                corner_radius: 9,
+                shadow: Some(t.button_shadow(0.65)),
+            },
         );
         paint_icon(
             ui.painter(),
             badge_rect.shrink(7.0),
             Icon::Server,
-            t.header_active_fg,
+            badge_icon_fg,
         );
 
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(
-                egui::RichText::new("Paper Craft Sync")
-                    .size(15.0)
-                    .strong()
-                    .color(t.header_fg),
-            );
-            if viewport_w >= 580.0 {
-                ui.label(
-                    egui::RichText::new("Personal sync server")
-                        .size(11.0)
-                        .color(t.header_fg_muted),
+        ui.add_space(2.0);
+        ui.add(egui::Label::new(brand_wordmark_job(16.5, t)).selectable(false));
+
+        if viewport_w >= 640.0 {
+            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(7.0, 32.0), Sense::hover());
+            if ui.is_rect_visible(sep_rect) {
+                let x = sep_rect.center().x;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(x, sep_rect.top() + 8.0),
+                        egui::pos2(x, sep_rect.bottom() - 8.0),
+                    ],
+                    Stroke::new(1.0, t.header_hairline()),
                 );
             }
-        });
+            ui.label(ui_subtitle("Personal sync server", t.text_muted));
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -356,13 +367,8 @@ fn render_sidebar(
 fn draw_sidebar_group_label(ui: &mut egui::Ui, label: &str, t: &Tokens) {
     ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(label)
-                .size(10.5)
-                .strong()
-                .color(t.text_muted),
-        );
+        ui.add_space(10.0);
+        ui.label(ui_label_strong(label, 10.5, t.text_muted));
     });
     ui.add_space(3.0);
 }
@@ -388,38 +394,44 @@ fn draw_sidebar_nav_item(
             resp.id.with("prs"),
             resp.is_pointer_button_down_on(),
         );
-        let rest_fill = crate::theme::lerp_color(
+        let rest_fill = lerp_color(
             Color32::TRANSPARENT,
-            t.toolbar_bg,
+            t.border.gamma_multiply(0.42),
             (hov_t + press_t * 0.35).clamp(0.0, 1.0),
         );
-        let fill = crate::theme::lerp_color(rest_fill, t.accent_soft, sel_t);
-        if fill.a() > 0 {
-            p.rect_filled(rect, CornerRadius::same(8), fill);
-        }
-
-        if sel_t > 0.01 {
-            let half_h = (rect.height() * 0.5 - 7.0).max(4.0) * sel_t;
-            let bar = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 3.0, rect.center().y - half_h),
-                egui::pos2(rect.left() + 6.0, rect.center().y + half_h),
+        let active_fill = if t.is_dark { t.accent_soft } else { t.field_bg };
+        let fill = lerp_color(rest_fill, active_fill, sel_t);
+        if sel_t > 0.02 && !t.is_dark {
+            paint_squircle_surface(
+                p,
+                rect,
+                SquircleSurface {
+                    fill,
+                    stroke: Stroke::new(0.75, t.surface_rim().gamma_multiply(sel_t)),
+                    corner_radius: 9,
+                    shadow: Some(t.button_shadow(sel_t * 0.65)),
+                },
             );
-            p.rect_filled(bar, CornerRadius::same(2), t.accent.gamma_multiply(sel_t));
+        } else if fill.a() > 0 {
+            paint_squircle_filled(p, rect, 9.0, fill);
         }
 
-        let fg = crate::theme::lerp_color(t.text, t.accent, sel_t);
-        let icon_fg = crate::theme::lerp_color(t.text_muted, t.accent, sel_t);
+        let fg = lerp_color(t.text_muted, t.text, sel_t.max(hov_t * 0.7).max(0.65));
+        let icon_fg = lerp_color(t.icon_fg_muted, t.accent_icon_fg(), sel_t);
         let icon_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 18.0, rect.center().y),
             Vec2::splat(16.0),
         );
         paint_icon(p, icon_rect, icon, icon_fg);
 
-        let font = egui::FontId::proportional(13.0);
-        let text_galley = p.layout_no_wrap(label.to_string(), font, fg);
+        let text_galley = if sel_t >= 0.5 {
+            layout_button_label(p, label, 13.0, fg)
+        } else {
+            p.layout_no_wrap(label.to_string(), crate::theme::ui_regular_font(13.0), fg)
+        };
         p.galley(
             egui::pos2(
-                icon_rect.right() + 9.0,
+                icon_rect.right() + 10.0,
                 rect.center().y - text_galley.size().y * 0.5,
             ),
             text_galley,
@@ -428,14 +440,13 @@ fn draw_sidebar_nav_item(
 
         if let Some(b) = badge {
             let (b_fill, b_fg) = match b.tone {
-                SidebarBadgeTone::Neutral => (t.toolbar_bg, t.text_muted),
+                SidebarBadgeTone::Neutral => (t.panel_bg, t.text_muted),
                 SidebarBadgeTone::Danger => (t.danger_bg, t.danger_fg),
-                SidebarBadgeTone::Accent => (t.accent, t.on_accent),
+                SidebarBadgeTone::Accent => (t.primary_btn_bg, t.primary_btn_fg),
             };
-            let b_galley =
-                p.layout_no_wrap(b.text.to_string(), egui::FontId::proportional(11.0), b_fg);
+            let b_galley = layout_button_label(p, b.text, 11.0, b_fg);
             let b_w = (b_galley.size().x + 12.0).max(22.0);
-            let b_h = 18.0_f32;
+            let b_h = 19.0_f32;
             let b_rect = egui::Rect::from_center_size(
                 egui::pos2(rect.right() - 8.0 - b_w * 0.5, rect.center().y),
                 Vec2::new(b_w, b_h),
@@ -470,7 +481,7 @@ fn render_sidebar_footer(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
         papercraft_doc::format_release_version(&current_ver)
     };
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(egui::RichText::new(ver_text).size(11.0).color(t.text_muted));
+    ui.label(ui_label(ver_text, 11.0, t.text_muted));
 
     let scope_text = format!(
         "{}:{}",
@@ -483,34 +494,27 @@ fn render_sidebar_footer(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
         (Icon::Lock, "Sign-ups closed", t.warning_fg)
     };
 
-    let card_resp = egui::Frame::new()
-        .fill(t.toolbar_bg)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
+    let card_resp = SquircleFrame::new()
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.surface_rim()))
+        .corner_radius(WELL_RADIUS)
+        .inner_margin(Margin::symmetric(10, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                paint_icon(ui.painter(), ir, Icon::Globe, t.text_muted);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&scope_text).size(11.0).color(t.text))
-                        .truncate(),
-                );
+                paint_icon(ui.painter(), ir, Icon::Globe, t.icon_fg_muted);
+                ui.add(egui::Label::new(ui_label(&scope_text, 11.5, t.text)).truncate());
             });
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
                 paint_icon(ui.painter(), ir, reg_icon, reg_color);
-                ui.label(
-                    egui::RichText::new(reg_text)
-                        .size(11.0)
-                        .strong()
-                        .color(reg_color),
-                );
+                ui.label(ui_label_strong(reg_text, 11.5, reg_color));
             });
         })
         .response
@@ -576,25 +580,24 @@ fn render_global_banners(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
 
     if ctrl.has_pending_restart() {
         had_banner = true;
-        egui::Frame::new()
+        SquircleFrame::new()
             .fill(t.accent_soft)
             .stroke(Stroke::new(1.0, t.accent))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(12, 9))
+            .corner_radius(WELL_RADIUS)
+            .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if ui.available_width() >= 580.0 {
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), ir, Icon::Info, t.accent);
-                        ui.label(
-                            egui::RichText::new("Settings changed — restart the server to apply.")
-                                .size(12.0)
-                                .strong()
-                                .color(t.text),
-                        );
+                        paint_icon(ui.painter(), ir, Icon::Info, t.accent_icon_fg());
+                        ui.label(ui_label_strong(
+                            "Settings changed — restart the server to apply.",
+                            12.5,
+                            t.text,
+                        ));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             if primary_button(ui, Icon::RotateCw, "Apply & Restart", true, t)
                                 .clicked()
                             {
@@ -609,22 +612,19 @@ fn render_global_banners(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
                     ui.spacing_mut().item_spacing.y = 8.0;
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), ir, Icon::Info, t.accent);
+                        paint_icon(ui.painter(), ir, Icon::Info, t.accent_icon_fg());
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Settings changed — restart the server to apply.",
-                                )
-                                .size(12.0)
-                                .strong()
-                                .color(t.text),
-                            )
+                            egui::Label::new(ui_label_strong(
+                                "Settings changed — restart the server to apply.",
+                                12.5,
+                                t.text,
+                            ))
                             .wrap(),
                         );
                     });
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             if primary_button(ui, Icon::RotateCw, "Apply & Restart", true, t)
                                 .clicked()
                             {
@@ -677,7 +677,7 @@ fn render_footer(viewport_w: f32, ui: &mut egui::Ui, t: &Tokens, actions: &mut U
         "Closing hides to tray; server keeps running."
     };
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(hint).size(11.0).color(t.text_muted));
+        ui.label(ui_caption(hint, t.text_muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if danger_button(ui, Icon::Close, "Quit", true, t)

@@ -1,18 +1,18 @@
 //! Server Overview dashboard: connection addresses, access & restrictions, and live activity.
 
-use egui::{Margin, Sense, Stroke, Vec2};
+use egui::{Margin, Sense, Vec2};
 
 use crate::controller::{ControlTab, ServerController, StatsSnapshot};
 use crate::icons::{
     Icon, SwitchOption, icon_button, paint_icon, segmented_switch, toggle_switch_row,
 };
 use crate::settings::{NetworkScope, format_bytes};
-use crate::theme::Tokens;
+use crate::theme::{Tokens, ui_caption, ui_heading, ui_label, ui_label_strong};
 use crate::ui::TWO_COL_BREAKPOINT;
 use crate::ui::widgets::{
-    PageHeaderBadge, draw_compact_pill, draw_hairline, draw_metric_cell, draw_page_header,
-    draw_section_header, draw_section_panel, draw_singleline_input, draw_soft_strip,
-    fixed_secondary_button,
+    PageHeaderBadge, draw_compact_pill, draw_hairline, draw_metric_tile, draw_page_header,
+    draw_section_header, draw_section_panel, draw_singleline_input, fixed_secondary_button,
+    recessed_well_frame,
 };
 
 pub fn render_overview_page(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
@@ -30,8 +30,8 @@ pub fn render_overview_page(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &
                 ui,
                 Some(Icon::Globe),
                 scope_label,
-                t.toolbar_bg,
-                t.border,
+                t.field_bg,
+                t.surface_rim(),
                 t.text,
             );
             if reg_open {
@@ -136,14 +136,13 @@ fn render_connection_panel(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &T
         } else if ctrl.draft_settings.network_scope == NetworkScope::LocalNetwork {
             ui.add_space(8.0);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!(
+                egui::Label::new(ui_caption(
+                    format!(
                         "Other devices can connect using http://<this-PC-IP>:{}",
                         ctrl.draft_settings.port
-                    ))
-                    .size(11.5)
-                    .color(t.text_muted),
-                )
+                    ),
+                    t.text_muted,
+                ))
                 .wrap(),
             );
         }
@@ -158,12 +157,10 @@ fn render_url_copy_strip(
     t: &Tokens,
 ) -> bool {
     let mut clicked = false;
-    draw_soft_strip(
-        ui,
-        t.toolbar_bg,
-        Stroke::NONE,
-        Margin::symmetric(12, 9),
-        |ui| {
+    recessed_well_frame(t)
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             let (icon, btn_lbl) = if copied {
                 (Icon::Check, "Copied")
             } else {
@@ -180,7 +177,7 @@ fn render_url_copy_strip(
                     |ui| {
                         ui.set_width(left_w);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(egui::RichText::new(label).size(12.0).color(t.text_muted));
+                        ui.label(ui_caption(label, t.text_muted));
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(url)
@@ -201,8 +198,7 @@ fn render_url_copy_strip(
                     }
                 });
             });
-        },
-    );
+        });
     clicked
 }
 
@@ -238,11 +234,7 @@ fn render_access_and_restrictions_panel(
 }
 
 fn render_network_access_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
-    ui.label(
-        egui::RichText::new("Who can connect")
-            .size(13.0)
-            .color(t.text),
-    );
+    ui.label(ui_label_strong("Who can connect", 13.0, t.text));
     ui.add_space(6.0);
 
     let options = [
@@ -275,22 +267,21 @@ fn render_network_access_section(ctrl: &mut ServerController, ui: &mut egui::Ui,
         };
     }
 
-    ui.add_space(5.0);
+    ui.add_space(6.0);
     ui.add(
-        egui::Label::new(
-            egui::RichText::new(ctrl.draft_settings.network_scope.description())
-                .size(11.5)
-                .color(t.text_muted),
-        )
+        egui::Label::new(ui_caption(
+            ctrl.draft_settings.network_scope.description(),
+            t.text_muted,
+        ))
         .wrap(),
     );
     ui.add_space(8.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(egui::RichText::new("Port").size(12.0).color(t.text));
+        ui.label(ui_label_strong("Port", 12.5, t.text));
         ui.add_sized(
-            [88.0, 26.0],
+            [88.0, 30.0],
             egui::DragValue::new(&mut ctrl.draft_settings.port)
                 .range(1..=65535)
                 .speed(1.0),
@@ -298,7 +289,7 @@ fn render_network_access_section(ctrl: &mut ServerController, ui: &mut egui::Ui,
 
         if ctrl.draft_settings.network_scope == NetworkScope::Custom {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("IP address").size(12.0).color(t.text));
+            ui.label(ui_label_strong("IP address", 12.5, t.text));
             let rem = ui.available_width().max(110.0);
             draw_singleline_input(
                 ui,
@@ -313,41 +304,34 @@ fn render_network_access_section(ctrl: &mut ServerController, ui: &mut egui::Ui,
 
     if ctrl.draft_settings.network_scope == NetworkScope::LocalNetwork {
         ui.add_space(8.0);
-        draw_soft_strip(
-            ui,
-            t.toolbar_bg,
-            Stroke::NONE,
-            Margin::symmetric(10, 8),
-            |ui| {
+        recessed_well_frame(t)
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                paint_icon(ui.painter(), ir, Icon::Info, t.accent);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "Tip: if other devices cannot reach port {}, allow inbound TCP port {} in your firewall.",
-                            ctrl.draft_settings.port, ctrl.draft_settings.port
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    paint_icon(ui.painter(), ir, Icon::Info, t.accent_icon_fg());
+                    ui.add(
+                        egui::Label::new(ui_label(
+                            format!(
+                                "Tip: if other devices cannot reach port {}, allow inbound TCP port {} in your firewall.",
+                                ctrl.draft_settings.port, ctrl.draft_settings.port
+                            ),
+                            11.5,
+                            t.text_muted,
                         ))
-                        .size(11.0)
-                        .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
+                        .wrap(),
+                    );
+                });
             });
-            },
-        );
     }
 }
 
 fn render_registration_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
     let open = ctrl.draft_settings.allow_registration;
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Account Sign-Ups")
-                .size(13.0)
-                .color(t.text),
-        );
+        ui.label(ui_label_strong("Account Sign-Ups", 13.0, t.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if open {
                 draw_compact_pill(
@@ -387,14 +371,7 @@ fn render_registration_section(ctrl: &mut ServerController, ui: &mut egui::Ui, t
     } else {
         "New account sign-ups are closed. Existing accounts can still sign in and sync normally."
     };
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(explanation)
-                .size(12.0)
-                .color(t.text_muted),
-        )
-        .wrap(),
-    );
+    ui.add(egui::Label::new(ui_caption(explanation, t.text_muted)).wrap());
 }
 
 fn render_storage_shortcut_row(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
@@ -406,29 +383,22 @@ fn render_storage_shortcut_row(ctrl: &mut ServerController, ui: &mut egui::Ui, t
             full_path.to_string()
         }
     };
-    let open_w = 56.0_f32;
+    let open_w = 60.0_f32;
     let settings_w = crate::icons::icon_button_width(ui, Some("Settings"));
-    let path_w = (ui.available_width() - 22.0 - open_w - settings_w - 18.0).max(60.0);
+    let path_w = (ui.available_width() - 24.0 - open_w - settings_w - 20.0).max(60.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::FolderOpen, t.text_muted);
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+        paint_icon(ui.painter(), ir, Icon::FolderOpen, t.icon_fg_muted);
 
         ui.allocate_ui_with_layout(
             Vec2::new(path_w, 0.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_max_width(path_w);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&display_path)
-                            .size(11.5)
-                            .color(t.text_muted),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&display_path);
+                ui.add(egui::Label::new(ui_caption(&display_path, t.text_muted)).truncate())
+                    .on_hover_text(&display_path);
             },
         );
 
@@ -453,15 +423,10 @@ fn render_storage_shortcut_row(ctrl: &mut ServerController, ui: &mut egui::Ui, t
 fn render_activity_panel(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tokens) {
     draw_section_panel(ui, t, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            paint_icon(ui.painter(), ir, Icon::Server, t.accent);
-            ui.label(
-                egui::RichText::new("Activity & Storage")
-                    .size(14.0)
-                    .strong()
-                    .color(t.text),
-            );
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+            paint_icon(ui.painter(), ir, Icon::Server, t.accent_icon_fg());
+            ui.label(ui_heading("Activity & Storage", 15.5, t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, Icon::RotateCw, None, false, true, t)
                     .on_hover_text("Refresh database counts")
@@ -484,31 +449,22 @@ fn render_activity_panel(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
             } else {
                 format!("{active_count} active")
             };
-            draw_soft_strip(
-                ui,
-                t.toolbar_bg,
-                Stroke::NONE,
-                Margin::symmetric(12, 10),
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(
-                        egui::RichText::new(format!("Stored accounts: {accounts_summary}"))
-                            .size(12.0)
-                            .strong()
-                            .color(t.text),
-                    );
-                    ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "Start the server to view live synced notebooks, active device sessions, and database size.",
-                        )
-                        .size(11.5)
-                        .color(t.text_muted),
-                    )
+            recessed_well_frame(t).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(ui_label_strong(
+                    format!("Stored accounts: {accounts_summary}"),
+                    12.5,
+                    t.text,
+                ));
+                ui.add(
+                    egui::Label::new(ui_caption(
+                        "Start the server to view live synced notebooks, active device sessions, and database size.",
+                        t.text_muted,
+                    ))
                     .wrap(),
                 );
-                },
-            );
+            });
         }
 
         ui.add_space(12.0);
@@ -530,38 +486,38 @@ fn render_live_stats_grid(stats: StatsSnapshot, ui: &mut egui::Ui, t: &Tokens) {
     };
 
     ui.columns(2, |cols| {
-        cols[0].spacing_mut().item_spacing.y = 10.0;
-        cols[1].spacing_mut().item_spacing.y = 10.0;
-        draw_metric_cell(
+        cols[0].spacing_mut().item_spacing.y = 8.0;
+        cols[1].spacing_mut().item_spacing.y = 8.0;
+        draw_metric_tile(
             &mut cols[0],
             Some(Icon::Account),
             "Accounts",
             &accounts_value,
-            15.5,
+            16.5,
             t,
         );
-        draw_metric_cell(
+        draw_metric_tile(
             &mut cols[1],
             Some(Icon::Notebook),
             "Notebooks",
             &stats.active_notebook_count.to_string(),
-            15.5,
+            16.5,
             t,
         );
-        draw_metric_cell(
+        draw_metric_tile(
             &mut cols[0],
             None,
             "Active devices",
             &stats.active_session_count.to_string(),
-            15.5,
+            16.5,
             t,
         );
-        draw_metric_cell(
+        draw_metric_tile(
             &mut cols[1],
             None,
             "Database size",
             &format_bytes(stats.db_size_bytes),
-            15.5,
+            16.5,
             t,
         );
     });
@@ -569,40 +525,37 @@ fn render_live_stats_grid(stats: StatsSnapshot, ui: &mut egui::Ui, t: &Tokens) {
 
 fn render_local_discovery_section(ctrl: &ServerController, ui: &mut egui::Ui, t: &Tokens) {
     let counts = ctrl.local_discovery;
-    ui.label(
-        egui::RichText::new("On-device discovery")
-            .size(12.0)
-            .strong()
-            .color(t.text),
-    );
+    ui.label(ui_label_strong("On-device discovery", 12.5, t.text));
     ui.add_space(6.0);
 
     ui.columns(2, |cols| {
-        draw_metric_cell(
+        cols[0].spacing_mut().item_spacing.y = 6.0;
+        cols[1].spacing_mut().item_spacing.y = 6.0;
+        draw_metric_tile(
             &mut cols[0],
             Some(Icon::Account),
             "Unsynced local accounts",
             &counts.unsynced_local_accounts.to_string(),
-            14.5,
+            15.5,
             t,
         );
-        draw_metric_cell(
+        draw_metric_tile(
             &mut cols[1],
             Some(Icon::Notebook),
             "Local notebooks",
             &counts.total_local_notebooks.to_string(),
-            14.5,
+            15.5,
             t,
         );
     });
 
     ui.add_space(6.0);
     ui.add(
-        egui::Label::new(
-            egui::RichText::new("Counts only (sync prompts stay hidden until signed in)")
-                .size(11.0)
-                .color(t.text_muted),
-        )
+        egui::Label::new(ui_label(
+            "Counts only (sync prompts stay hidden until signed in)",
+            11.5,
+            t.text_muted,
+        ))
         .wrap(),
     );
 }

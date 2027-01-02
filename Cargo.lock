@@ -3291,6 +3291,7 @@ dependencies = [
  "egui_extras",
  "env_logger",
  "log",
+ "papercraft-color",
  "papercraft-doc",
  "papercraft-server-cli",
  "papercraft-tablet",
